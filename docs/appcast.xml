@@ -28,6 +28,18 @@
     <language>en</language>
 
     <item>
+      <title>Version 4.25.0</title>
+      <pubDate>Sat, 12 Dec 2026 14:57:28 +0000</pubDate>
+      <sparkle:version>91</sparkle:version>
+      <sparkle:shortVersionString>4.25.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.25.0/Beaver-4.25.0.zip"
+        sparkle:edSignature="urk41DAPiqSDAfTsLeUaeg3Py9dLTTt1x8gqw9laNQ225aADHasviIzF5aJ9ncoJBG654tMt/5uLc1n8d+54CQ==" length="11814632"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>Version 4.24.0</title>
       <pubDate>Fri, 30 Oct 2026 11:08:50 +0000</pubDate>
       <sparkle:version>90</sparkle:version>

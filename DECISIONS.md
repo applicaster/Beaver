@@ -3608,15 +3608,14 @@ D91 (Beaver #57) stays rejected.
 - **Not D91:** #57 ran any tool of any toolbox from forms built from their
   schemas. This is a fixed set of keys and actions for one job, like D99's
   player block: no schema-built forms, no arbitrary calls.
-- **Consequences:** the MCP HTTP handler's task isn't cancelled when its
-  client disconnects (`MCPHTTPListener`, every tool, from before D101).
-  So "a caller that gave up or was cancelled never sends anything later"
-  (design §4.2) holds for the strip and for a caller still waiting for a
-  busy TV, not for an agent whose client dropped mid-sequence: the rest of
-  that sequence (at most 45 s) still runs. MCP.md's recipe says to keep
-  sequences short and, after a dropped call, to take a screenshot before
-  repeating. A request the driver retries after a drop (design §4.3) can
-  type the text or launch the app twice.
+- **Consequences:** "a caller that gave up or was cancelled never sends
+  anything later" (design §4.2) holds for the strip, for a caller still
+  waiting for a busy TV, and for an agent whose client dropped
+  mid-sequence: the MCP listener cancels that call (Beaver 4.25.1), and
+  `remote_press` stops at its next pause (`pressStopsWhenCancelled`). The
+  keys already sent stay sent, so MCP.md's recipe says to take a screenshot
+  after a dropped call before repeating. A request the driver retries after
+  a drop (design §4.3) can type the text or launch the app twice.
 - **Checked on a TV** (LG 43UK6300PUE, webOS TV 4.0 05.50.70, 2026-12-11):
   pairing, keys, text, apps and the screenshot work over plain `ws` on
   3000. A focused `<input>` in a Zapp app's page opens the TV's keyboard

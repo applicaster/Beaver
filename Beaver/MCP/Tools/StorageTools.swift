@@ -356,6 +356,8 @@ enum StorageTools {
         let outcome = await StorageCommand.sendAndVerify(command, layer: layer, parent: parent, key: key,
                                                          expected: value, sessionId: live,
                                                          store: ctx.store, device: ctx.device)
+        // Cancelled while it re-read storage: no outcome to report.
+        try Task.checkCancellation()
         let path = "\(layer.wireKey)/\(parent ?? StorageCommand.defaultNamespace)/\(key)"
         let request = (value.map { "Set \(path) = \($0)" } ?? "Delete \(path)") + " on \(target)"
         let summary = switch outcome {

@@ -120,6 +120,14 @@ public struct MCPServer: Sendable {
             await journal.record(toolName: tool.name, kind: result.journalKind ?? tool.kind, client: client, result: result, error: nil)
             let structuredValue: JSON? = if structured { result.structured } else { nil }
             return Self.content(result.text, structured: structuredValue, isError: false, images: result.images)
+        } catch let error where Task.isCancelled {
+            // The listener cancels a call whose client hung up. Whatever the
+            // tool threw on its way out, the journal says what happened.
+            let message = "Cancelled: the client disconnected before \(name) finished."
+                + (tool.kind == .read ? "" : " It may have run in part.")
+            await journal.record(toolName: tool.name, kind: (error as? ToolError)?.journalKind ?? tool.kind,
+                                 client: client, result: nil, error: message)
+            return Self.content(message, structured: nil, isError: true)
         } catch let error as ToolError {
             await journal.record(toolName: tool.name, kind: error.journalKind ?? tool.kind, client: client,
                                  result: nil, error: error.message)

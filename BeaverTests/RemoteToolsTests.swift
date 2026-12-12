@@ -266,6 +266,25 @@ struct RemoteToolsTests {
         #expect(tv.keyFrames == [Self.frame("DOWN")])
     }
 
+    @Test("remote_press whose call is cancelled mid-sequence sends no further keys, and leaves the TV free")
+    func pressStopsWhenCancelled() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv)
+        // What the MCP listener does when the agent's client hangs up: it cancels the call's task.
+        let call = Task { try await f.call("remote_press", ["host": "127.0.0.1", "keys": ["down", "down", "ok"], "delayMs": 300]) }
+        try await until { tv.keyFrames.count == 1 }
+        call.cancel()
+        _ = try? await call.value
+        // Longer than two pauses: a key still on its way would have landed by now.
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(tv.keyFrames == [Self.frame("DOWN")])
+        let next = try await f.call("remote_press", ["host": "127.0.0.1", "keys": ["ok"]])
+        #expect(next["isError"] == false)
+        try await until { tv.keyFrames.count == 2 }
+    }
+
     // MARK: - remote_type
 
     @Test("remote_type never shows the text: not in the result, its structured content or the journal")

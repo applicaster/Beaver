@@ -13,12 +13,6 @@ does the same for a manual release.
 ## [Unreleased]
 
 ### Added
-- **Search finds values in an event's context.** With `{}` on, Filter and
-  Exclude also search the context payload (where X-Ray puts ids such as
-  `payment_session_id`). New in the query syntax: `ctx:payment_session_id=<id>`
-  matches that key of the context, `ctx:text` anywhere in it — both with `{}`
-  off too. Agents: the same in `filter.search` and `searchPayloads`, and
-  `logs_query` with `includeData` now shows each row's context.
 - **A TV remote for LG TVs.** While the Log feed shows a live LG webOS app, a
   strip above the Player block drives the TV like its remote: arrows, OK,
   Back, Home, rewind/play/pause/fast forward, a text field that types into
@@ -33,6 +27,25 @@ does the same for a manual release.
   `beaver_guide`. `remote_status` says why a TV doesn't answer (`problem`,
   e.g. macOS keeping Beaver off the local network), and `beaver_status`
   shows each device's `host`, the address it connects from.
+
+## [4.25.0] - 2026-12-12
+
+### Added
+- **Search finds values in an event's context.** With `{}` on, Filter and
+  Exclude also search the context payload (where X-Ray puts ids such as
+  `payment_session_id`). New in the query syntax: `ctx:payment_session_id=<id>`
+  matches that key of the context, `ctx:text` anywhere in it — both with `{}`
+  off too. Agents: the same in `filter.search` and `searchPayloads`, and
+  `logs_query` with `includeData` now shows each row's context.
+
+### Fixed
+- **A stopped agent no longer leaves its call running.** When an agent's
+  client disconnects mid-call (the agent was stopped, its request timed out),
+  Beaver cancels that call within a second instead of running it to the end:
+  `logs_wait` and `commands_send` stop waiting, `storage_snapshot` stops
+  waiting for the app, and a toolbox call still waiting its turn is never sent
+  to the app. The Agent panel lists the call as "Cancelled: the client
+  disconnected before … finished." Watches keep running.
 
 ## [4.24.0] - 2026-10-30
 
@@ -1069,7 +1082,7 @@ end-to-end. No code-visible changes versus 1.0.0.
 
 Initial Beaver release. See `DECISIONS.md` D1–D20 for the design history.
 
-[Unreleased]: https://github.com/applicaster/Beaver/compare/4.24.0...HEAD
+[Unreleased]: https://github.com/applicaster/Beaver/compare/4.25.0...HEAD
 [2.0.1]: https://github.com/applicaster/Beaver/releases/tag/2.0.1
 [2.0.0]: https://github.com/applicaster/Beaver/releases/tag/2.0.0
 [1.0.2]: https://github.com/applicaster/Beaver/releases/tag/1.0.2

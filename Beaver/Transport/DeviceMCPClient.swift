@@ -65,6 +65,12 @@ public actor DeviceMCPClient {
         guard !closed else { throw DeviceMCPError.notSent(Self.droppedBeforeSend) }
         try await takeTurn(method, timeout: timeout)
         defer { endTurn() }
+        // Its caller was cancelled while it waited (an agent's client hung
+        // up): don't send it. One already sent waits for its reply as before,
+        // so the app's one-at-a-time line stays held until the app is done.
+        // ponytail: a cancelled request still waits out its turn before it
+        // drops; a cancellation handler on the queue if that wait matters.
+        try Task.checkCancellation()
         try await ensureInitialized()
         return try await call(method, params: params, timeout: timeout, onSent: onSent)
     }

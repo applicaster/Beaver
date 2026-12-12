@@ -167,7 +167,8 @@ public enum StorageCommand {
             return found
         }
         let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
+        // Cancelled: its sleeps return at once, so it would spin to the deadline.
+        while ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
             guard !(await fresh()).isEmpty else { continue }
             try? await Task.sleep(for: .milliseconds(100))
