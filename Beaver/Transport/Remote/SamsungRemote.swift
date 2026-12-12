@@ -46,9 +46,8 @@ actor SamsungRemote: RemoteConnection {
     /// Why the channel closed, when it wasn't just closed: a message over `messageLimit`.
     private var dropReason: TVRemoteError?
     private var keyboard = Keyboard.unknown
-    /// `custom.remote.textReceived` went out on this connection.
+    /// `custom.remote.textReceived` went out for the keyboard open now.
     private var textStarted = false
-    private var lastKey: ContinuousClock.Instant?
     /// Messages read from the TV: tests wait on it before acting on what the TV said.
     private(set) var received = 0
 
@@ -56,7 +55,8 @@ actor SamsungRemote: RemoteConnection {
     private enum Keyboard {
         /// No event yet: open before Beaver connected, or a firmware that sends none.
         case unknown
-        /// `text` is the field's whole text, nil until an `imeUpdate` said it (and always for a password).
+        /// `text` is the field's whole text, nil until an `imeUpdate` said it (and always for a password, or a field
+        /// whose `imeStart` Beaver didn't see: `secret` then, since it may be one).
         case open(text: String?, secret: Bool)
         case closed
     }
@@ -179,13 +179,16 @@ actor SamsungRemote: RemoteConnection {
 
     func press(_ key: RemoteKey) async throws {
         try await ensureConnected(by: readyDeadline())
-        // Keys sent back to back get lost on the TV.
-        if let lastKey {
-            let wait = keyGap - lastKey.duration(to: .now)
-            if wait > .zero { try await Task.sleep(for: wait) }
-        }
         try await send(Self.keyMessage(key))
-        lastKey = .now
+        try await settle("the key")
+    }
+
+    /// Waits the key gap after a send (keys sent back to back get lost on the TV), then checks the channel: the TV
+    /// acknowledges nothing, so one that dropped meanwhile may not have acted on it, and the call says it wasn't sent.
+    private func settle(_ what: String) async throws {
+        let sent = channel
+        try await Task.sleep(for: keyGap)
+        guard let sent, sent === channel else { throw TVRemoteError.noAnswer(what: what) }
     }
 
     // ponytail: design §8 Samsung 3 — `SendInputString` replacing the field, and the ime events, are seen on a 2021 TV
@@ -206,7 +209,7 @@ actor SamsungRemote: RemoteConnection {
             }
             whole = text
         }
-        // Some TVs take text only after this broadcast (samsung-tv-ws-api sends it once per keyboard).
+        // Some TVs take text only after this broadcast (samsung-tv-ws-api sends it once per keyboard: `imeStart` resets it).
         if !textStarted {
             try await send(Self.emit("custom.remote.textReceived", to: "broadcast"))
             textStarted = true
@@ -214,11 +217,13 @@ actor SamsungRemote: RemoteConnection {
         try await send(Self.textMessage(whole))
         // The TV echoes it in an imeUpdate; until then a second call builds on what was sent.
         if case .open(_, let secret) = keyboard { keyboard = .open(text: secret ? nil : whole, secret: secret) }
+        try await settle("the text")
     }
 
     func enter() async throws {
         try await ensureConnected(by: readyDeadline())
         try await send(Self.enterMessage)
+        try await settle("Enter")
     }
 
     /// The API answers only "is app X visible", never "which app is in front".
@@ -251,9 +256,20 @@ actor SamsungRemote: RemoteConnection {
 
     /// The model from the info document; the document has no Tizen version (the app's session carries it).
     /// A TV that doesn't answer, or is in standby, throws: a paired TV that is off isn't "paired, model unknown".
-    /// One read, no getting ready: its own budget, even after a pairing that took the hold's.
+    /// Its own budget, even after a pairing that took the hold's.
     func info() async throws -> RemoteInfo {
-        let document = try await document(by: .now.advanced(by: timing.info))
+        let deadline = ContinuousClock.now.advanced(by: timing.info)
+        let document = try await drivable(document(by: deadline))
+        // The document answers anyone: only the channel says whether the TV still knows the token. A channel too slow
+        // for the budget leaves the document's answer.
+        do {
+            try await ensureConnected(by: deadline)
+        } catch let error as TVRemoteError {
+            switch error {
+            case .notPaired, .certificateChanged: throw error
+            default: break
+            }
+        }
         return RemoteInfo(driver: Self.id, host: host, model: document["device"]?["modelName"]?.string.map(TVText.clean),
                           osVersion: nil)
     }
@@ -269,12 +285,13 @@ actor SamsungRemote: RemoteConnection {
         let credential = credentials.load(host)
         guard ContinuousClock.now < deadline else { throw TVRemoteError.pairingTimedOut(host: host, driver: Self.id) }
         // A TV in standby, or one too old for tokens, would leave a person waiting for a prompt that never shows.
-        _ = try await document(by: min(readyDeadline(), deadline))
+        _ = try await drivable(document(by: min(readyDeadline(), deadline)))
         try await connect(credential, openBy: min(readyDeadline(), deadline), verdictBy: deadline, pairing: true)
         return .paired(already: credential != nil)
     }
 
-    /// Nil when a Samsung TV's remote answers: one GET of the info document, no channel, nothing shown on the TV.
+    /// Nil when a Samsung TV answers: one GET of the info document, no channel, nothing shown on the TV. One in standby
+    /// or too old is still this kind of TV: pairing it, or its status, says why it can't be driven.
     func probe() async -> TVRemoteError? {
         do {
             _ = try await document(by: readyDeadline())
@@ -353,6 +370,8 @@ actor SamsungRemote: RemoteConnection {
                 throw TVRemoteError.unsupported(what: "This Samsung TV (2014–2015) speaks an older, encrypted remote protocol",
                                                 instead: "Beaver drives 2018 and newer Samsung TVs; use the TV's own remote")
             }
+            // The TV's words, only here: nothing was typed on this channel yet. Later ones could echo typed text,
+            // so a drop or an error after this is told in Beaver's words (`dropError`, `settle`).
             throw TVRemoteError.refused(what: "the connection", text: message)
         }
     }
@@ -384,7 +403,7 @@ actor SamsungRemote: RemoteConnection {
     }
 
     /// The system's words for a failure are its own: whatever they quote of the address, the token goes.
-    private static func scrubbed(_ error: any Error, token: String?) -> any Error {
+    static func scrubbed(_ error: any Error, token: String?) -> any Error {
         guard let token, !token.isEmpty, case TVRemoteError.unreachable(let host, let reason)? = error as? TVRemoteError
         else { return error }
         return TVRemoteError.unreachable(host: host, reason: reason.replacingOccurrences(of: token, with: "…")
@@ -393,10 +412,25 @@ actor SamsungRemote: RemoteConnection {
 
     private var dropError: TVRemoteError { dropReason ?? closedError }
 
+    /// Sent within `requestTimeout`, or the channel is let go: a TV that stops reading would leave the send waiting.
     private func send(_ message: JSON) async throws {
         guard let channel else { throw dropError }
+        let text = message.text
+        let deadline = ContinuousClock.now.advanced(by: requestTimeout)
         do {
-            try await channel.send(.string(message.text))
+            try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask { try await channel.send(.string(text)); return true }
+                group.addTask { try await Task.sleep(until: deadline, clock: .continuous); return false }
+                defer { group.cancelAll() }
+                guard try await group.next() == true else {
+                    // Cancelling the socket is what ends the send: the group waits for it.
+                    channel.cancel(with: .goingAway, reason: nil)
+                    throw TVRemoteError.noAnswer(what: "Beaver's message")
+                }
+            }
+        } catch let error as TVRemoteError {
+            closeChannel()
+            throw error
         } catch {
             // Not sent, and never sent again: the caller says what went.
             closeChannel()
@@ -435,10 +469,14 @@ actor SamsungRemote: RemoteConnection {
     }
 
     /// Reads the channel until it closes; `maximumMessageSize` refuses a message over `messageLimit` as it arrives.
+    /// The wait holds no reference to the remote: a remote let go invalidates its session, which ends the wait.
     private func listen(_ socket: URLSessionWebSocketTask) {
         Task { [weak self] in
             do {
-                while true { await self?.deliver(try await socket.receive(), from: socket) }
+                while true {
+                    let message = try await socket.receive()
+                    await self?.deliver(message, from: socket)
+                }
             } catch {
                 await self?.closed(socket, error)
             }
@@ -458,11 +496,13 @@ actor SamsungRemote: RemoteConnection {
         switch name {
         case "ms.remote.imeStart":
             keyboard = .open(text: nil, secret: message["data"]?.string == "password")
+            textStarted = false
         case "ms.remote.imeUpdate":
-            let secret = if case .open(_, true) = keyboard { true } else { false }
-            // A password field's update is empty: what it holds stays unknown.
-            let text = secret ? nil : message["data"]?.string.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
-            keyboard = .open(text: text, secret: secret)
+            // A password field's update is empty: what it holds stays unknown. So does a field whose imeStart came
+            // before this connection: it may be a password.
+            guard case .open(_, false) = keyboard else { keyboard = .open(text: nil, secret: true); break }
+            let text = message["data"]?.string.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+            keyboard = .open(text: text, secret: false)
         case "ms.remote.imeEnd":
             keyboard = .closed
         default:
@@ -497,7 +537,7 @@ actor SamsungRemote: RemoteConnection {
 
     // MARK: - REST
 
-    /// `GET /api/v2/`: a Samsung TV's description, or why this isn't one that can be driven (design §4.3).
+    /// `GET /api/v2/`: a Samsung TV's description, or `noRemote` (design §4.3).
     /// Nothing it names (`uri`, `ip`) is ever used as an address.
     private func document(by deadline: ContinuousClock.Instant) async throws -> JSON {
         let url = endpoints.rest.appendingPathComponent("api/v2/")
@@ -505,6 +545,11 @@ actor SamsungRemote: RemoteConnection {
         guard status == 200, let document = try? JSON.parse(data),
               document["type"]?.string == "Samsung SmartTV" || document["device"]?["type"]?.string == "Samsung SmartTV"
         else { throw TVRemoteError.noRemote(host: host, driver: Self.id) }
+        return document
+    }
+
+    /// The description of a TV whose remote can be driven now, or why it can't.
+    private func drivable(_ document: JSON) throws -> JSON {
         if document["device"]?["PowerState"]?.string == "standby" {
             throw TVRemoteError.unreachable(host: host, reason: "the TV is in standby: its port answers, its remote doesn't")
         }
@@ -581,7 +626,7 @@ extension RemoteDriver {
     static func samsung(endpoints: @escaping @Sendable (String) -> SamsungRemote.Endpoints = SamsungRemote.endpoints) -> RemoteDriver {
         RemoteDriver(
             id: "samsung", name: "Samsung TV", platforms: ["samsung_tv"], pairing: .prompt,
-            capabilities: [.keys, .text, .apps], keys: RemoteKey.allCases,
+            capabilities: [.keys, .text, .apps], keys: RemoteKey.allCases, knowsForegroundApp: false,
             texts: Texts(noRemote: "nothing answers like a Samsung TV's remote on port 8002",
                          check: "that the TV is on (not in standby), a 2018 or newer model, and on this Mac's subnet",
                          pairHow: "a person chooses Allow on the TV",

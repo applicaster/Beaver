@@ -116,7 +116,7 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         case .certificateChanged(let host):
             "The TV at \(host) shows a different certificate than when it was paired, so Beaver sent it nothing. "
                 + "If the TV was reset or replaced, pair it again; otherwise check that this address is still your TV."
-        // Capped here, not where the TV's text arrives: remote_type scrubs the typed text out of it first.
+        // Capped here, not where the TV's text arrives: the driver scrubs typed text out of it first.
         case .refused(let what, let text):
             "The TV refused \(what): \(TVText.clean(text)). Check that the TV is on and showing what this needs."
         case .noAnswer(let what):

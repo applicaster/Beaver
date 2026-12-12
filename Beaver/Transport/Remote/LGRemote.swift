@@ -51,6 +51,8 @@ actor LGRemote: RemoteConnection {
     private var pending: [String: Pending] = [:]
     private var lastRequest = 0
     private var lastToken = 0
+    /// The text of the last `type`, until an `enter`: the TV's words in either may echo it.
+    private var typed: String?
 
     /// Replies to one id, in order, and who waits for the next one.
     private struct Pending {
@@ -168,11 +170,23 @@ actor LGRemote: RemoteConnection {
     // §8 item 1, seen on a webOS 4.0 TV: a focused <input> opens the TV's keyboard and the text lands there; with
     // no field focused the TV accepts the text silently, so success means sent, not typed.
     func type(_ text: String, replace: Bool) async throws {
-        _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)])
+        typed = text
+        do {
+            _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)])
+        } catch {
+            throw Self.hiding(text, in: error)
+        }
     }
 
     func enter() async throws {
-        _ = try await request("ssap://com.webos.service.ime/sendEnterKey")
+        defer { typed = nil }
+        do { _ = try await request("ssap://com.webos.service.ime/sendEnterKey") } catch { throw Self.hiding(typed, in: error) }
+    }
+
+    /// The TV's own words, without the typed text in case it echoes it; Beaver's words (`what`) stay whole.
+    private static func hiding(_ text: String?, in error: any Error) -> any Error {
+        guard let text, !text.isEmpty, case .refused(let what, let said)? = error as? TVRemoteError else { return error }
+        return TVRemoteError.refused(what: what, text: said.replacingOccurrences(of: text, with: "…"))
     }
 
     func foregroundApp() async throws -> String? {

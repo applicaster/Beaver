@@ -61,10 +61,22 @@ enum RemoteTools {
         var unreachable: String?
         if paired {
             do {
-                let (info, foreground, apps, capabilities, keys) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
-                    (try await remote.info(), try await remote.foregroundApp(), wantApps ? try await remote.apps() : nil,
-                     RemoteCapability.allCases.filter(remote.capabilities.contains).map(\.rawValue), remote.keys.map(\.rawValue))
+                let (info, foreground, apps, noApps, capabilities, keys) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
+                    let info = try await remote.info(), foreground = try await remote.foregroundApp()
+                    // A remote that can't list its apps still has a status: the list's place says why, and what instead.
+                    var apps: [RemoteApp]?, noApps: String?
+                    if wantApps {
+                        do {
+                            apps = try await remote.apps()
+                        } catch let error as TVRemoteError {
+                            guard case .unsupported = error else { throw error }
+                            noApps = error.localizedDescription
+                        }
+                    }
+                    return (info, foreground, apps, noApps,
+                            RemoteCapability.allCases.filter(remote.capabilities.contains).map(\.rawValue), remote.keys.map(\.rawValue))
                 }
+                target.driver = RemoteDriver.known(info.driver) ?? target.driver
                 let isSessionApp = target.session?.session.appPackage.map { $0 == foreground }
                 structured.merge([
                     "model": JSON(info.model), "osVersion": JSON(info.osVersion), "foregroundApp": JSON(foreground),
@@ -76,12 +88,14 @@ enum RemoteTools {
                 return ToolResult(
                     summary: "\(target.label(info)): paired, \(info.osVersion ?? "OS version unknown"); foreground app "
                         + (foreground ?? "unknown") + (isSessionApp == true ? " (the session's app)" : "") + ".",
-                    body: (["Keys: " + keys.joined(separator: " ")] + (apps ?? []).map { "\($0.id) — \($0.title)" })
+                    body: (["Keys: " + keys.joined(separator: " ")] + (apps ?? []).map { "\($0.id) — \($0.title)" }
+                           + (noApps.map { ["Apps: \($0)"] } ?? []))
                         .joined(separator: "\n"),
                     structured: .object(structured),
-                    next: [example("remote_press", host, "keys: [\"OK\"]"), example("remote_screenshot", host),
-                           apps?.first.map { example("remote_app", host, "action: \"launch\", appId: \"\($0.id)\"") }
-                               ?? example("remote_status", host, "apps: true") + " for the installed apps"],
+                    next: [example("remote_press", host, "keys: [\"OK\"]")]
+                        + (target.can(.screenshot) ? [example("remote_screenshot", host)] : [])
+                        + (noApps != nil ? [] : [apps?.first.map { example("remote_app", host, "action: \"launch\", appId: \"\($0.id)\"") }
+                               ?? example("remote_status", host, "apps: true") + " for the installed apps"]),
                     sessionId: target.session?.id
                 )
             } catch TVRemoteError.notPaired {
@@ -244,7 +258,7 @@ enum RemoteTools {
         // A one-time secret: never in a summary, structured content or an error.
         let code = try args.string("code").flatMap(ToolContext.trimmedNonEmpty)
         let named = try args.string("driver")
-        let target = try await target(args, ctx, tool: "remote_pair", driver: named)
+        var target = try await target(args, ctx, tool: "remote_pair", driver: named)
         let host = target.host
         // A code with no driver named finishes the pairing the remote kept for this TV started, whatever kind a stale
         // credential or the platform says: `TVRemotes.pair` picks that remote's driver first.
@@ -255,8 +269,9 @@ enum RemoteTools {
         } catch TVRemoteError.busy {
             throw ToolError("The TV at \(host) is busy: a pairing may already be waiting on it, or another remote sequence holds it. "
                 + "Call remote_status in a moment. Example: \(example("remote_status", host)).")
-        } catch TVRemoteError.unsupported(let what, let instead) {
-            // A code for a TV that pairs with a prompt: refused before anything was sent.
+        } catch TVRemoteError.unsupported(let what, let instead) where code != nil {
+            // A code for a TV that pairs with a prompt: refused before anything was sent. Any other `unsupported` (a TV
+            // that can't be paired at all) is `toolError`'s, which doesn't suggest pairing again.
             throw ToolError("\(TVRemoteError.unsupported(what: what, instead: instead).localizedDescription) "
                 + "Example: \(example("remote_pair", host)).")
         } catch {
@@ -276,11 +291,14 @@ enum RemoteTools {
                 sessionId: target.session?.id
             )
         }
+        // The kind that paired, which a code with no driver named may not have known beforehand.
+        target.driver = RemoteDriver.known(info.driver) ?? target.driver
         return ToolResult(
             summary: already ? "Already paired with \(info.label)." : "Paired with \(info.label); Beaver keeps its key in the Keychain.",
             structured: ["outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "model": JSON(info.model),
                          "osVersion": JSON(info.osVersion), "timeoutMs": JSON(timeout), "driver": .string(info.driver)],
-            next: [example("remote_status", host) + " for its foreground app and keys", example("remote_screenshot", host)],
+            next: [example("remote_status", host) + (target.knowsForegroundApp ? " for its foreground app and keys" : " for its keys")]
+                + (target.can(.screenshot) ? [example("remote_screenshot", host)] : []),
             sessionId: target.session?.id
         )
     }
@@ -366,7 +384,8 @@ enum RemoteTools {
             let why = (failure.error as? LocalizedError)?.errorDescription ?? failure.error.localizedDescription
             throw ToolError("Sent \(sent[..<failure.sent].joined(separator: ", ")); \(rest[0]) wasn't sent"
                 + (rest.count > 1 ? ", nor the \(rest.count - 1) key(s) after it" : "") + ": \(why) Don't repeat the keys that went. "
-                + "Example: \(example("remote_screenshot", host)) to see where it got to, then \(example("remote_press", host, "keys: \(list(rest))")).")
+                + "Example: " + (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see where it got to, then " : "")
+                + "\(example("remote_press", host, "keys: \(list(rest))")).")
         } catch {
             throw toolError((error as? PressFailed)?.error ?? error, host: host,
                             retry: example("remote_press", host, "keys: \(list(sent))"), lead: "Nothing was sent: ", target: target)
@@ -375,7 +394,8 @@ enum RemoteTools {
         var summary = "Sent \(sent.joined(separator: ", ")) to \(target.label)"
         var body = ""
         var structured: [String: JSON] = ["sent": .array(sent.map(JSON.string)), "host": .string(host), "delayMs": JSON(delay)]
-        var next = [example("remote_screenshot", host) + " to see whether they landed: the TV acknowledges no key"]
+        var next = target.can(.screenshot)
+            ? [example("remote_screenshot", host) + " to see whether they landed: the TV acknowledges no key"] : []
         var sessionId = target.session?.id
         if let session = target.session, let before {
             structured["sessionId"] = JSON(session.id)
@@ -439,11 +459,7 @@ enum RemoteTools {
         guard let text = try args.string("text") else {
             throw ToolError("text is required. Example: remote_type(text: \"news\", submit: true).")
         }
-        // The TV's own words, without the text in case it echoes it; Beaver's words (host, example) stay whole.
-        @Sendable func hide(_ error: any Error) -> any Error {
-            guard !text.isEmpty, case .refused(let what, let said)? = error as? TVRemoteError else { return error }
-            return TVRemoteError.refused(what: what, text: said.replacingOccurrences(of: text, with: "…"))
-        }
+        // A TV's words that echo the text are the driver's to keep out of its errors: here they would shred Beaver's own.
         let replace = try args.bool("replace") ?? false
         let submit = try args.bool("submit") ?? false
         guard !text.isEmpty || replace else {
@@ -467,18 +483,19 @@ enum RemoteTools {
                 return before
             }
         } catch let failure as EnterFailed {
-            let error = hide(failure.error)
+            let error = failure.error
             let why = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             throw ToolError("Sent \(text.count) character(s) to \(target.label), but Enter wasn't pressed: \(why) Don't type it again. "
-                + "Example: \(example("remote_screenshot", host)) to see the field, then \(example("remote_press", host, "keys: [\"OK\"]")).")
+                + "Example: " + (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see the field, then " : "")
+                + "\(example("remote_press", host, "keys: [\"OK\"]")).")
         } catch {
-            throw toolError(hide(error), host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ",
+            throw toolError(error, host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ",
                             target: target)
         }
         var structured: [String: JSON] = ["length": JSON(text.count), "replace": .bool(replace), "submit": .bool(submit),
                                           "host": .string(host)]
-        var next = [example("remote_screenshot", host)
-            + " to check the field: this means sent, not typed (with no field focused the TV takes the text silently)"]
+        var next = target.can(.screenshot) ? [example("remote_screenshot", host)
+            + " to check the field: this means sent, not typed (with no field focused the TV takes the text silently)"] : []
         if let session = target.session, let before {
             structured["sessionId"] = JSON(session.id)
             structured["afterId"] = JSON(before)
@@ -545,10 +562,10 @@ enum RemoteTools {
             structured: .object(structured),
             next: action == "launch"
                 // The TV's answer isn't proof the app is on screen: an id that never came to the front still succeeded.
-                ? [example("remote_status", host) + " — its foregroundApp says whether \(appId) came to the front; "
-                       + "the TV's answer only says it took the request",
-                   example("remote_screenshot", host),
-                   "beaver_status() in a few seconds for its new session, once the app connects"]
+                ? (target.knowsForegroundApp ? [example("remote_status", host) + " — its foregroundApp says whether \(appId) "
+                       + "came to the front; the TV's answer only says it took the request"] : [])
+                   + (target.can(.screenshot) ? [example("remote_screenshot", host)] : [])
+                   + ["beaver_status() in a few seconds for its new session, once the app connects"]
                 : [example("remote_app", host, "action: \"launch\", appId: \"\(appId)\"") + " to start it again", "beaver_status()"],
             sessionId: target.session?.id
         )
@@ -614,6 +631,11 @@ enum RemoteTools {
 
         /// The driver's words, or words that fit any TV.
         var texts: RemoteDriver.Texts { RemoteDriver.texts(of: driver?.id ?? "") }
+
+        /// Whether a Next line that needs `capability` can work; a kind not known yet keeps it.
+        func can(_ capability: RemoteCapability) -> Bool { driver?.capabilities.contains(capability) ?? true }
+
+        var knowsForegroundApp: Bool { driver?.knowsForegroundApp ?? true }
 
         /// The TV as `info` names it, then the session's app.
         func label(_ info: RemoteInfo) -> String {

@@ -14,10 +14,10 @@ struct SamsungRemoteTests {
     private static let host = "127.0.0.1"
 
     private static func remote(_ tv: FakeSamsungTV, keys: MemoryRemoteKeyStore = MemoryRemoteKeyStore(),
-                               ready: Duration = .seconds(5), appsTimeout: Duration = .seconds(3),
+                               ready: Duration = .seconds(5), info: Duration = .seconds(5), appsTimeout: Duration = .seconds(3),
                                keyGap: Duration = .milliseconds(120)) -> SamsungRemote {
         SamsungRemote(host: host, keys: keys, endpoints: { _ in tv.endpoints },
-                      timing: RemoteDriver.Timing(ready: ready, info: .seconds(5), probe: .seconds(3)),
+                      timing: RemoteDriver.Timing(ready: ready, info: info, probe: .seconds(3)),
                       appsTimeout: appsTimeout, keyGap: keyGap)
     }
 
@@ -70,7 +70,7 @@ struct SamsungRemoteTests {
 
     // MARK: - Probing
 
-    @Test("The probe reads the info document: a Samsung TV, standby, another host, an old TV, a huge answer, nothing")
+    @Test("The probe reads the info document: a Samsung TV (in standby, or too old, too), another host, a huge answer, nothing; pair and info say why standby and old TVs can't be driven")
     func probe() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
@@ -79,8 +79,11 @@ struct SamsungRemoteTests {
         #expect(tv.http == ["GET /api/v2/"])
         #expect(tv.upgrades.isEmpty)
 
+        // Still a Samsung TV: the probe answers; info and pair give the reason.
         tv.update { $0.document = .samsung(power: "standby") }
-        guard case .unreachable(_, let reason)? = await remote.probe() else { Issue.record("expected unreachable"); return }
+        #expect(await remote.probe() == nil)
+        guard case .unreachable(_, let reason)? = await Self.error({ _ = try await remote.info() }) as? TVRemoteError
+        else { Issue.record("expected unreachable"); return }
         #expect(reason.contains("standby"))
 
         for other in [FakeSamsungTV.Document.json(["type": "Router", "device": ["type": "Router"]]), .html] {
@@ -89,8 +92,11 @@ struct SamsungRemoteTests {
         }
         for auth in [nil, "false"] {
             tv.update { $0.document = .samsung(tokenAuth: auth) }
-            guard case .unsupported? = await remote.probe() else { Issue.record("expected unsupported for \(auth ?? "nil")"); continue }
+            #expect(await remote.probe() == nil)
+            let error = await Self.error { _ = try await remote.pair(code: nil, until: Self.soon()) }
+            guard case .unsupported? = error as? TVRemoteError else { Issue.record("expected unsupported for \(auth ?? "nil")"); continue }
         }
+        #expect(tv.upgrades.isEmpty)
 
         // An answer that never ends: refused at the limit, not read to the end (there is none).
         tv.update { $0.document = .huge }
@@ -200,6 +206,24 @@ struct SamsungRemoteTests {
         #expect(tv.frames.isEmpty)
     }
 
+    @Test("info asks the channel: a known token connects, a refused one is notPaired, a silent channel leaves the model")
+    func infoAsksTheChannel() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        #expect(try await Self.remote(tv, keys: Self.paired(tv)).info().model == "QN65S95BAFXZA")
+        #expect(tv.upgrades.count == 1)
+
+        tv.update { $0.prompt = .unauthorized }
+        let refused = await Self.error { _ = try await Self.remote(tv, keys: Self.paired(tv, token: "OLD", known: false)).info() }
+        #expect(refused as? TVRemoteError == .notPaired(host: Self.host, driver: "samsung"))
+
+        tv.update { $0.prompt = .silence }
+        let started = ContinuousClock.now
+        let silent = Self.remote(tv, keys: Self.paired(tv, token: "OLD2", known: false), info: .seconds(1))
+        #expect(try await silent.info().model == "QN65S95BAFXZA")
+        #expect(started.duration(to: .now) < .seconds(3))
+    }
+
     @Test("A token the TV renews on connecting is stored over the old one, with the same pin")
     func renewedTokenIsStored() async throws {
         let tv = try await FakeSamsungTV.start()
@@ -240,36 +264,60 @@ struct SamsungRemoteTests {
         guard case .noAnswer? = error as? TVRemoteError else { Issue.record("expected noAnswer, got \(String(describing: error))"); return }
         #expect(error?.localizedDescription.contains("remote_pair") == true)
         #expect(error?.localizedDescription.contains(token) == false)
+    }
 
-        // A TV that is gone: the system's words for it don't carry the token either.
-        let endpoints = tv.endpoints
-        tv.stop()
-        let gone = SamsungRemote(host: Self.host, keys: keys, endpoints: { _ in endpoints },
-                                 timing: RemoteDriver.Timing(ready: .seconds(2), info: .seconds(2), probe: .seconds(2)))
-        let refused = await Self.error { try await gone.press(.ok) }
-        #expect(refused != nil)
-        #expect(refused?.localizedDescription.contains(token) == false)
+    @Test("The system's words for a failed connection lose the token, as sent and percent-encoded")
+    func failuresLoseTheToken() {
+        let token = "a+b c"
+        let error = SamsungRemote.scrubbed(
+            TVRemoteError.unreachable(host: Self.host, reason: "failed: wss://127.0.0.1:8002/api?name=QmVhdmVy&token=a%2Bb%20c (a+b c)"),
+            token: token)
+        guard case .unreachable(_, let reason)? = error as? TVRemoteError else { Issue.record("expected unreachable"); return }
+        #expect(!reason.contains(token))
+        #expect(!reason.contains("a%2Bb%20c"))
+        #expect(reason.contains("token=…"))
     }
 
     // MARK: - Keys
 
-    @Test("Keys arrive in order, at least the key gap apart")
+    @Test("Keys arrive in order; each press takes at least the key gap")
     func keysKeepTheirGap() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
         let remote = Self.remote(tv, keys: Self.paired(tv), keyGap: .milliseconds(80))
-        // Connected first, so both keys measured go out on an open channel.
-        try await remote.press(.up)
-        try await waitUntil { tv.frames.count == 1 }
-        try await Task.sleep(for: .milliseconds(100))
-        try await remote.press(.down)
-        try await remote.press(.left)
+        for key in [RemoteKey.up, .down, .left] {
+            let started = ContinuousClock.now
+            try await remote.press(key)
+            #expect(started.duration(to: .now) >= .milliseconds(80), "\(key)")
+        }
         try await waitUntil { tv.frames.count == 3 }
         #expect(tv.frames.map { $0["params"]?["DataOfCmd"]?.string } == ["KEY_UP", "KEY_DOWN", "KEY_LEFT"])
-        let times = tv.frameTimes
-        // Arrival times on the fake's side; a few ms of loopback jitter allowed.
-        #expect(times[1].duration(to: times[2]) >= .milliseconds(75))
         #expect(tv.frames.first == SamsungRemote.keyMessage(.up))
+    }
+
+    @Test("A channel the TV drops right after a key: that key reports not sent; the next call connects again")
+    func aDroppedChannelLosesTheKey() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let remote = Self.remote(tv, keys: Self.paired(tv))
+        tv.update { $0.dropOnKey = "KEY_UP" }
+        let lost = await Self.error { try await remote.press(.up) }
+        guard case .noAnswer? = lost as? TVRemoteError else { Issue.record("expected noAnswer, got \(String(describing: lost))"); return }
+        try await remote.press(.down)
+        #expect(tv.upgrades.count == 2)
+        try await waitUntil { tv.frames.count == 2 }
+        #expect(tv.frames.last == SamsungRemote.keyMessage(.down))
+    }
+
+    @Test("A remote let go closes its channel: nothing keeps reading it")
+    func aRemoteLetGoClosesItsChannel() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        do {
+            let remote = Self.remote(tv, keys: Self.paired(tv))
+            try await remote.press(.up)
+        }
+        try await waitUntil(.seconds(3)) { tv.endedSockets == 1 }
     }
 
     // MARK: - Text
@@ -367,7 +415,7 @@ struct SamsungRemoteTests {
         try await waitUntil { Self.sentTexts(tv) == ["hi"] }
     }
 
-    @Test("custom.remote.textReceived goes once per connection, before the first text")
+    @Test("custom.remote.textReceived goes once, before the first text, not before every text")
     func textReceivedGoesOnceBeforeTheFirstText() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
@@ -377,6 +425,36 @@ struct SamsungRemoteTests {
         try await waitUntil { tv.frames.count == 3 }
         #expect(tv.frames[0] == SamsungRemote.emit("custom.remote.textReceived", to: "broadcast"))
         #expect(tv.frames.dropFirst().map { $0["params"]?["TypeOfRemote"] } == ["SendInputString", "SendInputString"])
+    }
+
+    @Test("custom.remote.textReceived goes again for each keyboard the TV opens on one channel")
+    func textReceivedGoesOncePerKeyboard() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let remote = try await Self.keyboard(tv, field: "ab")   // verdict, imeStart, imeUpdate
+        try await remote.type("x", replace: true)               // imeUpdate
+        try await remote.enter()                                // imeEnd
+        try await remote.press(.ok)                             // imeStart, imeUpdate
+        try await waitUntil { await remote.received >= 7 }
+        try await remote.type("y", replace: true)
+        try await waitUntil { Self.sentTexts(tv) == ["x", "y"] }
+        let broadcasts = tv.frames.filter { $0 == SamsungRemote.emit("custom.remote.textReceived", to: "broadcast") }
+        #expect(broadcasts.count == 2)
+        #expect(tv.upgrades.count == 1)
+    }
+
+    @Test("An imeUpdate with no imeStart on this channel isn't taken as the field's text: adding to it is unsupported")
+    func anUpdateWithoutAStartIsntTheField() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        // The keyboard opened before Beaver connected; it may be a password field, whose updates are empty.
+        tv.update { $0.before = [["event": "ms.remote.imeUpdate", "data": .string(Data("ab".utf8).base64EncodedString())]] }
+        let remote = Self.remote(tv, keys: Self.paired(tv))
+        try await remote.press(.up)
+        try await waitUntil { await remote.received >= 2 }
+        let error = await Self.error { try await remote.type("c", replace: false) }
+        guard case .unsupported? = error as? TVRemoteError else { Issue.record("expected unsupported, got \(String(describing: error))"); return }
+        #expect(Self.sentTexts(tv).isEmpty)
     }
 
     @Test("Enter is the keyboard's SendInputEnd")
@@ -394,6 +472,7 @@ struct SamsungRemoteTests {
         let hidden = [secret, Data(secret.utf8).base64EncodedString()]
         var errors: [any Error] = []
         let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
         // Unsupported (blind add), refused (keyboard closed), not paired, unreachable (the TV is gone).
         let blind = Self.remote(tv, keys: Self.paired(tv))
         errors += [await Self.error { try await blind.type(secret, replace: false) }].compactMap { $0 }
@@ -408,6 +487,30 @@ struct SamsungRemoteTests {
         #expect(errors.count == 4)
         for error in errors {
             for text in hidden { #expect(!error.localizedDescription.contains(text), "\(error)") }
+        }
+    }
+
+    @Test("A TV whose words echo the typed text (an ms.error, a close reason) then drops the channel: neither type's error nor the next call's holds the text, directly or through the tools")
+    func theTVsWordsDontCarryTheText() async throws {
+        let secret = "s3cret-Echoed"
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let remote = Self.remote(tv, keys: Self.paired(tv))
+        tv.echoTypedTextInAnError = true
+        let typed = await Self.error { try await remote.type(secret, replace: true) }
+        #expect(typed != nil)
+        #expect(typed?.localizedDescription.contains(secret) == false)
+        let pressed = await Self.error { try await remote.press(.ok) }
+        #expect(pressed?.localizedDescription.contains(secret) != true)
+
+        let f = try SamsungToolsFixture(tv)
+        var results = [try await f.call("remote_type", ["text": .string(secret), "replace": true, "submit": true])]
+        results.append(try await f.call("remote_press", ["keys": ["OK"]]))
+        results.append(try await f.call("remote_status", [:]))
+        for result in results { #expect(!result.text.contains(secret), "\(SamsungToolsFixture.text(result))") }
+        for row in try await f.store.agentActivity() {
+            #expect(!row.summary.contains(secret))
+            #expect(!(row.error ?? "").contains(secret))
         }
     }
 
@@ -547,19 +650,8 @@ struct SamsungRemoteTests {
     func throughTheTools() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
-        let store = try LogStore(source: .inMemory)
-        let keys = MemoryRemoteKeyStore()
-        let remotes = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
-            .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints })])
-        let server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes),
-                               journal: AgentJournal(store: store))
-        func call(_ tool: String, _ arguments: JSON) async throws -> JSON {
-            let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                    "params": ["name": .string(tool), "arguments": arguments]]).data()
-            let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
-            return try #require(try JSON.parse(data)["result"])
-        }
-        func text(_ result: JSON) -> String { result["content"]?.array?.first?["text"]?.string ?? "" }
+        let f = try SamsungToolsFixture(tv, paired: false)
+        let (store, keys, call, text) = (f.store, f.keys, f.call, SamsungToolsFixture.text)
         let host: JSON = .string(Self.host)
 
         let paired = try await call("remote_pair", ["host": host])
@@ -606,6 +698,110 @@ struct SamsungRemoteTests {
         #expect(text(shot).contains("X-Ray's `ui` toolbox"))
         #expect(text(shot).contains("Example:"))
     }
+
+    @Test("Through the tools, a refusal in the driver's own words arrives whole: typing \"e\" with no keyboard open")
+    func theDriversWordsArriveWhole() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        tv.update { $0.keyboardOnEnter = ("ab", false) }
+        let f = try SamsungToolsFixture(tv)
+        _ = try await f.call("remote_press", ["keys": ["OK"]])
+        let submitted = try await f.call("remote_type", ["text": "x", "replace": true, "submit": true])
+        #expect(submitted["isError"] == false, "\(SamsungToolsFixture.text(submitted))")
+        try await Task.sleep(for: .milliseconds(100))   // the imeEnd, read well within the key gap Enter waited
+        let refused = try await f.call("remote_type", ["text": "e", "replace": true])
+        #expect(refused["isError"] == true)
+        #expect(SamsungToolsFixture.text(refused).contains("no keyboard is open on the TV: focus a text field and press OK first"))
+    }
+
+    @Test("remote_status with apps on a TV that doesn't list them: the status, and why not, with what instead")
+    func statusWithoutTheApps() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let f = try SamsungToolsFixture(tv)
+        let status = try await f.call("remote_status", ["apps": true])
+        let text = SamsungToolsFixture.text(status)
+        #expect(status["isError"] == false, "\(text)")
+        #expect(status["structuredContent"]?["paired"] == true)
+        #expect(status["structuredContent"]?["apps"] == nil)
+        #expect(text.contains("Apps: This Samsung TV doesn't list its apps"))
+        #expect(text.contains("sdb shell 0 applist"))
+        #expect(!text.contains("apps: true"))
+    }
+
+    @Test("Pairing a TV too old to pair says why, and doesn't suggest pairing again")
+    func pairingAnOldTVDoesntSuggestPairing() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        tv.update { $0.document = .samsung(tokenAuth: nil) }
+        let f = try SamsungToolsFixture(tv, paired: false)
+        let paired = try await f.call("remote_pair")
+        let text = SamsungToolsFixture.text(paired)
+        #expect(paired["isError"] == true)
+        #expect(text.contains("2016–2017"))
+        #expect(!text.contains("remote_pair("))
+        #expect(tv.upgrades.isEmpty)
+    }
+
+    @Test("No Next line suggests what a Samsung TV can't do: a screenshot, or its foreground app")
+    func nextSuggestsOnlyWhatWorks() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let f = try SamsungToolsFixture(tv, paired: false)
+        var results = [try await f.call("remote_pair"), try await f.call("remote_status"),
+                       try await f.call("remote_press", ["keys": ["OK"]])]
+        tv.update { $0.dropOnKey = "KEY_DOWN" }
+        let partly = try await f.call("remote_press", ["keys": ["UP", "DOWN"]])
+        #expect(SamsungToolsFixture.text(partly).contains("Sent UP; DOWN wasn't sent"))
+        results += [partly,
+                    try await f.call("remote_type", ["text": "news", "replace": true]),
+                    try await f.call("remote_app", ["action": "launch", "appId": "3201907018807"])]
+        for result in results {
+            let text = SamsungToolsFixture.text(result)
+            #expect(!text.contains("remote_screenshot"), "\(text)")
+            #expect(!text.contains("foregroundApp"), "\(text)")
+            #expect(!text.contains("foreground app and"), "\(text)")
+        }
+    }
+}
+
+/// Beaver's tools driving a `FakeSamsungTV`: the registry has `.samsung(endpoints:)` pointed at `tv`, and with
+/// `paired`, the token "T1" is stored (pinned to the fake's certificate) and known to the TV. Every tool, over an
+/// in-memory store whose journal a test can read (`store.agentActivity()`). Tests across drivers use it too.
+struct SamsungToolsFixture {
+    static let host = "127.0.0.1"
+    let tv: FakeSamsungTV
+    let store: LogStore
+    let keys: MemoryRemoteKeyStore
+    let remotes: TVRemotes
+    let server: MCPServer
+
+    init(_ tv: FakeSamsungTV, paired: Bool = true) throws {
+        self.tv = tv
+        store = try LogStore(source: .inMemory)
+        keys = MemoryRemoteKeyStore()
+        if paired {
+            keys.save(RemoteCredential(driver: "samsung", clientKey: "T1", certSHA256: tv.certificateHash), for: Self.host)
+            tv.update { _ = $0.known.insert("T1") }
+        }
+        remotes = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
+            .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints })])
+        server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes),
+                           journal: AgentJournal(store: store))
+    }
+
+    /// One `tools/call` at the fake TV's host (unless `arguments` names another); the JSON-RPC result.
+    func call(_ tool: String, _ arguments: JSON = [:]) async throws -> JSON {
+        var arguments = arguments.object ?? [:]
+        if arguments["host"] == nil { arguments["host"] = .string(Self.host) }
+        let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": ["name": .string(tool), "arguments": .object(arguments)]]).data()
+        let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
+        return try #require(try JSON.parse(data)["result"])
+    }
+
+    /// A result's text: summary, body and Next.
+    static func text(_ result: JSON) -> String { result["content"]?.array?.first?["text"]?.string ?? "" }
 }
 
 private struct Timeout: Error {}
@@ -652,6 +848,10 @@ final class FakeSamsungTV: Sendable {
         var appBody = Data("true".utf8)
         /// KEY_ENTER focuses a field: the keyboard opens holding this (`text` nil: no imeUpdate).
         var keyboardOnEnter: (text: String?, secret: Bool)?
+        /// The TV drops the channel when this key (`KEY_…`) arrives, once.
+        var dropOnKey: String?
+        /// `echoTypedTextInAnError`.
+        var echoTypedText = false
     }
 
     private struct State {
@@ -662,6 +862,7 @@ final class FakeSamsungTV: Sendable {
         var http: [String] = []
         var sockets: [NWConnection] = []
         var connections: [NWConnection] = []
+        var ended = 0
     }
     private let state = Mutex(State())
     private let listener: NWListener
@@ -680,6 +881,15 @@ final class FakeSamsungTV: Sendable {
     var http: [String] { state.withLock { $0.http } }
     /// What the focused field holds.
     var field: String? { state.withLock { $0.keyboard?.text } }
+    /// Channels that closed while the TV ran (`stop` closing them doesn't count).
+    var endedSockets: Int { state.withLock { $0.ended } }
+
+    /// A TV whose words echo typed text: every `SendInputString` gets an `ms.error` quoting the text, then a close
+    /// frame whose reason quotes it too, and the channel drops. For checking that typed text stays out of errors.
+    var echoTypedTextInAnError: Bool {
+        get { state.withLock { $0.script.echoTypedText } }
+        set { state.withLock { $0.script.echoTypedText = newValue } }
+    }
 
     static func appsReply(_ apps: [JSON]) -> Data {
         JSON.object(["event": "ed.installedApp.get", "from": "host", "data": ["data": .array(apps)]]).data()
@@ -804,7 +1014,10 @@ final class FakeSamsungTV: Sendable {
 
     private func serve(_ c: NWConnection) {
         state.withLock { $0.connections.append(c) }
-        c.stateUpdateHandler = { if case .failed = $0 { c.cancel() } }
+        c.stateUpdateHandler = { [weak self] in
+            if case .failed = $0 { c.cancel() }
+            if case .cancelled = $0 { self?.state.withLock { s in if s.sockets.contains(where: { $0 === c }) { s.ended += 1 } } }
+        }
         c.start(queue: queue)
         readHead(c, Data())
     }
@@ -916,12 +1129,23 @@ final class FakeSamsungTV: Sendable {
         let params = m["params"]
         switch (m["method"]?.string, params?["TypeOfRemote"]?.string) {
         case ("ms.remote.control", "SendRemoteKey"?):
+            let drop = state.withLock { s -> Bool in
+                guard let key = params?["DataOfCmd"]?.string, s.script.dropOnKey == key else { return false }
+                s.script.dropOnKey = nil
+                return true
+            }
+            if drop { return c.cancel() }
             guard params?["DataOfCmd"] == "KEY_ENTER", let open = state.withLock({ $0.script.keyboardOnEnter }) else { return }
             state.withLock { $0.keyboard = (open.text ?? "", open.secret) }
             send(["event": "ms.remote.imeStart", "data": open.secret ? "password" : "url", "entrylimit": 2048], on: c)
             if let text = open.text { imeUpdate(open.secret ? "" : text, on: c) }
         case ("ms.remote.control", "SendInputString"?):
             let text = params?["Cmd"]?.string.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            if state.withLock({ $0.script.echoTypedText }) {
+                send(["event": "ms.error", "data": ["message": .string("unexpected input: \(text)")]], on: c)
+                let reason = Data("bad input \(text)".utf8.prefix(120))
+                return c.send(content: Self.frame(0x8, Data([0x03, 0xEF]) + reason), completion: .contentProcessed { _ in c.cancel() })
+            }
             // SendInputString replaces the field; with no keyboard open it does nothing.
             guard let secret = state.withLock({ s -> Bool? in
                 guard let open = s.keyboard else { return nil }

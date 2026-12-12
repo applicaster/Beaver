@@ -43,6 +43,8 @@ public struct RemoteDriver: Sendable {
     public let capabilities: Set<RemoteCapability>
     /// The keys this kind of remote has, in `RemoteKey`'s order.
     public let keys: [RemoteKey]
+    /// Whether `foregroundApp()` can say which app is in front: results suggest checking it only then.
+    public var knowsForegroundApp = true
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
