@@ -84,7 +84,7 @@ struct RemoteStripView: View {
             line("\(model.driver.name) at \(model.host) isn't paired", button: "Pair…",
                  help: "Pair with the TV: \(Self.pairHow(model))") { model.pair() }
         case .pairing:
-            line(model.driver.texts.pairingLine, button: "Cancel",
+            line(model.checkingCode ? "Checking the code…" : model.driver.texts.pairingLine, button: "Cancel",
                  help: model.driver.pairing == .prompt ? "Stop waiting for the TV's prompt" : "Stop pairing with the TV") {
                 model.cancelPairing()
             }

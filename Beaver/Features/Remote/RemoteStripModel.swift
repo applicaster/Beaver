@@ -25,6 +25,8 @@ final class RemoteStripModel {
     private(set) var state: State?
     /// "Screenshot copied", for 2 s.
     private(set) var note: String?
+    /// `.pairing` is checking a code the person typed, not waiting on the TV.
+    private(set) var checkingCode = false
     let host: String
     let driver: RemoteDriver
 
@@ -89,18 +91,31 @@ final class RemoteStripModel {
         pairing(code: code)
     }
 
-    /// Cancelling the pairing's task takes the TV's call back; a code not typed is simply not sent.
+    /// Cancelling the pairing's task takes the TV's call back; a code on the TV is taken off it.
     func cancelPairing() {
-        if state == .pairing { work?.cancel() } else if state == .codeEntry { Task { await refresh() } }
+        if state == .pairing {
+            work?.cancel()
+        } else if state == .codeEntry, work == nil {
+            work = Task {
+                defer { work = nil }
+                await remotes.cancelPairing(host)
+                await refresh()
+            }
+        }
     }
 
     private func pairing(code: String?) {
         state = .pairing
+        checkingCode = code != nil
         work = Task {
             defer { work = nil }
             do {
                 let outcome = try await remotes.pair(host, driver: driver.id, code: code, timeout: Self.pairTimeout)
-                if case .codeNeeded = outcome { state = .codeEntry } else { state = .ready }
+                if Task.isCancelled {
+                    // Cancelled as the TV answered: a code it shows now finishes nothing.
+                    if case .codeNeeded = outcome { await remotes.cancelPairing(host) }
+                    await refresh()
+                } else if case .codeNeeded = outcome { state = .codeEntry } else { state = .ready }
             } catch {
                 if Task.isCancelled { await refresh() } else { state = Self.failed(error) }
             }
@@ -111,6 +126,7 @@ final class RemoteStripModel {
     func stop() {
         work?.cancel()
         noteClear?.cancel()
+        if state == .codeEntry { Task { [remotes, host] in await remotes.cancelPairing(host) } }
     }
 
     private func perform<T: Sendable>(_ body: @escaping @Sendable (any TVRemote) async throws -> T,

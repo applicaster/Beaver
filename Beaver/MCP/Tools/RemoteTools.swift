@@ -20,6 +20,8 @@ enum RemoteTools {
     /// A sequence stops once this has passed since its first key, even if its pauses fit `maxSequenceMillis`: a
     /// driver's key can take a second (D104). Task-local, so a test shortens it for its own calls only.
     @TaskLocal static var sequenceLimit: Duration = .milliseconds(maxSequenceMillis)
+    /// How far past its time a sequence may run before it stops: the pauses alone add a few ms each.
+    static let sequenceGrace = Duration.seconds(1)
     static let maxTextLength = 1_000
     static let maxPairMillis = 50_000
 
@@ -241,11 +243,15 @@ enum RemoteTools {
         let timeout = min(maxPairMillis, max(1_000, try args.int("timeoutMs") ?? maxPairMillis))
         // A one-time secret: never in a summary, structured content or an error.
         let code = try args.string("code").flatMap(ToolContext.trimmedNonEmpty)
-        let target = try await target(args, ctx, tool: "remote_pair", driver: try args.string("driver"))
+        let named = try args.string("driver")
+        let target = try await target(args, ctx, tool: "remote_pair", driver: named)
         let host = target.host
+        // A code with no driver named finishes the pairing the remote kept for this TV started, whatever kind a stale
+        // credential or the platform says: `TVRemotes.pair` picks that remote's driver first.
+        let driver = code != nil && named == nil ? nil : target.driver?.id
         let outcome: TVRemotes.PairOutcome
         do {
-            outcome = try await ctx.remotes.pair(host, driver: target.driver?.id, code: code, timeout: .milliseconds(timeout))
+            outcome = try await ctx.remotes.pair(host, driver: driver, code: code, timeout: .milliseconds(timeout))
         } catch TVRemoteError.busy {
             throw ToolError("The TV at \(host) is busy: a pairing may already be waiting on it, or another remote sequence holds it. "
                 + "Call remote_status in a moment. Example: \(example("remote_status", host)).")
@@ -265,7 +271,7 @@ enum RemoteTools {
                 summary: "The \(shown.label) shows a code. Ask the user for it, then call remote_pair again with it.",
                 structured: ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
                              "timeoutMs": JSON(timeout)],
-                next: [example("remote_pair", host, "code: \"<the code on the TV>\"")
+                next: [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\"")
                        + " — while the TV still shows it; it expires if the TV takes it off the screen"],
                 sessionId: target.session?.id
             )
@@ -334,7 +340,8 @@ enum RemoteTools {
 
         // All keys inside one hold of the TV: a click in Beaver can't land between them.
         let before: Int64?
-        let stopAfter = sequenceLimit
+        // The logs to collect come out of the keys' time; getting ready has its own budget (`withRemote`).
+        let stopAfter = sequenceLimit - .milliseconds(collect)
         do {
             before = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
                 // Read once the TV is held, right before the first key: earlier events weren't caused by the keys.
@@ -343,9 +350,11 @@ enum RemoteTools {
                 for (i, key) in keys.enumerated() {
                     do {
                         if i > 0 { try await Task.sleep(for: .milliseconds(delay)) }
-                        if let first, first.duration(to: .now) >= stopAfter { throw SequenceTooLong(limit: stopAfter) }
-                        first = first ?? .now
+                        if let first, first.duration(to: .now) > stopAfter + sequenceGrace {
+                            throw SequenceTooLong(limit: stopAfter)
+                        }
                         try await remote.press(key)
+                        first = first ?? .now
                     } catch {
                         throw PressFailed(sent: i, error: error)
                     }
@@ -401,12 +410,13 @@ enum RemoteTools {
         let error: any Error
     }
 
-    /// The sequence ran `sequenceLimit` since its first key: the rest isn't sent, so the call stays within 60 s.
+    /// The keys ran past their time since the first one (`sequenceLimit` less the logs to collect): the rest isn't
+    /// sent, so the call stays within 60 s.
     private struct SequenceTooLong: LocalizedError {
         let limit: Duration
         var errorDescription: String? {
-            "the sequence had run \(Int(limit / .milliseconds(1))) ms "
-                + "since its first key, the most one call may."
+            "the keys had run past \(Int(limit / .milliseconds(1))) ms since the first one, "
+                + "the most one call has for them besides collecting logs."
         }
     }
 

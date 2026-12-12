@@ -106,7 +106,8 @@ public struct RemoteDriver: Sendable {
 }
 
 /// What a driver's remote is to the registry: `TVRemote` (what tool bodies and the strip get) plus what only
-/// `TVRemotes` calls.
+/// `TVRemotes` calls. `disconnect()` must not block: the registry awaits it while it holds the TV, and right after
+/// giving up on a probe that may still be stuck.
 protocol RemoteConnection: TVRemote {
     /// The registry got the TV for a sequence: getting ready shares one budget from now (D101).
     func beginHold() async

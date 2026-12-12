@@ -23,7 +23,7 @@ public actor TVRemotes {
     static let idleTimeout = Duration.seconds(300)
     /// How long a call waits for a TV another sequence holds before it is `.busy`.
     static let busyWait = Duration.seconds(5)
-    /// Each kind of remote's answer to a probe (D101).
+    /// Each kind of remote's answer to a probe (D101). The registry gives up on a probe 1 s after it.
     static let probeTimeout = Duration.seconds(3)
 
     /// The kinds of remote this registry drives: `RemoteDriver.all`, or a test's.
@@ -56,14 +56,15 @@ public actor TVRemotes {
     }
 
     /// Tests: these drivers and no others. Their names and texts become what errors and labels with their ids say.
+    /// `probeTimeout` shortens a probe's budget.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
-         readyTimeout: Duration = LGRemote.readyTimeout) {
+         readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout) {
         RemoteDriver.register(drivers)
         self.drivers = drivers
         self.keys = keys
         self.busyWait = busyWait
-        timing = RemoteDriver.Timing(ready: readyTimeout, info: infoTimeout, probe: Self.probeTimeout)
+        timing = RemoteDriver.Timing(ready: readyTimeout, info: infoTimeout, probe: probeTimeout)
         self.screenshots = screenshots ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.applicaster.LoggerNext")
             .appendingPathComponent("tv-screenshots")
@@ -163,7 +164,7 @@ public actor TVRemotes {
             do {
                 step = try await remote.pair(code: code, until: deadline)
             } catch TVRemoteError.certificateChanged {
-                keys.remove(host)
+                DriverKeys(base: keys, driver: picked.id).remove(host)
                 step = try await remote.pair(code: code, until: deadline)
             }
             guard case .paired(let alreadyPaired) = step else { return .codeNeeded(bare) }
@@ -173,6 +174,15 @@ public actor TVRemotes {
             guard keys.load(host)?.driver == picked.id else { throw TVRemoteError.keyNotKept(host: host) }
             return alreadyPaired ? .alreadyPaired(info) : .paired(info)
         }
+    }
+
+    /// A code pairing given up (Cancel in the strip, the strip gone): the remote kept for `host` lets go of the TV, so
+    /// the TV takes its code off the screen and a code sent later finishes nothing. A TV a sequence holds is left alone.
+    public func cancelPairing(_ host: String) async {
+        guard let host = RemoteHost.normalize(host), !busy.contains(host),
+              let kept = remotes.removeValue(forKey: host) else { return }
+        idleClose.removeValue(forKey: host)?.cancel()
+        await kept.remote.disconnect()
     }
 
     /// Holds the TV for the whole body: one sequence at a time per TV. `wait: false` throws `.busy` instead of queueing;
@@ -247,11 +257,23 @@ public actor TVRemotes {
         return remote
     }
 
-    /// A probe on a remote of its own, with the probe's budget: the kept remote's hold budget doesn't apply.
+    /// A probe on a remote of its own, with the probe's budget: the kept remote's hold budget doesn't apply. The
+    /// registry enforces it too (a connection left waiting, a browse that never ends): 1 s past it the TV "doesn't
+    /// answer", and the remote is let go without waiting for its probe.
     private nonisolated func probe(_ host: String, _ driver: RemoteDriver) async -> TVRemoteError? {
         let remote = driver.make(host, DriverKeys(base: keys, driver: driver.id),
                                  RemoteDriver.Timing(ready: timing.probe, info: timing.info, probe: timing.probe))
-        let problem = await remote.probe()
+        let silent = TVRemoteError.unreachable(host: host, reason: "it doesn't answer")
+        let (answers, answer) = AsyncStream.makeStream(of: TVRemoteError?.self)
+        let probing = Task { answer.yield(await remote.probe()) }
+        let timer = Task { [budget = timing.probe + .seconds(1)] in
+            try? await Task.sleep(for: budget)
+            answer.yield(silent)
+        }
+        var first = answers.makeAsyncIterator()
+        let problem = await first.next() ?? silent   // nil: this call was cancelled
+        probing.cancel()
+        timer.cancel()
         await remote.disconnect()
         return problem
     }

@@ -71,20 +71,20 @@ struct RemoteDriverTests {
 
     @Test("An unknown driver id is refused, listing the ids; through a tool, with an example")
     func unknownDriverIdListsTheIds() async throws {
-        let alpha = FakeRemoteDriver.driver(id: "alpha", log: .init())
-        let beta = FakeRemoteDriver.driver(id: "beta", log: .init())
-        let f = try Self.setUp([alpha, beta])
+        let gamma = FakeRemoteDriver.driver(id: "gamma", log: .init())
+        let delta = FakeRemoteDriver.driver(id: "delta", log: .init())
+        let f = try Self.setUp([gamma, delta])
         do {
             _ = try await f.remotes.driver(for: Self.host, platform: nil, explicit: "zz")
             Issue.record("expected an error")
         } catch {
             #expect(error.localizedDescription.contains("\"zz\""))
-            #expect(error.localizedDescription.contains("alpha, beta"))
+            #expect(error.localizedDescription.contains("gamma, delta"))
         }
         let status = try await f.call("remote_status", ["host": .string(Self.host), "driver": "zz"])
         #expect(status["isError"] == true)
-        #expect(Self.text(status).contains("alpha, beta"))
-        #expect(Self.text(status).contains("Example: remote_status(host: \"\(Self.host)\", driver: \"alpha\")"))
+        #expect(Self.text(status).contains("gamma, delta"))
+        #expect(Self.text(status).contains("Example: remote_status(host: \"\(Self.host)\", driver: \"gamma\")"))
     }
 
     @Test("A credential of another driver is never loaded: notPaired, and remote_pair replaces it")
@@ -164,6 +164,20 @@ struct RemoteDriverTests {
         #expect(!(logA.calls + logB.calls).contains { $0.hasPrefix("pair") })
     }
 
+    @Test("A probe that never answers is cut off at the probe's budget: the others still count, and it is let go")
+    func probeIsBounded() async throws {
+        let stuck = FakeRemoteDriver.Log()
+        stuck.update { $0.probeHang = .seconds(5) }
+        let remotes = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [
+            FakeRemoteDriver.driver(id: "stuck-a", log: stuck), FakeRemoteDriver.driver(id: "stuck-b", log: .init()),
+        ], probeTimeout: .milliseconds(200))
+        let start = ContinuousClock.now
+        #expect(await remotes.detect(Self.host).map(\.id) == ["stuck-b"])
+        #expect(await remotes.unreachableReason(Self.host, driver: "stuck-a") == "it doesn't answer")
+        #expect(start.duration(to: .now) < .seconds(4))
+        #expect(stuck.calls.filter { $0 == "disconnect" }.count == 2)
+    }
+
     // MARK: - Pairing with a code
 
     @Test("Code pairing: the TV shows a code, a second call finishes it; the code is in no result or journal entry")
@@ -191,6 +205,48 @@ struct RemoteDriverTests {
             #expect(!row.summary.contains("1234"))
             #expect(!(row.error ?? "").contains("1234"))
         }
+    }
+
+    @Test("Cancelling a code pairing lets go of the TV: the code it showed finishes nothing")
+    func cancelPairingLetsGo() async throws {
+        let log = FakeRemoteDriver.Log()
+        let f = try Self.setUp([FakeRemoteDriver.driver(id: "coded-cancel", pairing: .code, log: log)])
+        #expect(try await f.remotes.pair(Self.host, timeout: .seconds(5))
+                == .codeNeeded(RemoteInfo(driver: "coded-cancel", host: Self.host, model: nil, osVersion: nil)))
+        await f.remotes.cancelPairing(Self.host)
+        #expect(log.calls.contains("disconnect"))
+        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
+            try await f.remotes.pair(Self.host, code: "1234", timeout: .seconds(5))
+        }
+        #expect(f.keys.load(Self.host) == nil)
+    }
+
+    @Test("A code finishes the pairing the kept remote started, whatever a stale credential's driver: Next names it")
+    func codeFollowsTheKeptRemote() async throws {
+        let lg = FakeRemoteDriver.driver(id: "dhcp-lg", log: .init())
+        let atv = FakeRemoteDriver.driver(id: "dhcp-atv", pairing: .code, log: .init())
+        // DHCP moved the address: an old TV's key is stored for it, another kind of TV answers there now.
+        let f = try Self.setUp([lg, atv], credential: "dhcp-lg")
+        let shown = try await f.call("remote_pair", ["host": .string(Self.host), "driver": "dhcp-atv"])
+        #expect(shown["structuredContent"]?["outcome"] == "codeNeeded")
+        #expect(Self.text(shown).contains(
+            "remote_pair(host: \"\(Self.host)\", code: \"<the code on the TV>\", driver: \"dhcp-atv\")"))
+        let paired = try await f.call("remote_pair", ["host": .string(Self.host), "code": "1234"])
+        #expect(paired["isError"] == false)
+        #expect(paired["structuredContent"]?["driver"] == "dhcp-atv")
+        #expect(f.keys.load(Self.host)?.driver == "dhcp-atv")
+    }
+
+    @Test("A changed certificate drops only the pairing driver's own key")
+    func certificateChangedDropsOnlyItsOwnKey() async throws {
+        let log = FakeRemoteDriver.Log()
+        log.update { $0.certificateChanged = true }
+        let f = try Self.setUp([FakeRemoteDriver.driver(id: "cert-a", log: .init()),
+                                FakeRemoteDriver.driver(id: "cert-b", log: log)], credential: "cert-a")
+        await #expect(throws: TVRemoteError.certificateChanged(host: Self.host)) {
+            try await f.remotes.pair(Self.host, driver: "cert-b", timeout: .seconds(5))
+        }
+        #expect(f.keys.load(Self.host)?.driver == "cert-a")
     }
 
     @Test("A wrong code ends the pairing: start again; the code isn't echoed")
@@ -275,17 +331,43 @@ struct RemoteDriverTests {
     @Test("A sequence that has run past the limit since its first key stops, naming the keys sent")
     func sequenceStopsAt45Seconds() async throws {
         let log = FakeRemoteDriver.Log()
-        log.update { $0.pressDelay = .milliseconds(200) }
+        log.update { $0.pressDelay = .milliseconds(300) }
         let f = try Self.setUp([FakeRemoteDriver.driver(id: "slow", log: log)], credential: "slow")
-        let result = try await RemoteTools.$sequenceLimit.withValue(.milliseconds(500)) {
-            try await f.call("remote_press", ["host": .string(Self.host), "keys": ["DOWN", "DOWN", "DOWN", "DOWN", "DOWN"],
+        // Past 100 ms plus the 1 s grace: 1.3 s have run when the fifth key is due.
+        let result = try await RemoteTools.$sequenceLimit.withValue(.milliseconds(100)) {
+            try await f.call("remote_press", ["host": .string(Self.host), "keys": .array(Array(repeating: "DOWN", count: 6)),
                                               "delayMs": 100])
         }
         #expect(result["isError"] == true)
         let sent = log.calls.filter { $0.hasPrefix("press") }.count
-        #expect(sent >= 1 && sent < 5)
+        #expect(sent >= 1 && sent < 6)
         #expect(Self.text(result).contains("Sent " + Array(repeating: "DOWN", count: sent).joined(separator: ", ") + "; DOWN wasn't sent"))
         #expect(Self.text(result).contains("Example: "))
+    }
+
+    @Test("A sequence planned exactly at the limit sends every key: getting ready isn't counted")
+    func sequenceAtTheLimitSendsEveryKey() async throws {
+        let log = FakeRemoteDriver.Log()
+        let f = try Self.setUp([FakeRemoteDriver.driver(id: "on-time", log: log)], credential: "on-time")
+        let result = try await RemoteTools.$sequenceLimit.withValue(.milliseconds(300)) {
+            try await f.call("remote_press", ["host": .string(Self.host), "keys": ["DOWN", "DOWN", "DOWN", "DOWN"], "delayMs": 100])
+        }
+        #expect(result["isError"] == false)
+        #expect(log.calls.filter { $0.hasPrefix("press") }.count == 4)
+    }
+
+    @Test("The logs to collect come out of the keys' time: slow keys stop sooner")
+    func sequenceStopLeavesRoomForLogs() async throws {
+        let log = FakeRemoteDriver.Log()
+        log.update { $0.pressDelay = .milliseconds(200) }
+        let f = try Self.setUp([FakeRemoteDriver.driver(id: "slow-logs", log: log)], credential: "slow-logs")
+        // 3 s less 2.5 s of logs leaves 0.5 s (+1 s grace) for the keys: 1.6 s have run when the seventh is due.
+        let result = try await RemoteTools.$sequenceLimit.withValue(.seconds(3)) {
+            try await f.call("remote_press", ["host": .string(Self.host), "keys": .array(Array(repeating: "DOWN", count: 7)),
+                                              "delayMs": 100, "collectLogsMs": 2500])
+        }
+        #expect(result["isError"] == true)
+        #expect(log.calls.filter { $0.hasPrefix("press") }.count < 7)
     }
 
     // MARK: - Words
@@ -349,6 +431,10 @@ final class FakeRemoteDriver: RemoteConnection {
             var pressDelay: Duration = .zero
             /// `close` is something this remote can't do.
             var noClose = false
+            /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
+            var probeHang: Duration?
+            /// Every pairing meets a certificate other than the one stored.
+            var certificateChanged = false
         }
         private struct State { var script = Script(); var calls: [String] = [] }
         private let state = Mutex(State())
@@ -408,11 +494,13 @@ final class FakeRemoteDriver: RemoteConnection {
 
     func probe() async -> TVRemoteError? {
         log.record("probe")
+        if let hang = log.script.probeHang { await Task.detached { try? await Task.sleep(for: hang) }.value }
         return log.script.answers ? nil : .noRemote(host: host, driver: id)
     }
 
     func pair(code: String?, until deadline: ContinuousClock.Instant) async throws -> PairStep {
         log.record(code.map { "pair \($0)" } ?? "pair")
+        if log.script.certificateChanged { throw TVRemoteError.certificateChanged(host: host) }
         let credential = store.load(host)
         if credential != nil { log.record("pair saw a key") }
         switch (pairing, code) {
