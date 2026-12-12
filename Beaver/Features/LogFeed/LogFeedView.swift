@@ -369,13 +369,14 @@ enum LogQueryHelp {
     static let text: AttributedString = (try? AttributedString(markdown: #"""
         **Filter syntax** — the same as the web logger (zapp-support).
 
-        `timeout player` — both words, anywhere in message, subsystem or category (and data with `{}`)
+        `timeout player` — both words, anywhere in message, subsystem or category (and data and context with `{}`)
         `timeout OR stall` — either one
         `-heartbeat` — without it
         `"token refresh"` — the exact phrase
         `/^err\d+/` — a regular expression
         `level:error` — exactly that level (`warn` = `warning`)
         `sub:auth`  `cat:net`  `msg:401` — in that field only; `*` globs in `sub:` and `cat:`
+        `ctx:payment_session_id=b56a…` — that key of the context; `ctx:abc` — anywhere in it
 
         Example: `level:error sub:*auth* -heartbeat`
         With `.*` on, the whole text is one regular expression instead.
@@ -835,6 +836,7 @@ private struct FacetMenuButton: View {
     let title: String
     @State private var isPopoverShown = false
     @State private var isHovered = false
+    @State private var rowsSize = CGSize(width: 220, height: 0)
 
     private var activeCount: Int { vm.filter.chipCount(for: facet) }
 
@@ -872,9 +874,16 @@ private struct FacetMenuButton: View {
             // Always a ScrollView (capped at 420pt) rather than switching
             // to a plain stack under 14 rows: an open popover's view
             // identity would otherwise flip as live counts cross that
-            // threshold, and it visibly jumps.
-            ScrollView { rows(values) }
-                .frame(maxHeight: 420)
+            // threshold, and it visibly jumps. Sized to its rows: values
+            // load after the popover opens (`refreshFacets`), and a
+            // ScrollView doesn't pass its content's new size up, so the
+            // first open stayed one row tall.
+            ScrollView {
+                rows(values)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { rowsSize = $0 }
+            }
+            .frame(width: rowsSize.width, height: min(420, rowsSize.height))
                 .onAppear {
                     vm.facetPopoverOpen += 1
                     vm.refreshFacets()
@@ -1231,7 +1240,7 @@ private struct LogFeedTable: View {
             // of) the bottom follows; anywhere else stops and counts.
             // Programmatic scrolls don't report, so there's no loop.
             .background {
-                ScrollWatcher { atBottom in
+                ScrollWatcher(isFollowing: vm.follow.isFollowing) { atBottom in
                     vm.userScrolled(atBottom: atBottom)
                 }
             }

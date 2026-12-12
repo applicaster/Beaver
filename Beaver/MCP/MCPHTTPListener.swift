@@ -307,7 +307,8 @@ public actor MCPHTTPListener {
         connection.start(queue: queue)
         receive(connection, buffer: Data(), handler: handler, complete: complete)
         // Drop a client that never finishes its request. Once it has, the
-        // handler may take as long as it needs (logs_wait: up to 60 s).
+        // handler may take as long as it needs (logs_wait: up to 60 s),
+        // unless the client hangs up (`cancel(_:whenClosed:)`).
         queue.asyncAfter(deadline: .now() + readTimeout) {
             if !complete.withLock({ $0 }) { connection.cancel() }
         }
@@ -328,11 +329,25 @@ public actor MCPHTTPListener {
                 send(.text(status, reason), on: connection)
             case .complete(let request):
                 complete.withLock { $0 = true }
-                Task {
+                let call = Task {
                     let response = await MCPHTTP.route(request, handler: handler)
                     send(response, on: connection)
                 }
+                cancel(call, whenClosed: connection)
             }
+        }
+    }
+
+    /// The client hanging up before its reply cancels its call: an agent
+    /// that was stopped shouldn't leave a tool waiting, or pressing keys.
+    /// Only a pending read sees the close. A plain close counts (it is what
+    /// an aborted fetch sends), so a client that half-closes after its
+    /// request is cancelled too. Once the handler has returned the task has
+    /// nothing left to cancel: a reply being written is left alone, and so
+    /// is the read failing when `send` closes the connection.
+    private nonisolated static func cancel(_ call: Task<Void, Never>, whenClosed connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { _, _, isComplete, error in
+            if isComplete || error != nil { call.cancel() } else { cancel(call, whenClosed: connection) }
         }
     }
 

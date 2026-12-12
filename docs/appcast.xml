@@ -28,6 +28,222 @@
     <language>en</language>
 
     <item>
+      <title>Version 4.26.0</title>
+      <pubDate>Sat, 12 Dec 2026 15:12:22 +0000</pubDate>
+      <sparkle:version>93</sparkle:version>
+      <sparkle:shortVersionString>4.26.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.26.0/Beaver-4.26.0.zip"
+        sparkle:edSignature="B5OQ/vzH9pPwGJ9Ktiqdcee33NrSDoTynV6649Iom2INQIACETvh2o7NPUSkPUExddo3P1wRQU53Iujsaa4+BQ==" length="12248520"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.25.1</title>
+      <pubDate>Sat, 12 Dec 2026 15:02:59 +0000</pubDate>
+      <sparkle:version>92</sparkle:version>
+      <sparkle:shortVersionString>4.25.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.25.1/Beaver-4.25.1.zip"
+        sparkle:edSignature="Afbv2vRx1dCmEfD3q49yz9EuwKxbTqtsHucfXXpHc4BFOdIaXv2HTSD9V3wUu2dT6+AF8hJeH/2ZMVhdqrHrAA==" length="11819825"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.25.0</title>
+      <pubDate>Sat, 12 Dec 2026 14:57:28 +0000</pubDate>
+      <sparkle:version>91</sparkle:version>
+      <sparkle:shortVersionString>4.25.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.25.0/Beaver-4.25.0.zip"
+        sparkle:edSignature="urk41DAPiqSDAfTsLeUaeg3Py9dLTTt1x8gqw9laNQ225aADHasviIzF5aJ9ncoJBG654tMt/5uLc1n8d+54CQ==" length="11814632"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.24.0</title>
+      <pubDate>Fri, 30 Oct 2026 11:08:50 +0000</pubDate>
+      <sparkle:version>90</sparkle:version>
+      <sparkle:shortVersionString>4.24.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.24.0/Beaver-4.24.0.zip"
+        sparkle:edSignature="NNSCc/ER8UKnU54psPmfeJRGCd4mGsJrNWluYg9ECN1E0gAy4vzmB42tgAopRLv82gmMeEdjz5N+cJd9UIEuCQ==" length="12041629"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.23.0</title>
+      <pubDate>Thu, 15 Oct 2026 15:52:51 +0000</pubDate>
+      <sparkle:version>89</sparkle:version>
+      <sparkle:shortVersionString>4.23.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.23.0/Beaver-4.23.0.zip"
+        sparkle:edSignature="GACwLcSvcx99kOTURJfuopR4Pm9WpBF0evUmWhxQXNhfqgBb60BDe6vBFINJrHL4iJmMPEQWsISeIFULw1zVDA==" length="11942453"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.6</title>
+      <pubDate>Thu, 15 Oct 2026 15:46:23 +0000</pubDate>
+      <sparkle:version>88</sparkle:version>
+      <sparkle:shortVersionString>4.22.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.6/Beaver-4.22.6.zip"
+        sparkle:edSignature="7w95IqkiN3c+AucxkAIUzEvcYuMgexu0rSG8VonP/RRg6WVAp7REVzpVggEAN89vlov+2HCqMs3KzBLZ1su3Cg==" length="11940050"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.5</title>
+      <pubDate>Tue, 06 Oct 2026 18:54:05 +0000</pubDate>
+      <sparkle:version>87</sparkle:version>
+      <sparkle:shortVersionString>4.22.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.5/Beaver-4.22.5.zip"
+        sparkle:edSignature="ob0waH0Pt+yCVXJKOHHpN5/jS5xwT/gXRkCbBF/sUKZHfe9Pt6E1VO59ZzDOMSzJADdFBF9P8C4Kw03q8s6JAg==" length="11939768"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.4</title>
+      <pubDate>Mon, 05 Oct 2026 18:48:56 +0000</pubDate>
+      <sparkle:version>86</sparkle:version>
+      <sparkle:shortVersionString>4.22.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.4/Beaver-4.22.4.zip"
+        sparkle:edSignature="K15fGvaz6uKjGQHBuJXCUWJaloBZvBxREsfn8wH26eQorYmUSbUAzip6xQf8CCwotLpxLVI5cUR8mL2nWN6XDQ==" length="11937356"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.3</title>
+      <pubDate>Mon, 05 Oct 2026 18:39:47 +0000</pubDate>
+      <sparkle:version>85</sparkle:version>
+      <sparkle:shortVersionString>4.22.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.3/Beaver-4.22.3.zip"
+        sparkle:edSignature="JJIwp+wO5zJINPJ/15YYSUoqGKRrVNckQheHHz3itwu5lNO34WpobYPstqCRy9Z6s9zpyhe3DeMHafdILgVSDw==" length="11922347"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.2</title>
+      <pubDate>Mon, 05 Oct 2026 18:27:21 +0000</pubDate>
+      <sparkle:version>84</sparkle:version>
+      <sparkle:shortVersionString>4.22.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.2/Beaver-4.22.2.zip"
+        sparkle:edSignature="tFqS7gSI/oqygh0kn2UBgD5JhRIxa3AB7bsMx6trhca5fwbEj5yE8GBEzSSqQISklSszfq+HzwEw4/eK8tHQCg==" length="11859778"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.1</title>
+      <pubDate>Mon, 05 Oct 2026 18:14:34 +0000</pubDate>
+      <sparkle:version>83</sparkle:version>
+      <sparkle:shortVersionString>4.22.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.1/Beaver-4.22.1.zip"
+        sparkle:edSignature="xPY36gNEmzZgyzUhdWvzmSvHodKX0Ts97kM7EMywdlOSMQfAUAvjus3ovnranKa04Dpy6ny8mTSFZi8hEmMxAg==" length="11814292"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.22.0</title>
+      <pubDate>Mon, 05 Oct 2026 18:09:29 +0000</pubDate>
+      <sparkle:version>82</sparkle:version>
+      <sparkle:shortVersionString>4.22.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.22.0/Beaver-4.22.0.zip"
+        sparkle:edSignature="cMh7XlthWGGMFKEpLlxWhnH1A0S3Bi9Pcga/xs7GJX3MoAtYtxbgjDq0Xs0HowUac2y2RRnPxkjy5116wODkDw==" length="11779791"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.21.1</title>
+      <pubDate>Fri, 02 Oct 2026 21:19:14 +0000</pubDate>
+      <sparkle:version>81</sparkle:version>
+      <sparkle:shortVersionString>4.21.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.21.1/Beaver-4.21.1.zip"
+        sparkle:edSignature="BuvrAWh5iva3t8ZOS/atoZ1YV4NOIdJ14El4ubmYzeeXjjQdCoJeSEAkP0CoutBHtimTwcFMhEysMC+E3a0fBw==" length="11776426"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.21.0</title>
+      <pubDate>Fri, 02 Oct 2026 21:10:45 +0000</pubDate>
+      <sparkle:version>80</sparkle:version>
+      <sparkle:shortVersionString>4.21.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.21.0/Beaver-4.21.0.zip"
+        sparkle:edSignature="EZk9mQp3gOjwacwWIO1XyqCPjXuQ5SljiLdmVqU5UcONlJs/CbC1YjpG7kBREoDL86fUhrH1NYhEdg5KWdFJCg==" length="11770021"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.20.5</title>
+      <pubDate>Fri, 02 Oct 2026 15:45:51 +0000</pubDate>
+      <sparkle:version>79</sparkle:version>
+      <sparkle:shortVersionString>4.20.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.20.5/Beaver-4.20.5.zip"
+        sparkle:edSignature="Jzl+7AaB5STH7pwieRcUFyBE0ggV+i4vgE1tCRykEWv6KdKCGuJ5z617O7DL7ueCB1mXHTttrDF/KPdb4r1ZAQ==" length="11765912"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.20.4</title>
+      <pubDate>Fri, 02 Oct 2026 15:40:23 +0000</pubDate>
+      <sparkle:version>78</sparkle:version>
+      <sparkle:shortVersionString>4.20.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.20.4/Beaver-4.20.4.zip"
+        sparkle:edSignature="QmKTtWs/MD/QOAx0AZcXmd+l94rZz9ChtY7b7bGw+EraPF5JkE9ANnk+l7HIl9X2rHh2PnIZfrPtN5Vral+yAA==" length="11764602"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.20.3</title>
+      <pubDate>Thu, 01 Oct 2026 21:32:29 +0000</pubDate>
+      <sparkle:version>77</sparkle:version>
+      <sparkle:shortVersionString>4.20.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.20.3/Beaver-4.20.3.zip"
+        sparkle:edSignature="kxDmOMCQF/XWCpiEo2C8OlFM9Ym7ej8lGo8iEIOpTXlMumt4UH0oVkl3HaNhXUHKJkoElLBRTI5pLt93ipOiAQ==" length="11763746"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
+      <title>Version 4.20.2</title>
+      <pubDate>Thu, 01 Oct 2026 01:56:23 +0000</pubDate>
+      <sparkle:version>76</sparkle:version>
+      <sparkle:shortVersionString>4.20.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/applicaster/Beaver/releases/download/4.20.2/Beaver-4.20.2.zip"
+        sparkle:edSignature="TfSlqQF6rKK5X6dQudJAXddd76KdbVTPFYHqLA7FsXtKUXgfFA7sZUsTEuPjviPKWpDOmOnt0wtbMjDMorKWDQ==" length="11760027"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>Version 4.20.1</title>
       <pubDate>Wed, 30 Sep 2026 20:55:08 +0000</pubDate>
       <sparkle:version>75</sparkle:version>

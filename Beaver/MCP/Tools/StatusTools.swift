@@ -11,7 +11,7 @@ enum StatusTools {
     static let status: MCPTool = MCPTool(
         name: "beaver_status",
         title: "Beaver status",
-        description: "Use first, and whenever you are unsure what is connected: which apps are connected (each with the deviceId to pass to device tools), their live and the viewed session ids, the latest event id (a starting point for afterId), where the device should connect, and how long old sessions are kept.",
+        description: "Use first, and whenever you are unsure what is connected: which apps are connected (each with the deviceId to pass to device tools, and host: the address it connects from, a TV's for the remote_* tools), their live and the viewed session ids, the latest event id (a starting point for afterId), where the device should connect, why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, and how long old sessions are kept.",
         kind: .read,
         inputSchema: ToolSchema.object([:])
     ) { (_: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
@@ -20,13 +20,20 @@ enum StatusTools {
         var devices: [JSON] = []
         var described: [String] = []
         var lines: [String] = []
+        var remoteHints: [String] = []
         // The one session device tools use, not every session with its uid.
-        let defaultId = host.defaultDevice?.liveSession(in: sessions, live: host.liveSessionIds)
+        let defaultId = host.defaultDevice?.liveSession(in: sessions, live: await ctx.store.byRecency(host.liveSessionIds))
         for live in host.liveSessionIds {
             guard let session = sessions.first(where: { $0.id == live }) else { continue }
             let latest = try await ctx.store.latestEventId(sessionId: live)
             let isDefault = live == defaultId
+            // D101: where the device connects from — its TV's address, for the remote tools.
+            let peer = await ctx.device.host(of: live)
+            if session.platform == RemoteTools.lgPlatform {
+                remoteHints.append("remote_status(deviceId: \"\(live)\") to drive its TV like a remote")
+            }
             devices.append([
+                "host": JSON(peer),
                 "id": .string(String(live)),
                 "app": JSON(session.appName), "appVersion": JSON(session.appVersion),
                 "model": JSON(session.deviceModel), "platform": JSON(session.platform),
@@ -37,11 +44,19 @@ enum StatusTools {
             ])
             described.append("\(describeDevice(session)) (deviceId \"\(live)\")")
             lines.append("Device \"\(live)\": \(describeDevice(session)) — live session #\(live)"
+                + (peer.map { ", from \($0)" } ?? "")
                 + (latest.map { ", latest event #\($0)" } ?? ", no events yet")
                 + (isDefault ? " (default)" : ""))
         }
         lines.append("Beaver \(host.beaverVersion) · WebSocket \(host.serverState)"
-            + (host.deviceURL.map { " · the device connects to \($0)" } ?? ""))
+            + (host.deviceURLs.isEmpty ? " · this Mac has no network address a device can reach"
+               : " · the device connects to \(host.deviceURLs.joined(separator: " or "))"))
+        if !host.connectionProblems.isEmpty {
+            lines.append("Recent connections that never became a device:")
+            for problem in host.connectionProblems {
+                lines.append("- \(problem.at.formatted(date: .omitted, time: .standard)) \(problem.peer): \(problem.reason)")
+            }
+        }
         if let viewing = host.viewingSessionId { lines.append("The user is viewing session #\(viewing).") }
         let storeBytes = try await ctx.store.databaseSize()
         let retentionDays: Int? = host.retention == .never ? nil : host.retention.rawValue
@@ -57,19 +72,30 @@ enum StatusTools {
         }
         lines.append("Agent notifications: \(host.notifications.rawValue)" + notificationsSuffix)
 
-        let summary = switch devices.count {
+        var summary = switch devices.count {
         case 0: "No device is connected. \(sessions.isEmpty ? "No sessions are stored yet." : "Past sessions can still be read.")"
+            + (host.connectionProblems.last.map {
+                " Last failed connection at \($0.at.formatted(date: .omitted, time: .standard)): \($0.peer) \($0.reason)."
+            } ?? "")
         case 1: "A device is connected: \(described[0])."
         default: "\(devices.count) devices are connected: \(described.joined(separator: "; ")). Pass deviceId to commands and storage changes."
         }
         let first = host.liveSessionIds.first
-        let next: [String] = devices.isEmpty
+        var next: [String] = devices.isEmpty
             ? (sessions.isEmpty
                 ? ["ask the user to connect the app to \(host.deviceURL ?? "Beaver") with remote assistance, then beaver_status()"]
                 : ["sessions_list()", "logs_facets(sessionId: \(sessions[0].id))"])
             : devices.count == 1
                 ? ["logs_facets(since: \"10m\")", "logs_query(filter: {minLevel: \"warning\"}, since: \"10m\")"]
                 : ["commands_list(deviceId: \"\(first ?? 0)\")", "logs_facets(sessionId: \(first ?? 0), since: \"10m\")"]
+        next += remoteHints
+        // Leads: until it's fixed no device can connect, whatever else is true.
+        if let problem = host.acceptProblem {
+            summary = "Beaver can't accept devices: \(problem). " + summary
+            next.insert(problem.contains("in use")
+                ? "ask the user to quit the other app holding the port (another Beaver, the old Logger app or zapp-support's local server); Beaver re-binds by itself, then beaver_status()"
+                : "ask the user to quit and reopen Beaver if this lasts (it retries by itself), then beaver_status()", at: 0)
+        }
         let defaultNote: String
         if let preferred = host.defaultDevice {
             let described = try await ctx.describeDefault(preferred)
@@ -82,7 +108,14 @@ enum StatusTools {
             body: lines.joined(separator: "\n"),
             structured: [
                 "beaver": ["version": .string(host.beaverVersion), "mcpPort": JSON(host.mcpPort), "deviceId": "beaver"],
-                "webSocket": ["state": .string(host.serverState), "deviceURL": JSON(host.deviceURL)],
+                "webSocket": [
+                    "state": .string(host.serverState), "deviceURL": JSON(host.deviceURL),
+                    "deviceURLs": .array(host.deviceURLs.map { .string($0) }),
+                    "acceptProblem": JSON(host.acceptProblem),
+                    "connectionProblems": .array(host.connectionProblems.map {
+                        ["peer": .string($0.peer), "reason": .string($0.reason), "at": .string($0.at.ISO8601Format())]
+                    }),
+                ],
                 "devices": .array(devices),
                 "viewingSessionId": JSON(host.viewingSessionId),
                 "sessionCount": JSON(sessions.count),

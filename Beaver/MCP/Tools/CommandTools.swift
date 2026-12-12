@@ -13,7 +13,7 @@ enum CommandTools {
     static let send: MCPTool = MCPTool(
         name: "commands_send",
         title: "Send a command",
-        description: "Use to make the connected app do something: send one of the commands from commands_list, exactly as the user would type it in Beaver's command bar. With collectLogsMs, also returns the events logged in that window, following the app into its new session if the command restarts it. Beaver sends any command; it can't know which ones restart the app.",
+        description: "Use to make the connected app do something: send one of the commands from commands_list, exactly as the user would type it in Beaver's command bar. With collectLogsMs, also returns the events logged in that window, following the app into its new session if the command restarts its process (an in-app reload stays in the same session). Beaver sends any command; it can't know which ones restart the app.",
         kind: .change,
         inputSchema: ToolSchema.object([
             "command": ToolSchema.string("The command line, e.g. \"storage.list\" or \"debug.flag.on newPlayer\"."),
@@ -36,7 +36,10 @@ enum CommandTools {
                                  : ResolvedFilter(filter: .none, notes: [])
         let before = try await ctx.store.latestEventId(sessionId: session.id) ?? 0
 
-        await ctx.device.send(command: command, to: live)
+        guard await ctx.device.send(command: command, to: live) else {
+            throw ToolError("Not sent: \(target) disconnected before \"\(command)\" went out, so nothing ran. "
+                + "Example: beaver_status() to see whether it is back, then send it again.")
+        }
         await ctx.ui.didSendCommand(command)
         await ctx.watchForDisconnect(after: command, sessionId: session.id)
 
@@ -45,7 +48,7 @@ enum CommandTools {
                 summary: "Sent \"\(command)\" to \(target) (session \(session.label)).",
                 structured: ["sent": .string(command), "sessionId": JSON(session.id), "afterId": JSON(before)],
                 next: ["logs_wait(sessionId: \(session.id), afterId: \(before), timeoutMs: 15000) for what it logs "
-                       + "(after a restart, beaver_status() shows its new session)",
+                       + "(\(ToolText.restartNote))",
                        "commands_send(deviceId: \"\(live)\", command: \"\(command)\", collectLogsMs: 5000) to send and collect in one call"],
                 sessionId: session.id
             )
@@ -76,7 +79,7 @@ enum CommandTools {
     static let disconnect: MCPTool = MCPTool(
         name: "devices_disconnect",
         title: "Disconnect a device",
-        description: "Use when the user asks to drop a connected app, or a stale one is in the way: Beaver closes that app's connection and its session ends, like the Disconnect button. An app that reconnects on its own comes back in a new session. With several apps connected, pass deviceId from beaver_status: the default device doesn't count here.",
+        description: "Use when the user asks to drop a connected app, or a stale one is in the way: Beaver closes that app's connection and its session ends, like the Disconnect button. An app whose X-Ray SDK supports close code 4000 stays disconnected until it returns to the foreground or is relaunched; older SDKs may reconnect on their own. With several apps connected, pass deviceId from beaver_status: the default device doesn't count here.",
         kind: .change,
         inputSchema: ToolSchema.object(["deviceId": ToolSchema.deviceId])
     ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
@@ -87,7 +90,7 @@ enum CommandTools {
         return ToolResult(
             summary: "Disconnected \(StatusTools.describeDevice(session.session)) (session #\(live)).",
             structured: ["disconnected": .string(String(live)), "sessionId": JSON(live)],
-            next: ["beaver_status() — an app that reconnects on its own shows up in a new session"],
+            next: ["beaver_status() — an app whose X-Ray SDK supports close code 4000 stays away until it is foregrounded or relaunched; older SDKs may reconnect on their own"],
             sessionId: live
         )
     }
@@ -97,7 +100,7 @@ enum CommandTools {
     static let connectTV: MCPTool = MCPTool(
         name: "devices_connect_tv",
         title: "Connect a smart TV",
-        description: "Use when the user wants logs from a smart TV app (Vizio, Vidaa, other web TVs with remote debugging on): Beaver reads the TV over the Chrome DevTools Protocol and it shows up as a device that only sends logs — console lines, exceptions, log entries. Pass the TV's IP address and its DevTools port (Vizio 9555, Vidaa 9226, others usually 9222). An already connected TV returns its device. devices_disconnect stops reading it.",
+        description: "Use when the user wants logs from a smart TV app (Vizio, Vidaa, other web TVs with remote debugging on): Beaver reads the TV over the Chrome DevTools Protocol and it shows up as a device that only sends logs — console lines, exceptions, log entries. Pass the TV's IP address and its DevTools port (Vizio 9555, Vidaa 9226, others usually 9222). An already connected (or still connecting) TV returns its device. Once connected, a TV that sleeps, reloads its app or drops off the network is picked up again on its own; category \"bridge\" lines say so. devices_disconnect stops reading it.",
         kind: .change,
         inputSchema: ToolSchema.object([
             "host": ToolSchema.string("The TV's IP address, e.g. \"192.168.1.40\"."),
@@ -120,7 +123,7 @@ enum CommandTools {
         let session = try await ctx.liveSession(id)
         return ToolResult(
             summary: "Connected the TV \(StatusTools.describeDevice(session.session)) as device \"\(id)\"; it only sends logs.",
-            structured: ["deviceId": .string(String(id)), "sessionId": JSON(id), "platform": "tv-cdp"],
+            structured: ["deviceId": .string(String(id)), "sessionId": JSON(id), "platform": .string(CDP.platform)],
             next: ["logs_query(sessionId: \(id), since: \"5m\") for what it logged",
                    "logs_wait(sessionId: \(id), filter: {minLevel: \"error\"}, timeoutMs: 30000) for its next error",
                    "devices_disconnect(deviceId: \"\(id)\") to stop reading it"],
