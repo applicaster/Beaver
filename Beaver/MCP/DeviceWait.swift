@@ -218,15 +218,17 @@ extension ToolContext {
         var endsAt: ContinuousClock.Instant?   // a pinned session dropped: ended unless back by then
 
         while true {
+            // Its client hung up: stop, rather than report a timeout nobody waited out.
+            try Task.checkCancellation()
             if let endsAt, ContinuousClock.now >= endsAt { result.sessionEnded = true }
             (result.events, result.total) = try await read(segments, filter: filter, limit: limit)
             let done = (untilFirst && result.total > 0) || result.sessionEnded
-            if done || ContinuousClock.now >= deadline || Task.isCancelled {
+            if done || ContinuousClock.now >= deadline {
                 result.sessionId = follows ? device.current : start.id
                 result.timedOut = untilFirst && result.total == 0 && !result.sessionEnded
                 return result
             }
-            try? await Task.sleep(for: Self.pollInterval)
+            try await Task.sleep(for: Self.pollInterval)
             guard let step = await device.step(live: await ui.snapshot().liveSessionIds, store: store) else { continue }
             switch step {
             case .same:

@@ -34,11 +34,14 @@ public struct AgentJournal: Sendable {
                        level: String?, isError: Bool, error: String?, links: [JournalLink],
                        sessionId: Int64?) async {
         let cap = kind == .note ? Self.noteCap : Self.lineCap
-        _ = try? await store.recordAgentActivity(NewAgentActivity(
+        let entry = NewAgentActivity(
             client: client, tool: tool, kind: kind, summary: String(summary.prefix(cap)),
             level: level, isError: isError, error: error,
             linksJSON: JournalLink.encode(links), sessionId: sessionId
-        ))
+        )
+        // In a task of its own: the store refuses a write from a cancelled
+        // task, and a cancelled call (its client hung up) is journaled too.
+        await Task { [store] in _ = try? await store.recordAgentActivity(entry) }.value
     }
 
     /// `claude-code/2.1.0 (cli)` → `claude-code`.
