@@ -20,6 +20,8 @@ this doc gets corrected.
 | TLS             | Not used                                        |
 | Auto-ping       | Server replies to client pings automatically    |
 | Control frames  | Ping, pong and close are never read as frames   |
+| Data frames     | Text and binary both carry a frame (iOS sends binary) |
+| Message size    | Up to 64 MiB per message (the SDKs cap at 16 MiB) |
 | Subprotocols    | None negotiated                                 |
 | Origin          | Not checked                                     |
 
@@ -58,7 +60,8 @@ want to add in a future protocol revision, but not in this rewrite.)**
 
 ## 3. Direction: server → client
 
-Beaver (the desktop app) is the **server**. It sends two message types.
+Beaver (the desktop app) is the **server**. It sends three message types
+(`handshake`, `command`, `mcp`) and one close code of its own (§3.4).
 
 ### 3.1 `handshake`
 
@@ -211,6 +214,24 @@ same socket as `handshake` and `command`, through `DeviceMCPClient`.
 - Beaver sends one request at a time per app; each timeout counts from sending.
   A request waits for its turn for at most its own timeout; one that doesn't
   get it is never sent.
+
+### 3.4 Close code 4000: disconnected by Beaver (D98)
+
+When a person or an agent disconnects a device (Disconnect,
+`devices_disconnect`), Beaver sends a WebSocket close frame with close code
+**4000** and reason `disconnected by Beaver`, then closes the connection (it
+cancels it after 1 s if the client doesn't answer the close). Beaver 4.22.0
+or later.
+
+- An SDK that receives 4000 stops reconnecting ("parked"). It connects again
+  when the app returns to the foreground, when the logger URL is set or the
+  sink turned on again, or on a new app launch.
+- Any other close code, or a network error, means reconnect with backoff as
+  before (§6).
+- Beaver never uses 4000 for its other closes: the silence timeout (§6.4),
+  stopping or re-binding the server, or a dropped zombie socket. After those
+  the app comes back on its own.
+- An SDK that doesn't know 4000 reconnects as before (§6.6).
 
 ---
 
@@ -394,10 +415,11 @@ handshake's fields when it arrives.
 ```json
 {"type": "handshake", "deviceId": "<installation uuid, falls back to model>",
  "deviceName": "Apple iPhone15,2", "model": "iPhone15,2", "platform": "iOS 18.6",
- "appPackage": "com.example.app", "version": "11.0.1"}
+ "appPackage": "com.example.app", "version": "11.0.1",
+ "launchId": "<uuid, one per app process>"}
 ```
 
-- All six fields are optional; an empty string counts as missing. Beaver
+- All seven fields are optional; an empty string counts as missing. Beaver
   ignores a `deviceId` equal to `model` (the SDK's fallback).
 - Beaver stores `deviceId` as `session.device_uid`, `appPackage` as
   `session.app_package`, `model` as `device_model`, `version` as
@@ -405,11 +427,16 @@ handshake's fields when it arrives.
   `platform` / `os_version`. Each is written through `COALESCE`, so the
   `applicaster.v2` storage harvest, which arrives later, still wins where it
   has a value.
+- `launchId` (D97) is generated once when the app process starts (the page
+  load on the web) and sent on every connection of that process. It is how
+  Beaver tells a reconnect of the same run from a restart. Beaver stores it as
+  `session.launch_id`. Beaver 4.21.0 or later only.
 - `device_uid` identifies the device across a restart (D77); D73's
   fingerprint heuristic is the fallback for a connection without one.
-- Sent by iOS and Android's native WebSocket sink (#2848). The JS-only sink
-  (`src/sinks/socket.ts`) doesn't send it, so such apps have no device id
-  and no toolboxes (§4.5) in Beaver.
+- Sent by iOS and Android's native WebSocket sink (#2848), and by the web's
+  socket sink (`src/sinks/socket.ts`) since quick-brick-xray 2.70.0
+  (Zapp-Frameworks #2886), which also answers MCP (§4.5). An older JS-only
+  sink doesn't send it, so such apps have no device id and no toolboxes.
 - Android's actual values: `deviceId` is `UUIDUtil.getUUID() ?: Build.MODEL`
   (the same UUID-or-model fallback as iOS), `platform` is `"Android
   <RELEASE>"`, e.g. `"Android 15"` — splits the same way as iOS's `"iOS
@@ -463,6 +490,9 @@ page, and after every reconnect.
   follows), so a repeated `register` on the same connection overwrites
   them — the bridge re-registers with `"<page title> @ <host:port>"` once it
   finds the app's page, unless `--name` was given.
+- **Only `platform: "tv-cdp"` is logs-only** (next point). Any other `register`
+  client, such as zapp-xray-companion's TV app, reads commands and is treated
+  as a normal device: `cmdlist` on connect, commands, storage. Beaver 4.20.2.
 - **A register client sends logs only.** It doesn't read what Beaver sends
   (the bridge ignores every inbound frame), so Beaver sends it no `command`
   frames at all (not even `cmdlist` / `storage.list` on connect) — only its
@@ -515,23 +545,57 @@ page, and after every reconnect.
    once, each in its own session.
 3. The connection remains open indefinitely. Either side may close at
    any time; Beaver closes one when the user (or an agent) disconnects
-   that device.
+   that device, with close code 4000 (§3.4) so that an SDK which knows it
+   stays away instead of reconnecting.
 4. When a connection closes (network failure, client crash, or a
    Disconnect in Beaver), Beaver stores every frame that arrived before
    the close, then sets that connection's session `ended_at`; other
    connections are unaffected. A half-open connection
-   is noticed by TCP keepalive within ~20 s.
-5. New connections after a close start a new session.
+   is noticed by TCP keepalive within ~20 s, and a peer that stops
+   acknowledging data Beaver sent (keepalive waits while data is
+   unacknowledged) is dropped after 20 s. A TCP connection that doesn't
+   finish the WebSocket upgrade within 10 s is closed. A connection that sends
+   nothing at all (no frame, no ping) within 15 s of the handshake is closed
+   by Beaver: the SDK sends its `handshake` at once, and a mute socket that
+   still answers keepalive would stay a live session forever. A
+   connection that closes without ever sending a frame leaves no session
+   behind: Beaver deletes it instead of setting `ended_at`. A connection
+   whose session another connection took over (§6.5) is closed by Beaver
+   (not with 4000, §3.4, so the app isn't parked), and its close ends nothing.
+5. New connections start a new session, except one whose `handshake` is its
+   first frame and carries a `launchId` that a session already has (D97): it
+   continues that session, and the empty one it opened is deleted. The
+   `launchId` alone decides (it is a random UUID per app process); `deviceId`
+   may be missing. If that session is still live on another connection (the
+   app reconnected in ~1 s and the old socket is half-open, not yet noticed by
+   keepalive), the new connection takes it over and Beaver closes the old
+   one; if it ended, Beaver reopens it. A reconnect of the same app run is one
+   session; a restart (a new `launchId`) is a new one. The logs sent while the
+   socket was down are lost (the SDK doesn't buffer them), which Beaver notes
+   in the session with an info line. An SDK that sends no `launchId`, or logs
+   before its handshake, keeps one session per connection; a `register`
+   client (§4.6) is never continued.
    A client may identify itself with `handshake` (§4.4, the SDK) or
    `register` (§4.6, zapp-support's TV bridge).
-6. **Reconnect behavior is not symmetric across platforms.** iOS/tvOS's
-   sink reconnects on its own, backing off from 1 s to 30 s, forever. **The
-   Android sink does not reconnect at all** (`WebSocketSink.kt`: `// todo:
-   reconnect attempts`) — after a Disconnect in Beaver, or any drop
-   (Wi-Fi hiccup, Beaver restart), the Android app is gone for good until
-   it is relaunched by hand. The Android native sink also only exists in
-   debug builds to begin with (§4.4). Don't tell a user "it'll reconnect on
-   its own" for an Android device.
+6. **Reconnects, per platform.** After any drop (Wi-Fi hiccup, Beaver
+   restart, a close other than 4000) the app comes back on its own:
+   - **iOS/tvOS** native sink: reconnects forever, backing off 1, 2, 4, 8,
+     16, 30, 30 … s (a successful connect resets it), and at once when the
+     app returns to the foreground.
+   - **Android** native sink: the same since quick-brick-xray 2.64.2
+     ([#2883](https://github.com/applicaster/Zapp-Frameworks/pull/2883)),
+     same backoff and foreground rule. Earlier versions never reconnected.
+     The native sink exists only in debug builds (§4.4).
+   - **Web** (JS sink): reconnects when it next logs.
+   - **JS sink inside a native app** (no native sink): reconnects like the
+     web, but sends no `handshake`, so each connection is a new session.
+
+   A reconnect of the same app run lands in the same session (5. above).
+   After a Disconnect in Beaver (close code 4000, §3.4), an SDK with
+   quick-brick-xray <version TBD — the release carrying the iOS/web and Android 4000 parking PRs> or later stays
+   disconnected until the app returns to the foreground, the logger is
+   re-enabled, or the app is relaunched; an older SDK reconnects as
+   described above (Android before 2.64.2 not at all).
 
 ---
 

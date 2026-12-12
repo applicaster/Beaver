@@ -2581,11 +2581,15 @@ won't decode, and the feed starts unfiltered once.
 - **Why:** the user debugs several apps side by side, like zapp-support's
   emitter switcher. The session was already the unit of viewing, so no second
   "selected device" state.
-- **A new device** takes the window only when the viewed session isn't live.
+- **A new device** takes the window only when the viewed session isn't live,
+  and only on its first frame: a connection that never sends one (an app in
+  the background retrying its socket) never pulls the view away.
 - **Disconnect** (the red button on a live row in Sessions, the pill's
   menu, `devices_disconnect`)
-  closes that one connection; the session ends as on any drop. Beaver
-  can't stop an SDK from reconnecting — that comes back as a new session.
+  closes that one connection; the session ends as on any drop. *Amended by
+  D98:* the close carries code 4000, and an SDK that knows it stays away
+  until the app returns to the foreground or relaunches; an older SDK
+  reconnects as before (PROTOCOL.md §6.6).
 - **Following a restart (D66)** with several devices: same fingerprint (app,
   model, platform), else the one session that just came up. Two identical
   builds look alike until the SDK sends a device id — it does; see D77.
@@ -2675,6 +2679,15 @@ won't decode, and the feed starts unfiltered once.
 - `devices_disconnect` ignores the default: with several apps connected it
   needs `deviceId`; with one, `deviceId` may be omitted. Disconnecting the
   wrong app by leaving `deviceId` off is a mistake too easy to make silent.
+- **Amended (2026-10-05, D97):** reads and waits without `sessionId` use the
+  default device's live session too, before the viewed one: a `logs_wait`
+  after `commands_send` must read the app the command went to. While a
+  default by device id is between sessions (restarting) they use its latest
+  session and follow the device into the new one. Where Beaver has to pick
+  among live sessions (the default's, the fallback for reads, the session a
+  wait follows) it takes the most recently active, by latest event, not the
+  highest id: D97 continues an older session on reconnect. A default by
+  session (an app without a device id) ends when that session disconnects.
 
 ## D77. Beaver reads the client handshake
 
@@ -3204,6 +3217,24 @@ the step order of D90.
   are more than a day from Beaver's (an unset TV clock). It reports its own
   state as `category: "bridge"` events, once per change, which the script
   printed to its terminal.
+- **Reliability (amended 2026-10-05):** "Connected" means read: `start()`
+  attaches first and waits for the TV's reply to `Runtime.enable` (5 s),
+  then registers with Beaver, so a page that doesn't answer throws
+  `attachFailed` and nothing reaches Beaver; later attach failures put
+  their reason in the `bridge` line. A ping every 10 s with no pong in 5 s
+  ends the page's socket ("the TV stopped answering"), so a TV that sleeps
+  or leaves the network is re-discovered like a closed page. A reattach to
+  the same page (same debugger URL) drops lines at or before the newest
+  TV time already sent — `Runtime.enable` / `Log.enable` replay what the
+  page kept — until the reply to `Log.enable` (id 2), which ends the
+  replay; after it nothing is filtered (a TV clock may step back). Only ECONNREFUSED is "no DevTools on that port"; timeouts
+  and unreachable hosts are "Can't reach the TV". `pick` prefers a page
+  whose URL isn't about:/chrome*/devtools:. Connect: one in flight per
+  device id (`TVConnects`, a second caller awaits the first, and connects
+  afresh if the first caller cancelled); hosts are
+  lowercased (a hostname and its IP are still two ids); any error or
+  cancel after the start stops the bridge (`TVBridge.connect`), and
+  `beaverUnavailable` carries its reason and points at the connection pill.
 - **One code path:** the bridge is a WebSocket client of Beaver's own
   server on 127.0.0.1:9080 and sends the script's `register` and `event`
   frames. So the TV is the device D89 describes — its session, logs-only
@@ -3294,9 +3325,325 @@ the step order of D90.
   values shown next to it (built, then dropped: a setting for one hint);
   keep the CMS first (wrong values).
 
-## D97. Beaver's tools first when an app toolbox does the same job
+## D97. One app launch, one session
 
-**Status:** Accepted (2026-09-30).
+**Status:** Accepted (2026-10-02).
+
+- **Decision:** the SDK's handshake carries `launchId`, a UUID made once per
+  app process (PROTOCOL.md §4.4). When a handshake that is a connection's
+  first frame has a `launchId` and a `deviceId` that an ended session already
+  holds (`session.launch_id`, `device_uid`), Beaver reopens that session,
+  moves the connection onto it and deletes the empty one the connection
+  opened. A restart makes a new `launchId`, so it is a new session. The new
+  session is deleted only after the connection moved, so D75's replacement of
+  a deleted live session doesn't fire.
+- **Why:** an app sent to the background or on a network blip reconnects, and
+  each reconnect was a new session: one run showed as three short sessions
+  (16 events, 438, 1). The device id is stable across runs, so it can't tell a
+  reconnect from a restart; only an id per process can.
+- **Lost:** the events sent while the socket was down (the SDK doesn't
+  buffer); Beaver adds an info line to the session where the gap is.
+- **Alternatives:** merge by time (sessions of one device within a minute) —
+  also glues a quick relaunch onto the last run; continue when the new
+  session already holds rows — moving rows between sessions, and an SDK that
+  logs before its handshake has no safe first frame; skip the empty-session
+  delete — leaves an empty row per reconnect.
+- **Amended (2026-10-05): a live session is taken over; the launch id alone
+  matches.** iOS and Android reconnect in about a second, while the old
+  socket is still open to Beaver (half-open: keepalive needs ~20 s, and the
+  15 s silence close doesn't apply to a socket that spoke). The session was
+  live, so the reconnect opened a second one, and repeated reconnects
+  alternated logs between the two. Now a first-frame handshake whose
+  `launchId` a connection still writes takes that session over: the old
+  connection is let go first (its later close ends nothing, its MCP client
+  is closed) and then closed (no 4000, D98), the new one moves onto the session, the empty
+  new session is deleted, and the info line is added. An ended session is
+  reopened as before. A connection waiting for a replacement of its
+  deleted session (D75) whose launch came back on another connection
+  meanwhile is closed the same way instead of getting one. The match no longer needs `device_uid`: the
+  `launchId` is a random UUID per process, and apps with no device id, or
+  the model as one (iOS before it captured the UUID, Android with no UUID,
+  web without one), never merged. `register` clients (D89) stay out. The
+  window is told of the first frame after the session is chosen, so a
+  reconnect of the viewed device keeps the view, its filter and its Clear
+  watermark. The routing lives in `SessionRouter` (Domain), so `swift test`
+  covers it; BeaverApp's inbound loop calls it.
+- **Also:** ending or deleting a session stores the events still queued for
+  it first (PROTOCOL.md §6.4), and the batched write skips rows of a session
+  deleted meanwhile, so one deleted session no longer loses every device's
+  batch with a "Couldn't save N events" toast. Delete all tells the window
+  before it gives the disk space back. D87's sweep never ends a session
+  before its start (a device clock behind the Mac's).
+
+## D98. Disconnect closes with code 4000, and the app stays away
+
+**Status:** Accepted (2026-10-05). Amends D73's Disconnect.
+
+- **Decision:** a person's or agent's Disconnect (the device menu, the
+  toolbar, `devices_disconnect`) sends a WebSocket close frame with code
+  **4000** and reason `disconnected by Beaver`, then closes the connection
+  (cancelled after 1 s if the client doesn't answer). An SDK that receives
+  4000 stops reconnecting until the app returns to the foreground, the
+  logger URL is set or the sink turned on again, or the app relaunches. Any
+  other close or network error still means reconnect with backoff. Beaver's
+  other closes (silence timeout, server stop or re-bind, a zombie socket)
+  never use 4000, so the app comes back after them (PROTOCOL.md §3.4).
+- **Why:** Disconnect only cancelled the socket, and every SDK reconnects:
+  iOS/tvOS and Android (quick-brick-xray 2.64.2 or later) after about 1 s,
+  the web on its next log. With D97 they came back into the same session,
+  so Disconnect looked like it did nothing. A close code needs no new frame
+  type, and older SDKs that ignore it behave as before.
+- **Client side:** the quick-brick-xray PRs for iOS/web and Android park the
+  sink on 4000 (quick-brick-xray <version TBD — the release carrying the iOS/web and Android 4000 parking PRs>). Beaver 4.22.0 or later sends it.
+- **Alternatives:** a `command` frame asking the app to stop (a new frame
+  type, and lost if the app is mid-reconnect); a cooldown in Beaver that
+  refuses the device's reconnects (the app keeps retrying and logs warnings);
+  4000 on every close (a timeout or Beaver restart would strand the app
+  until it is foregrounded).
+
+## D99. Player controls in the Log feed's detail pane
+
+**Status:** Accepted (2026-10-29). A narrow exception to "the UI only shows
+toolboxes" (D75–D77); D91 (Beaver #57) stays rejected.
+
+- **Decision:** while the viewed session is live, its app has the X-Ray
+  `player` toolbox (QuickBrick v16.0.0-rc.108 or later) and `player.state`
+  says `active`, a Player block is pinned under the Log feed's detail pane:
+  play/pause, −10 s / +10 s and a bar dragged to seek (one `player.seek` on
+  release) on VOD, Next when `player.state` reports
+  `next` (`player.next` runs the Play Next overlay's own action, so its
+  analytics fire once), and the state. Beaver polls
+  `player.state` every second while the Log feed shows a live session (3 s
+  timeout, never two at once, every 5 s after three failures); clicks while
+  a command is on its way are dropped, so they never pile up on the
+  device's one-at-a-time line ahead of agents' calls and looks for the toolbox every 10 s while it's
+  missing. Errors are a line in the block, never a toast; nothing activates
+  Beaver or the device. Hotkeys are ⌥⌘P, ⌥⌘←, ⌥⌘→, ⌥⌘N: plain Space and arrows
+  are the feed's, ⌃Space is macOS's input switch.
+- **Why:** testers drive TVs from Beaver while reading the logs; a remote is
+  slow for "pause, jump, look, go on". The toolbox already existed for agents
+  (`tools_call player.*`), so no new wire frame or MCP tool is needed.
+- **Not D91:** #57 ran any tool of any toolbox from a form built from its
+  schema, with confirmations, history and log lines, so a person could wipe
+  storage, log out or restart the app from Beaver. This is a fixed set of
+  five calls on one toolbox, none destructive, built for one job. Running
+  arbitrary app tools from the UI stays out.
+- **Ad breaks:** on VOD Beaver marks the breaks it saw (the content position
+  under the ad when the app reports it, else that of the last poll before
+  `ad` turned true, up to a poll early; forgotten after a seek; per entry, in
+  memory). Not on live, where the DVR window slides under fixed ticks.
+  QuickBrick has no list of breaks up front: the entry's `video_ads` covers
+  client-side schedules only, SSAI breaks come in the stream. During an ad on an app
+  that doesn't report `contentPosition`, the bar keeps the content's last
+  position.
+- **Richer state:** QuickBrick v16.0.0-rc.122 (v15: the first release after
+  15.1.21; applicaster/QuickBrick#8976, #8977) adds `seekableDuration`,
+  `contentPosition`/`contentDuration`, `drm` (key systems from
+  `entry.extensions.drm`), `lastError`, `next`, and which player plays:
+  `plugin` (its id: the default player, Brightcove, Kaltura…) and, for the
+  default player on the web, `engine` (hls.js, dash.js, Shaka, video.js). Every field is optional in Beaver: an older app
+  shows less, and on VOD without `seekableDuration` the seek controls stay
+  on and the app's refusal shows. Beaver derives the stream type: VOD, LIVE,
+  or LIVE · DVR when `live` has a seekable range.
+- **No seeking on live:** engines count live positions differently (native
+  players back from the live edge, hls.js/dash.js/Shaka forward) and the
+  apps' own controls seek live by offset, so on live the block has
+  play/pause and Next only, no bar. A live-clock normalisation in the
+  toolbox was tried and dropped (review, 2026-10-29). Brightcove's DRM needs
+  a Zapp-Frameworks follow-up.
+- **No geo-block badge:** no engine reports a geo block, only error text (a
+  403, Brightcove's `CLIENT_GEO` subcode in its log). Guessing would flag the
+  wrong thing, so the block shows `lastError` and a badge waits for an
+  engine to say so.
+- **Alternatives:** a generic tool runner (D91, rejected); a separate player
+  window (another place to look, away from the logs); always showing the
+  block with "Nothing playing" (space taken from the payload for nothing).
+
+## D100. Search reaches the context payload; `ctx:` names a key of it
+
+**Status:** Accepted (2026-11-09). Amends D40 and D88.
+
+- **Decision:** the `{}` payload toggle (`Filter.searchPayloads`) searches
+  `context_json` as well as `data_json`, in Search and Exclude, for the Log
+  feed and every filter-taking MCP tool. The query syntax gains `ctx:`:
+  `ctx:text` (the context contains text), `ctx:key=value` (the value at that
+  key — a dotted path for nested keys, case-sensitive — contains value) and
+  `ctx:/re/`. `ctx:` is searched with the toggle off, as `msg:` is.
+  `logs_query` with `includeData` shows each row's context next to its data,
+  each cut at 2 KB.
+- **Why:** X-Ray puts flow ids (`payment_session_id`) in the event's
+  context, not its data; one filter should show a whole purchase flow.
+- **Cost:** contexts reach 80 KB (hooksManager), so plain words still touch
+  context only with `{}` on (D40). `ctx:key=value` runs a `LIKE '%value%'`
+  first and `json_extract` only on rows that pass it; `json_valid` keeps a
+  malformed payload from failing the query.
+- **Differences from zapp-support:** `ctx:` is Beaver's; there it is plain
+  text until zapp-support adopts it.
+- **Alternatives:** searching context with the toggle off (every query pays
+  for 80 KB rows); `ctx:` as `json_each` over every key (parses every
+  context on every query).
+
+## D101. Beaver drives a TV like its remote (LG first)
+
+**Status:** Accepted (2026-12-11). Design: `plans/2026-12-11-tv-remote-design.md`.
+D91 (Beaver #57) stays rejected.
+
+- **Decision:** Beaver drives an LG webOS TV the way its remote does —
+  keys, text into the TV's on-screen keyboard, launching and closing apps,
+  a screenshot — natively, in Swift, with nothing installed on the TV or
+  changed in the app or in quick-brick-xray. Agents get six tools on the
+  existing MCP server: `remote_status`, `remote_pair`, `remote_press`,
+  `remote_type`, `remote_app`, `remote_screenshot`. People get a **remote
+  strip** pinned in the Log feed's detail pane, directly above the player
+  block (D99), while the viewed session is live, its platform is `lg_tv`
+  and its address isn't this Mac's; View → **TV Remote** (on by default,
+  persisted as `tvRemoteVisible`) turns it off. The strip: ◀ ▲ ▼ ▶, OK,
+  Back, Home, Rewind, Play, Pause, Fast forward; a text field (Return types
+  its text, `replace: false`, and clears it), the keyboard's Enter, and a
+  camera that copies a screenshot to the clipboard ("Screenshot copied" for
+  2 s; no file). Clicking its "TV" label gives it keyboard focus: then the
+  arrows, Return (OK) and Esc or ⌫ (Back) go to the TV, nothing else, and
+  only while that label has focus — the text field and the Log feed keep
+  their keys. Two rows of icons in the usual pane, one when it is wide
+  enough, three at the pane's narrowest (`ViewThatFits`). Errors are one
+  line in the strip with Retry, or with **Pair…** when the TV's certificate
+  changed (Retry would fail again; `RemoteStrip.errorAction`); **Pair…**
+  while an agent's sequence holds the TV ends in that line too ("busy").
+  No toasts, no alerts, nothing activates Beaver or takes focus. A person's
+  presses aren't journaled (the journal is agents' calls).
+- **Why:** testers and agents reading an LG app's logs had to switch to the
+  physical remote, or run a teammate's Python server (`LGTVMCP`: Python 3.14
+  and uv, 38 tools, its own MCP bound to `0.0.0.0`, the key in a plain
+  JSON file). In Beaver, a key press and the logs it caused come back in one
+  call, on the same `deviceId` and journal as every other tool.
+- **How:**
+  - **The seam.** `Beaver/Transport/Remote/` (BeaverCore, outside
+    `Beaver/MCP/`, so the strip works with Agent Access off): `TVRemote`
+    is the protocol every driver implements, with a neutral vocabulary —
+    `RemoteKey` (UP…CHANNELDOWN, aliases ENTER/SELECT → OK, RETURN → BACK),
+    `TVRemoteError` whose texts say what to check. `LGRemote` is the only
+    driver; `TVRemotes`, one actor owned by `AppEnvironment` and shared by
+    the tools and the strip, keeps one remote per TV address and runs **one
+    sequence at a time per TV**: an agent's whole `remote_press` holds the
+    TV, a click while something is in flight is dropped (D99's rule), and
+    an agent's call waits at most 5 s for a busy TV, then fails "busy — try
+    again". Connections are lazy and close after 5 idle minutes. Samsung,
+    Vizio/Vidaa and an X-Ray toolbox fit later as more `TVRemote`s under the
+    same tools and strip (design §7).
+  - **Which TV.** A remote belongs to an address, not a session (the app
+    can be launched while it isn't running). `host` is taken as given (a
+    TV reached through a tunnel is `localhost`); otherwise the device's
+    peer address (`WSServer.peerHost`, `AppEnvironment.host(of:)`). A
+    device on this Mac has no remote ("runs on this Mac"), and one whose
+    address Beaver doesn't know says to pass `host`. `beaver_status` shows
+    each device's `host`.
+  - **SSAP**, ported from tester-army's `lg-ssap.js`: `wss://<host>:3001`,
+    then `ws://<host>:3000` (2023+ webOS answers only on 3001); register
+    with the stored client key; keys over the pointer socket (opened on the
+    main socket's scheme, host and port — the TV may name another
+    interface), one `type:button` frame per key; `ssap://` requests for
+    text, Enter, apps, launch/close, the screenshot (`tv/executeOneShot`,
+    then a GET of its image) and the model and OS. Getting ready (socket,
+    register, key socket, a reconnect after a drop) shares **10 s per
+    call**; past that a dropped connection fails the call and the next one
+    reconnects. The model and OS read after a pairing are best-effort
+    within 5 s.
+  - **Pairing and the Keychain.** Only `remote_pair` and the strip's
+    **Pair…** let the TV show its "allow this device?" prompt; every other
+    path without a stored key fails `notPaired` without registering, and the
+    strip appearing touches no network (its first state comes from the key
+    store). The key lives in the Keychain: generic password, service
+    `<bundle id>.tv-remote`, account the host, value `{driver, clientKey,
+    certSHA256?}`. A stored key the TV answers with a prompt is stale (the
+    TV was reset): the socket closes at once and the key is deleted, so the
+    prompt flashes once and never again. No "forget" action. Keyed by
+    address: a TV whose IP changes pairs again.
+  - **The certificate rule.** The TV's TLS certificate is LG's own chain and
+    matches no host or trust store; the remote's own `URLSession` delegate
+    accepts it for that host only (never process-wide) and stores the
+    leaf's SHA-256 with the key on first use. A different certificate is
+    `certificateChanged`, raised before anything is sent; a host with a
+    stored hash is never tried over plain `ws`; `remote_pair` then pairs
+    from scratch and never shows the old key to the new certificate. The
+    rule is one function (`LGRemote.checkCertificate`), to drop if LG's
+    certificates turn out not to be stable per TV (design §8). What it
+    costs: the first pairing trusts whoever answers at that address, so an
+    active attacker on the LAN at that moment can learn the key or stand in
+    for the TV and receive what is typed. Older TVs on `ws://:3000` have no
+    TLS and no pin, so the key and typed text cross the LAN in clear.
+    `remote_pair` after `certificateChanged` re-trusts on the caller's
+    say-so: the old key is protected, later typed text is not.
+  - **The 60 s limit.** No tool call runs longer than 60 s (D53's ceiling,
+    so clients' timeouts stay above it; a client that gives up and retries
+    would repeat keys, which aren't idempotent): 5 s waiting for a busy TV,
+    10 s getting ready, 45 s of sequence — `(keys − 1) × delayMs +
+    collectLogsMs` ≤ 45000, at most 30 keys — and `remote_pair` at most
+    50 s plus the 5 s info read. A request that can't fit is refused before
+    anything is sent; a key that fails mid-sequence names the keys already
+    sent.
+  - **Typed text is never recorded.** `remote_type`'s text appears in no
+    summary, body, `structuredContent`, journal entry or log line ("Typed
+    12 character(s) on …"), and is scrubbed from the TV's own error text.
+    The strip's field logs nothing either: it is often a test password.
+  - **Sent, not delivered.** The TV acknowledges nothing per key: results
+    say "sent" and point at the logs (`collectLogsMs`) or
+    `remote_screenshot`. The same holds for text and apps: with no field
+    focused the TV takes `remote_type`'s text silently (sent, not typed),
+    and `remote_app(launch)` reports what the TV answered, not that the app
+    is on screen; their `Next:` point at `remote_screenshot` and
+    `remote_status`'s `foregroundApp`. Screenshots come back as an MCP
+    image block (`ToolResult.images`) and are kept in Beaver's caches folder
+    (`tv-screenshots/`, the newest 20). The picture's address is the TV's
+    word: only `http`/`https`, no redirects, 10 MB counted while it arrives
+    and one 10 s deadline for all of it.
+  - **Why a TV doesn't answer.** `remote_status` gives the reason
+    (`problem`), not only `reachable: false`: on the test Mac macOS had
+    denied Beaver Local Network access, and two TVs that were on looked
+    off. A device that isn't an LG TV (an iPhone, a `tv-cdp` bridge) is
+    told so ("is iOS 18; Beaver drives LG TVs only so far"), not to pair
+    its address. What a TV says (model, OS, app titles, errors) is cut to
+    one line of 200 characters.
+  - `Info.plist`'s `NSLocalNetworkUsageDescription` says Beaver also
+    controls the TV like a remote. The MCP server stays on 127.0.0.1.
+- **Not D91:** #57 ran any tool of any toolbox from forms built from their
+  schemas. This is a fixed set of keys and actions for one job, like D99's
+  player block: no schema-built forms, no arbitrary calls.
+- **Consequences:** "a caller that gave up or was cancelled never sends
+  anything later" (design §4.2) holds for the strip, for a caller still
+  waiting for a busy TV, and for an agent whose client dropped
+  mid-sequence: the MCP listener cancels that call (Beaver 4.25.1), and
+  `remote_press` stops at its next pause (`pressStopsWhenCancelled`). The
+  keys already sent stay sent, so MCP.md's recipe says to take a screenshot
+  after a dropped call before repeating. A request the driver retries after
+  a drop (design §4.3) can type the text or launch the app twice.
+- **Checked on a TV** (LG 43UK6300PUE, webOS TV 4.0 05.50.70, 2026-12-11):
+  pairing, keys, text, apps and the screenshot work over plain `ws` on
+  3000. A focused `<input>` in a Zapp app's page opens the TV's keyboard
+  and `remote_type` types into it (`replace: true` replaces); with no field
+  focused the TV accepts the text silently. `remote_app(launch)` of an id
+  that never came to the foreground still succeeded. Keys sent during the
+  app's splash are lost: wait for the app (its session, or a screenshot)
+  first. The screenshot is a 1920×1080 JPEG over `http`, 3–4 s, 33–270 KB;
+  unprotected video is captured (DRM not tried). Keys 1000–1200 ms apart
+  all arrived (three sequences; 500 ms not tried).
+- **Still to check on a real TV** (design §8): the `wss` path past the
+  handshake (a 2023+ TV answered a TLS 1.3 handshake and its unanswered
+  prompt timed out as designed), the certificate rule, a stale key, a
+  declined prompt, `remote_app(close)`, whether 500 ms between keys is
+  enough on webOS 4.4, protected video, whether the certificate is per TV
+  and stable, whether closing the socket takes a prompt off the screen.
+- **Alternatives:** run the Python server beside Beaver (testers have no
+  Python 3.14 or uv — D94 refused bundling Node for the same reason; a
+  second MCP endpoint; no link to sessions, the journal or `deviceId`; 38
+  tools doubling Beaver's surface); keys through an X-Ray toolbox inside the
+  app (every platform, no pairing, but synthetic events that work only
+  while the app's JS runs — no Home, no TV keyboard, no launching — and an
+  SDK release plus app rebuilds; kept as a possible driver for TVs with no
+  network remote).
+
+## D103. Beaver's tools first when an app toolbox does the same job
+
+**Status:** Accepted (2026-09-30; merged 2026-12-12).
 
 - **Decision:** X-Ray's native toolboxes overlap Beaver's own tools:
   - `logs.tail` / `logs.facets` overlap `logs_query` / `logs_facets`;

@@ -25,21 +25,24 @@ public struct MCPServer: Sendable {
         commands_send): they cover the whole session, check the app applied a change and show it to the user. \
         The app's logs.* only add what it logged before connecting; its storage.set sends values with spaces. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
-        sends logs. If no device is connected you can still read past sessions \
+        sends logs. An LG TV can be driven like its remote (keys, text, apps, a screenshot) with the \
+        remote_* tools; pair it once with remote_pair while someone accepts the prompt on the TV. \
+        If no device is connected you can still read past sessions \
         (sessions_list) and log files the user has (sessions_import). For what's broken in a session, \
         issues_list: its warnings and errors grouped by signature, each with a filter for its events. When it works in one session and \
         not in another (app versions, devices), sessions_compare(a: <works>, b: <fails>). Omitting sessionId means the \
-        live session (with several, the viewed one if live, else the newest), else the one the user \
-        is viewing, else the most recent. Before filtering by \
+        live session (with several: the default device's, else the viewed one if live, else the most \
+        recently active), else the one the user is viewing, else the most recent. Before filtering by \
         subsystem or category call logs_facets: names are namespaced and you will not guess them \
         (globs like "*auth*" and name fragments work, and results say what they matched). A filter's \
         search is a query in the Log feed's syntax, one line for many conditions: \
         "level:error sub:*auth* -heartbeat" (beaver_guide topic query). Use \
         since: "5m" or afterId to look at recent events. To see what an action causes, send it with \
         commands_send and collectLogsMs, or note latestEventId, act (commands_send, storage_set), \
-        then logs_wait with afterId. Beaver sends any command and can't know which ones restart the \
-        app: without sessionId, waits follow the device into its new session and say \
-        sessionChanged; pass sessionId to stay on one session. Storage values can't contain \
+        then logs_wait with the sessionId and afterId the action's result gives. A session is one app \
+        process: a reconnect or an in-app reload stays in it. Beaver sends any command and can't know \
+        which ones restart the process: without sessionId, waits follow the device into its new \
+        session and say sessionChanged; pass sessionId to stay on one session. Storage values can't contain \
         spaces. To follow something for minutes or hours use watch_start and check watch_status \
         later: you are not woken, the user is notified. Rows are one line each; full payloads come \
         from logs_get and network_get. Network bodies are capped at 100 KB by the SDK and some \
@@ -119,7 +122,15 @@ public struct MCPServer: Sendable {
             let result = try await tool.run(arguments, context)
             await journal.record(toolName: tool.name, kind: result.journalKind ?? tool.kind, client: client, result: result, error: nil)
             let structuredValue: JSON? = if structured { result.structured } else { nil }
-            return Self.content(result.text, structured: structuredValue, isError: false)
+            return Self.content(result.text, structured: structuredValue, isError: false, images: result.images)
+        } catch let error where Task.isCancelled {
+            // The listener cancels a call whose client hung up. Whatever the
+            // tool threw on its way out, the journal says what happened.
+            let message = "Cancelled: the client disconnected before \(name) finished."
+                + (tool.kind == .read ? "" : " It may have run in part.")
+            await journal.record(toolName: tool.name, kind: (error as? ToolError)?.journalKind ?? tool.kind,
+                                 client: client, result: nil, error: message)
+            return Self.content(message, structured: nil, isError: true)
         } catch let error as ToolError {
             await journal.record(toolName: tool.name, kind: error.journalKind ?? tool.kind, client: client,
                                  result: nil, error: error.message)
@@ -140,9 +151,11 @@ public struct MCPServer: Sendable {
         return [:]
     }
 
-    private static func content(_ text: String, structured: JSON?, isError: Bool) -> JSON {
+    private static func content(_ text: String, structured: JSON?, isError: Bool, images: [ToolImage] = []) -> JSON {
         var o = [String: JSON]()
-        o["content"] = .array([.object(["type": .string("text"), "text": .string(text)])])
+        o["content"] = .array([["type": "text", "text": .string(text)]] + images.map {
+            ["type": "image", "data": .string($0.data.base64EncodedString()), "mimeType": .string($0.mimeType)]
+        })
         o["isError"] = .bool(isError)
         if let structured { o["structuredContent"] = structured }
         return .object(o)

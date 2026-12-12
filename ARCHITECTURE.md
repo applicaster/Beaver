@@ -98,6 +98,7 @@ this document gets updated.
 | `WSServer`            | `actor`                  | Owns `NWListener` + current `NWConnection`. Inbound frames published as `AsyncStream<Inbound>`, bracketed by `.connected` / `.disconnected`. |
 | `ProtocolDecoder`     | Free function / struct   | Pure. Stateless. Called from WSServer's consumer task. |
 | `TVBridge`            | `actor`                  | Connect a TV… (D94): reads a smart TV over the Chrome DevTools Protocol and is a `register` client of our own WSServer (ws://127.0.0.1:9080), so the TV takes the inbound path above. `CDP` holds the pure mapping. Stops when WSServer closes its connection. |
+| `TVRemotes`           | `actor`                  | D101: every TV Beaver drives like its remote, by address (`Transport/Remote/`). One instance in `AppEnvironment`, shared by the `remote_*` tools and the Log feed's remote strip; one sequence at a time per TV; connects lazily, closes after 5 idle minutes. `LGRemote` (the SSAP driver, an actor) implements `TVRemote`; keys live in the Keychain (`RemoteKeyStore`). |
 | `LogStore`            | `actor`                  | Owns a single GRDB `DatabaseQueue`. All reads and writes go through it. Publishes `AsyncStream<StoreChange>` notifications. |
 | `LogFeedViewModel`    | `@MainActor @Observable` | Subscribes to `LogStore` snapshots, owns visible-window state, manages follow-tail/auto-pause. Owned by `MainWindow` (see D32), keyed by `env.viewingSessionId`. |
 | `StoragesViewModel`   | `@MainActor @Observable` | Owns selected tab + current snapshot. Triggers `storage.list` on activation. Same ownership model as `LogFeedViewModel` — lives on `MainWindow`, not on `StoragesView`. |
@@ -335,9 +336,11 @@ every `Inbound` item with the connection's id. `AppEnvironment.live`
 there, and `AppEnvironment.send(command:to:)` routes a command to the
 connection of a session. The toolbar device menu switches `viewingSessionId`.
 
-**IPv4 + IPv6.** Today's listener forces IPv4. We accept both; the
-"Copy URL" command picks the best available address (IPv6 if reachable,
-IPv4 otherwise).
+**IPv4 + IPv6.** The listener accepts both. The addresses Beaver offers a
+device (Copy IP, the empty-state placeholder, `beaver_status`) are IPv4 only,
+from `NetworkInterface.usableAddresses`: the default-route interface first,
+skipping interfaces that are down, loopback, 169.254.x, VPN tunnels, bridges
+and AirDrop links. A LAN IPv6 is mostly link-local, which a URL can't carry.
 
 **Inbound flow.**
 1. `NWConnection.receiveMessage` → `Data` → published to `inbound` as
@@ -352,22 +355,37 @@ IPv4 otherwise).
    session exists before the first frame; `state` is for the UI only.
 
 **Outbound flow.**
-- `send(command: String) async throws` encodes a `WSCommand` and writes
-  to the current connection. No-op (or specific error) if no connection
-  is active.
+- `send(command:to:)` encodes a `WSCommand` and writes it to one
+  connection; `send(data:to:)` writes a ready-made frame. Both are no-ops
+  once that connection is gone.
 
 **Error handling.**
-- Listener `.failed` → publish to a `serverState: AsyncStream<ServerState>`
-  the UI subscribes to for the connection indicator.
-- Connection drops are logged to the store as a synthetic event (level:
-  info, subsystem: "loggernext.transport") so the developer sees them in
-  context.
+- `state` is derived from the listener's health and the connected devices,
+  kept apart: a listener failure (`.failed`, re-bound with backoff by the
+  server itself, also when the very first bind throws) wins over any
+  device count, and no single connection changes it. The toolbar pill shows
+  it even with devices connected.
+- Connections that go wrong before they become devices (fail before the
+  handshake, don't finish the upgrade in 10 s, stay mute 15 s after it) are
+  kept, the last five, in `recentProblems`, shown in the empty-state
+  placeholder and `beaver_status`, and logged to the macOS log (category
+  `WSServer`). A device's own disconnect ends its session; nothing is
+  written to the store for it.
 
 **`DeviceMCPClient` (D75).** One per connection, created on connect and
 closed on disconnect by `BeaverApp.bootstrap`, held in
 `AppEnvironment.mcpClients`. Sends JSON-RPC in `mcp` frames through
 `WSServer.send(data:to:)`, matches replies by id, times out, initializes
 lazily. Tools reach it through `DeviceLink.mcp`.
+
+**`SessionRouter` (D97).** Which session each connection writes:
+`BeaverApp.bootstrap`'s inbound loop hands it every connect, frame and
+disconnect, in order. It opens a session per connection, continues the
+session of the same app launch on a first-frame handshake (taking it over
+from a connection that still holds it, which it closes), tells the window of
+a first frame once the session is chosen, ends sessions on disconnect, and
+replaces deleted live sessions (D75). It reaches the app through
+`SessionRouterHost` (`AppEnvironment`), so `swift test` covers it.
 
 ---
 
@@ -425,7 +443,12 @@ Beaver/
 │   │   └── Queries.swift
 │   ├── Transport/
 │   │   ├── WSServer.swift
-│   │   └── ProtocolDecoder.swift
+│   │   ├── ProtocolDecoder.swift
+│   │   └── Remote/                 # D101: a TV driven like its remote
+│   │       ├── TVRemote.swift      (the driver protocol, RemoteKey, TVRemoteError, RemoteHost)
+│   │       ├── LGRemote.swift      (LG webOS over SSAP)
+│   │       ├── RemoteKeyStore.swift (pairing keys in the Keychain)
+│   │       └── TVRemotes.swift     (the registry actor the tools and the strip share)
 │   ├── Features/
 │   │   ├── LogFeed/
 │   │   │   ├── LogFeedView.swift
@@ -445,7 +468,11 @@ Beaver/
 │   │   │   ├── CommandBarView.swift
 │   │   │   └── CommandBarViewModel.swift
 │   │   ├── DetailPane/
-│   │   │   └── DetailPaneView.swift
+│   │   │   ├── DetailPaneView.swift
+│   │   │   └── PlayerControlsView.swift  # D99: player block, pinned under the pane
+│   │   ├── Remote/
+│   │   │   ├── RemoteStripView.swift     # D101: TV remote strip, above the player block
+│   │   │   └── RemoteStripModel.swift    (its rules for tests: Domain/RemoteStrip.swift)
 │   │   └── Shared/
 │   │       ├── JSONSyntaxText.swift   (D18 colour palette + row builder)
 │   │       └── Toast.swift            (D33 ToastCenter + ToastPresenter)
@@ -576,6 +603,12 @@ Waits follow the device across a reconnect (`DeviceWait.swift`). Notes,
 watches firing and the device dropping after a command are journal rows;
 the app reads new rows for toasts and the Dock badge, and `AgentNotifier`
 (app target) turns attention notes into macOS notifications.
+
+A call is its request's task. `MCPHTTPListener` keeps a read pending on the
+connection and cancels that task when the client hangs up before the reply;
+tools stop on the cancellation and `MCPServer` journals the call as
+cancelled. Watches, the disconnect watcher and the journal write run in tasks
+of their own, so a cancelled call doesn't take them with it.
 
 `AgentAccess` is the only entry point the app uses. All of it except the
 `AgentUI` conformance and the panel lives in BeaverCore and is covered by

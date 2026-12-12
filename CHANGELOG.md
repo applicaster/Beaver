@@ -25,6 +25,261 @@ does the same for a manual release.
     `tools_call(storage.set …)` that sends it;
   - the MCP instructions state the rule.
 
+## [4.26.0] - 2026-12-12
+
+### Added
+- **A TV remote for LG TVs.** While the Log feed shows a live LG webOS app, a
+  strip above the Player block drives the TV like its remote: arrows, OK,
+  Back, Home, rewind/play/pause/fast forward, a text field that types into
+  the TV's on-screen keyboard (with its Enter), and a camera that copies a
+  screenshot of the screen. Pair once with **Pair…** and accept the prompt
+  on the TV; the key stays in the Keychain. Click the strip's "TV" label to
+  use the Mac's arrows, Return (OK) and Esc (Back). View → **TV Remote**
+  hides it. Agents get six tools: `remote_status`, `remote_pair`,
+  `remote_press` (with the logs the keys caused), `remote_type` (the text
+  never shows up in results or the Agent panel), `remote_app` (launch or
+  close an app) and `remote_screenshot`, plus a `remote` recipe in
+  `beaver_guide`. `remote_status` says why a TV doesn't answer (`problem`,
+  e.g. macOS keeping Beaver off the local network), and `beaver_status`
+  shows each device's `host`, the address it connects from.
+
+## [4.25.1] - 2026-12-12
+
+### Fixed
+- **A stopped agent no longer leaves its call running.** When an agent's
+  client disconnects mid-call (the agent was stopped, its request timed out),
+  Beaver cancels that call within a second instead of running it to the end:
+  `logs_wait` and `commands_send` stop waiting, `storage_snapshot` stops
+  waiting for the app, and a toolbox call still waiting its turn is never sent
+  to the app. The Agent panel lists the call as "Cancelled: the client
+  disconnected before … finished." Watches keep running.
+
+## [4.25.0] - 2026-12-12
+
+### Added
+- **Search finds values in an event's context.** With `{}` on, Filter and
+  Exclude also search the context payload (where X-Ray puts ids such as
+  `payment_session_id`). New in the query syntax: `ctx:payment_session_id=<id>`
+  matches that key of the context, `ctx:text` anywhere in it — both with `{}`
+  off too. Agents: the same in `filter.search` and `searchPayloads`, and
+  `logs_query` with `includeData` now shows each row's context.
+
+## [4.24.0] - 2026-10-30
+
+### Added
+- **Player controls in the Log feed.** While the viewed app plays a video, a
+  Player block at the bottom of the right-hand pane pauses and plays it,
+  jumps ±10 s (⌥⌘P, ⌥⌘←, ⌥⌘→) and seeks by dragging the bar (VOD), and plays
+  the next item when there is one (⌥⌘N, as the Play Next overlay does). Under it: what plays and on which
+  player (Brightcove, the default player and its web engine…), position, and
+  badges for paused/buffering/ad, VOD/live/live with DVR, DRM and mute; ad
+  breaks show as ticks on the bar, and the last playback error as a line.
+  Needs QuickBrick v16.0.0-rc.108 or later (its `player` toolbox); the
+  player name, Next and the fuller state need v16.0.0-rc.122 or later (v15:
+  the first release after 15.1.21), on phones,
+  Apple TV, Android TV and web TVs connected through X-Ray. Agents get a
+  `player` recipe in `beaver_guide`.
+
+## [4.23.0] - 2026-10-15
+
+### Changed
+- **The Subsystem and Category menus list values alphabetically.** They were
+  ordered by event count, so a value moved around as logs came in. The
+  `logs_facets` MCP tool still lists the busiest first.
+
+## [4.22.6] - 2026-10-15
+
+### Fixed
+- **Scrolling up in a busy Log feed or Network tab stays put.** While logs
+  streamed in, a slow scroll up jumped back to the newest row. Any scroll up
+  now stops following the tail; scrolling back to the bottom resumes it.
+
+## [4.22.5] - 2026-10-06
+
+### Fixed
+- **The Subsystem and Category menus show every value on the first open.**
+  The first time you opened one in a session it was one row tall, and you had
+  to close it and open it again to see the list.
+
+## [4.22.4] - 2026-10-05
+
+### Fixed
+- **A quick reconnect no longer splits one app run into two sessions.** When
+  an app reconnected while its old socket still looked open to Beaver (a
+  Wi-Fi blip, background and foreground), the logs went to a second session,
+  and with more reconnects they alternated between the two. Beaver now
+  carries on in the session the app already has and closes the old
+  connection. Apps that send no device id are matched too, by their launch
+  id alone.
+- **Reconnecting the device you're viewing keeps your view.** The Log feed no
+  longer reloads twice, your filter is no longer replaced by the Default
+  saved filter, and Clear, the selection, Network and Storage stay as they
+  were.
+- **Deleting sessions while devices stream no longer loses other devices'
+  logs.** Delete all (or deleting a session just after it ended) could drop
+  a batch of every connected device's events with "Couldn't save N events".
+  A session's last events are also stored before it ends.
+- A session left open by a quit or crash no longer ends before it started
+  when the device's clock is behind the Mac's (which could have it deleted
+  as old at once).
+- A device that disconnected just as its session was deleted no longer
+  leaves an empty "Ended" session behind.
+
+## [4.22.3] - 2026-10-05
+
+### Fixed
+- **Several devices and reconnects: agents reach the right app.** Since a
+  reconnect continues an app launch's session (4.21.0), the newest session is
+  no longer the one with the highest number; Beaver now picks the most
+  recently active one wherever it has to choose. Fixes for agents:
+  - a wait without `sessionId` no longer jumps to the short-lived session a
+    reconnect opens, and no longer reports a deleted session and a
+    disconnect when the app came back into its own session;
+  - a wait on a given `sessionId` gives the device 3 s to come back into it
+    before it says `sessionEnded`;
+  - a following watch counts only its own device's later sessions, so
+    `watch_status` and the notification agree (also for apps that name
+    themselves only after their first logs); another device connecting
+    doesn't add to it;
+  - without `sessionId`, reads and waits use the default device's session
+    when one is set (where commands without `deviceId` go; while it restarts,
+    its latest session, followed into the new one), and `logs_wait`'s
+    and `commands_list`'s Next suggestions keep the `sessionId`;
+  - `commands_send` to an app whose connection just went away says "Not sent"
+    instead of "Sent"; `storage_set` / `storage_delete` report `notSent`;
+  - device tools say "Beaver can't accept devices: …" instead of "No device
+    is connected" when Beaver's WebSocket server is stopped or failed;
+  - a default device set for an app without a device id ends when it
+    disconnects, instead of failing every later call;
+  - a command to one app no longer stops watching another app's command for
+    a drop; a device back in the same session is journaled as back, not "not
+    back after 30 s";
+  - texts no longer promise that a restart gives a new session: an in-app
+    reload (iOS `app.restart`, a React Native JS reload) stays in the same
+    session, only a process restart doesn't.
+- **Toolboxes load again after a reconnect.** The Sessions details showed a
+  spinner forever when the session went live again; Reload and Retry now
+  belong to the session they were pressed for.
+- **Deleting a session that came back live is refused.** If the app
+  reconnects into the session while the Delete dialog is open, Beaver says so
+  instead of deleting the live session; `sessions_delete` checks the same.
+
+## [4.22.2] - 2026-10-05
+
+### Fixed
+- **A device that can't connect says why.** One phone's half-open connection
+  no longer turns the whole server red ("Server error") or makes Connect a TV
+  refuse; a real listener failure (port 9080 taken by another Beaver, the old
+  Logger app or zapp-support's local server) now shows in the toolbar pill as
+  red **Not listening**, with the reason in its tooltip and menu, even while
+  devices are connected. A device leaving no longer hides it.
+- **Beaver no longer goes deaf when it can't open its port at launch.** It
+  retries by itself, as it already did when the port was lost later.
+- **The empty screen helps you connect.** It shows the `ws://` address(es),
+  the last connection that went wrong (sent nothing for 15 s, never finished
+  the WebSocket handshake, failed with an error) and what usually blocks a
+  device: another Wi-Fi, the macOS firewall, a VPN, client isolation.
+- **Copy IP picks the right address.** The network macOS routes through comes
+  first; VPN tunnels, bridges, AirDrop links, interfaces that are down and
+  self-assigned 169.254.x addresses are skipped, and a link-local IPv6 is never
+  offered. With no usable address it says so instead of copying
+  `ws://localhost:9080`.
+- **Dead and stuck connections go away.** A device that stops acknowledging
+  data is dropped after 20 s (TCP keepalive waits while data is unacknowledged),
+  and a connection that never finishes the WebSocket upgrade is closed after
+  10 s. Frames up to 64 MiB are accepted.
+- **Stopping the server ends the connected devices' sessions.**
+- **Agents:** `beaver_status` leads with "Beaver can't accept devices: …" and
+  a step that fixes it when the listener is down, lists every address
+  (`webSocket.deviceURLs`) and the recent connections that never became a
+  device (`webSocket.connectionProblems`, also in its summary when nothing is
+  connected). Connection errors go to the macOS log (subsystem
+  `com.applicaster.LoggerNext`, category `WSServer`) instead of nowhere.
+
+## [4.22.1] - 2026-10-05
+
+### Fixed
+- **Connect a TV is more reliable.** A TV that goes to sleep or drops off
+  the network is now noticed within about 15 seconds and picked up again
+  when it wakes, instead of looking connected while nothing arrives.
+  Reconnecting to the same page no longer repeats lines Beaver already
+  has. "Connected" appears only once Beaver actually reads the TV, and
+  Cancel while connecting really stops (no TV shows up afterwards).
+  Connecting the same TV twice at once makes one device. A TV that's off
+  now says "Can't reach the TV … Is it on?" rather than "no DevTools on
+  that port", which is kept for a closed port; when Beaver itself can't
+  take the TV, the message says why. With several pages open, the app's
+  page is preferred over the TV's own (about:blank, chrome://).
+
+## [4.22.0] - 2026-10-05
+
+### Changed
+- **Disconnect keeps the app away.** Disconnect (the device menu, the device
+  details, Sessions, `devices_disconnect`) now closes the connection with
+  close code 4000. An app whose X-Ray SDK supports close code 4000 stays
+  disconnected until it returns to the foreground or is relaunched; before,
+  it reconnected within a second, so Disconnect looked like it did nothing.
+  Older SDKs may reconnect on their own. Beaver's other
+  closes (a silent socket, restarting the server) don't use the code, so
+  apps come back after them as before. Agents: `devices_disconnect`'s
+  description and Next say so.
+
+## [4.21.1] - 2026-10-02
+
+### Fixed
+- **The Sessions list counts events as they arrive.** The "N events" line of
+  a live session stayed where it was until something else reloaded the list;
+  it now follows the log, redrawn at most twice a second, and drops to 0 when
+  the log is cleared.
+
+## [4.21.0] - 2026-10-02
+
+### Added
+- **A reconnect of the same app launch continues its session.** The SDK now
+  sends a launch id in its handshake (one per app process). When an app's
+  socket drops and comes back (background and foreground, a network blip) and
+  the id is the same, Beaver carries on in the session it left instead of
+  opening a second one; a restart is still a new session. Needs an SDK that
+  sends the id; older ones keep one session per connection. Agent-visible:
+  after a reconnect `sessionChanged` isn't reported, the same session goes
+  live again.
+
+## [4.20.5] - 2026-10-02
+
+No user-facing changes.
+
+## [4.20.4] - 2026-10-02
+
+### Fixed
+- **No empty sessions from a silent connection.** An app in the background
+  keeps retrying its socket every ~30 s; each attempt that sent nothing
+  before it closed left an empty "Ended" session in the list. Such a
+  session is now dropped when its connection closes. A connection that sent
+  at least one frame keeps its session, even with no events.
+- **A silent connection no longer pulls the view away.** A new device took
+  the window the moment it connected; now it does so on its first frame, so
+  a backgrounded app retrying its socket doesn't switch you off the past
+  session you are reading.
+
+## [4.20.3] - 2026-10-01
+
+### Fixed
+- **No more piles of empty live sessions.** A device whose connection said
+  nothing at all after the handshake (an iPhone sink losing its ping/pong
+  opens a new socket every ~30 s and never closes the old one) stayed a live
+  session for good. Beaver now closes a connection that sends no frame, not
+  even a ping, within 15 s. Agent-visible: `beaver_status` and
+  `sessions_list` stop listing those ghosts.
+
+## [4.20.2] - 2026-10-01
+
+### Fixed
+- **Commands reach zapp-xray-companion.** The companion app on a TV
+  registers like a DevTools bridge, so Beaver treated it as logs-only and
+  refused every command. Only a DevTools bridge (`platform: "tv-cdp"`) is
+  logs-only now; the companion gets commands, `cmdlist` and storage like any
+  device. Agent-visible: `commands_send` works for it.
+
 ## [4.20.1] - 2026-09-30
 
 No user-facing changes.
@@ -844,7 +1099,7 @@ end-to-end. No code-visible changes versus 1.0.0.
 
 Initial Beaver release. See `DECISIONS.md` D1–D20 for the design history.
 
-[Unreleased]: https://github.com/applicaster/Beaver/compare/4.20.1...HEAD
+[Unreleased]: https://github.com/applicaster/Beaver/compare/4.26.0...HEAD
 [2.0.1]: https://github.com/applicaster/Beaver/releases/tag/2.0.1
 [2.0.0]: https://github.com/applicaster/Beaver/releases/tag/2.0.0
 [1.0.2]: https://github.com/applicaster/Beaver/releases/tag/1.0.2

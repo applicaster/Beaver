@@ -28,6 +28,9 @@ struct BeaverApp: App {
     @AppStorage(AgentAccess.enabledKey) private var agentAccessEnabled = true
     private let agentAccess: AgentAccess
 
+    /// View → TV Remote (D101): the Log feed's remote strip, on by default.
+    @AppStorage(RemoteStrip.visibleKey) private var tvRemoteVisible = true
+
     /// Serializes `applyAgentAccess()` calls so a quick off→on toggle
     /// doesn't race the previous stop against the next start.
     @State private var agentAccessApply: Task<Void, Never>?
@@ -71,7 +74,7 @@ struct BeaverApp: App {
         _env = State(initialValue: environment)
         let toastCenter = ToastCenter()
         _toasts = State(initialValue: toastCenter)
-        agentAccess = AgentAccess(store: store, ui: environment, device: environment)
+        agentAccess = AgentAccess(store: store, ui: environment, device: environment, remotes: environment.remotes)
         // design M28: permission read and click delegate ready at launch,
         // before the first attention note or an old notification's click.
         _ = AgentNotifier.shared
@@ -129,8 +132,10 @@ struct BeaverApp: App {
                     // "Copy IP" button. Both forms (with / without
                     // scheme) work in the SDK; the prefixed form is
                     // more directly pasteable.
-                    let host = NetworkInterface.bestAddress() ?? "localhost"
-                    let url = "ws://\(host):9080"
+                    guard let url = NetworkInterface.deviceURLs().first else {
+                        toasts.error(NetworkInterface.noAddressMessage)
+                        return
+                    }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(url, forType: .string)
                     toasts.success("Copied \(url)")
@@ -149,6 +154,9 @@ struct BeaverApp: App {
                     toasts.success("Copied: \(command)")
                 }
                 .disabled(env.agentAccessPort == nil)
+            }
+            CommandGroup(after: .toolbar) {
+                Toggle("TV Remote", isOn: $tvRemoteVisible)
             }
         }
 
@@ -183,25 +191,25 @@ struct BeaverApp: App {
     /// Wires the server's inbound stream into the store, and tracks
     /// connection state for the UI. Spawned once at app launch.
     private static func bootstrap(env: AppEnvironment) async {
-        // Start listening.
-        do {
-            try await env.server.start()
-        } catch {
-            env.serverState = .failed(reason: error.localizedDescription)
-            return
-        }
-
-        // Track server state on the main actor.
+        // Track server state on the main actor. A state is published again
+        // when a connection problem is recorded, so read those with it.
         Task { @MainActor in
             for await state in env.server.state {
                 env.serverState = state
+                env.connectionProblems = await env.server.recentProblems
             }
         }
+
+        // Start listening. Never gives up: a listener that can't bind is
+        // reported on `state` and retried by the server itself. Both streams
+        // buffer, so the inbound loop below misses nothing started here.
+        try? await env.server.start()
 
         // Open and end live sessions in the same loop that stores frames,
         // so the session exists before the first frame and outlives the
         // last one. Driven from `server.state` instead, frames sent right
         // after the handshake were dropped.
+        let router = await SessionRouter(store: env.store, host: env)
         Task { @MainActor in
             for await item in env.server.inbound {
                 switch item {
@@ -209,8 +217,7 @@ struct BeaverApp: App {
                     env.mcpClients[connection] = DeviceMCPClient { [server = env.server] data in
                         await server.send(data: data, to: connection)
                     }
-                    guard let session = try? await env.store.createSession(source: .live) else { continue }
-                    env.didConnect(connection, session: session.id)
+                    await router.connected(connection)
                     // Ask the SDK for its command list so the command-bar
                     // help popover has something to show, and for its
                     // storage, whose applicaster.v2 names the device in the
@@ -218,17 +225,21 @@ struct BeaverApp: App {
                     // is viewed (D73). Brief delay so the SDK has finished
                     // registering its handlers. A `register` client (the TV
                     // bridge, D89) sent its frame by then; `send` drops both.
+                    // The session is the one the connection writes by then:
+                    // its handshake may have continued an earlier one (D97).
                     Task {
                         try? await Task.sleep(for: .milliseconds(500))
-                        await env.sendQuietCmdlist(to: session.id)
-                        await env.send(command: "storage.list", to: session.id)
+                        guard let session = env.live.session(for: connection) else { return }
+                        await env.sendQuietCmdlist(to: session)
+                        await env.send(command: "storage.list", to: session)
                     }
                 case .frame(let connection, let frame):
-                    guard let sessionId = env.live.session(for: connection) else {
+                    guard let sessionId = await router.route(frame, from: connection) else {
                         // D75: while a deleted live session is being replaced,
                         // an MCP reply still reaches its request, and a
                         // handshake is kept: the replacement reads it from
-                        // `live` (replaceDeletedLiveSessions).
+                        // `live` (SessionRouter.replaceDeleted). A connection
+                        // whose session was taken over (D97) is closing.
                         switch ProtocolDecoder.decode(frame) {
                         case .success(.mcp(let message)):
                             await env.mcpClients[connection]?.receive(message)
@@ -243,9 +254,7 @@ struct BeaverApp: App {
                     await Self.handleInbound(frame: frame, connection: connection, sessionId: sessionId, env: env)
                 case .disconnected(let connection):
                     await env.mcpClients.removeValue(forKey: connection)?.close()
-                    if let sessionId = env.didDisconnect(connection) {
-                        try? await env.store.endSession(sessionId)
-                    }
+                    await router.disconnected(connection)
                 }
             }
         }
@@ -268,12 +277,16 @@ struct BeaverApp: App {
                 case .sessionsDeleted(let ids):
                     let viewed = env.viewingSessionId
                     if let viewed, ids.contains(viewed) { env.viewingSessionId = nil }
-                    await replaceDeletedLiveSessions(env: env, viewed: viewed) { ids.contains($0) }
+                    for fresh in await router.replaceDeleted(viewed: viewed, where: { ids.contains($0) }) {
+                        Task { await AppBuild.fetch(from: env, store: env.store, sessionId: fresh) }
+                    }
                     await env.refreshViewingEventCount()
                 case .sessionsCleared:
                     let viewed = env.viewingSessionId
                     env.viewingSessionId = nil
-                    await replaceDeletedLiveSessions(env: env, viewed: viewed) { _ in true }
+                    for fresh in await router.replaceDeleted(viewed: viewed, where: { _ in true }) {
+                        Task { await AppBuild.fetch(from: env, store: env.store, sessionId: fresh) }
+                    }
                     await env.refreshViewingEventCount()
                 default:
                     break
@@ -357,7 +370,8 @@ struct BeaverApp: App {
         if handshake.logsOnly { await client?.markLogsOnly() } else { await client?.markNative() }
     }
 
-    private static func handleInbound(frame: Data, connection: UUID, sessionId: Int64, env: AppEnvironment) async {
+    private static func handleInbound(frame: Data, connection: UUID, sessionId: Int64,
+                                     env: AppEnvironment) async {
         switch ProtocolDecoder.decode(frame) {
         case .success(.event(let event)):
             // Side-channel: detect cmdlist responses and populate the
@@ -395,6 +409,7 @@ struct BeaverApp: App {
                 return env.mcpClients[connection]
             }
             await Self.markMCP(client, for: handshake)
+            // D97: `SessionRouter.route` already chose the session of a continued launch.
             try? await env.store.applyHandshake(handshake, to: sessionId)
             // D85: ask what the app was built with, once per session, in the background.
             if !handshake.logsOnly { Task { await AppBuild.fetch(from: env, store: env.store, sessionId: sessionId) } }
@@ -426,32 +441,12 @@ struct BeaverApp: App {
 
 // MARK: - Helpers
 
-/// A deleted live session (e.g., right after the user deleted every
-/// session) leaves its device with nowhere to write: give each such
-/// connection a fresh live session. Without this, events from the device
-/// would be silently dropped until it reconnected.
-///
-/// Detaches first, before any await, so frames stop going to the deleted
-/// rows at once (a write there fails its whole batch). The window follows
-/// the device it showed; with none, it shows the first fresh session. A
-/// device that leaves meanwhile gets its fresh session ended.
-@MainActor
-private func replaceDeletedLiveSessions(env: AppEnvironment, viewed: Int64?,
-                                        deleted: (Int64) -> Bool) async {
-    let viewedConnection = viewed.flatMap { env.live.connection(for: $0) }
-    for connection in env.live.detach(where: deleted) {
-        guard let fresh = try? await env.store.createSession(source: .live) else { continue }
-        guard env.live.attach(connection, session: fresh.id) else {
-            try? await env.store.endSession(fresh.id)
-            continue
-        }
-        if let handshake = env.live.handshake(for: connection) {
-            try? await env.store.applyHandshake(handshake, to: fresh.id)
-            if !handshake.logsOnly { Task { await AppBuild.fetch(from: env, store: env.store, sessionId: fresh.id) } }
-        }
-        if connection == viewedConnection || (viewedConnection == nil && env.viewingSessionId == nil) {
-            env.viewingSessionId = fresh.id
-        }
+extension AppEnvironment: SessionRouterHost {
+    /// D97: another connection of the same app launch took this one's session.
+    public func closeConnection(_ connection: UUID) async {
+        await mcpClients.removeValue(forKey: connection)?.close()
+        // Not `disconnect`: its 4000 would park the app (D98).
+        await server.close(connection)
     }
 }
 
@@ -490,33 +485,5 @@ private final class BeaverUpdaterDelegate: NSObject, SPUUpdaterDelegate {
             }
         }
         return true
-    }
-}
-
-// MARK: - Synthetic-event helpers
-
-extension DecodedEvent {
-    static func syntheticInfo(subsystem: String, message: String) -> DecodedEvent {
-        DecodedEvent(
-            timestampMillis: UInt64(Date().timeIntervalSince1970 * 1000),
-            level: .info,
-            subsystem: subsystem,
-            category: "loggernext",
-            message: message,
-            dataJSON: nil,
-            contextJSON: nil
-        )
-    }
-
-    static func syntheticWarning(subsystem: String, message: String) -> DecodedEvent {
-        DecodedEvent(
-            timestampMillis: UInt64(Date().timeIntervalSince1970 * 1000),
-            level: .warning,
-            subsystem: subsystem,
-            category: "loggernext",
-            message: message,
-            dataJSON: nil,
-            contextJSON: nil
-        )
     }
 }

@@ -83,9 +83,17 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    another. A sheet lists what differs; click a line to open it. Ask the agent
    "compare session <a> with <b>" → `sessions_compare`.
 13. Toolboxes: connect an app built with quick-brick-xray's **native** WebSocket
-   sink (the JS-only sink has none), then Sessions → select its live session —
+   sink, or a web app on quick-brick-xray 2.70.0 or later (an older JS-only
+   sink has none), then Sessions → select its live session —
    the details list its toolboxes (the device badge's popover links there with
    **Toolboxes in Sessions**). Nothing to turn on in Beaver.
+13. Player controls (D99): connect an app on QuickBrick v16.0.0-rc.108 or
+   later the same way, open the Log feed and start a video. A **Player** block
+   appears at the bottom of the right-hand pane within a second: play/pause,
+   −10 s / +10 s (⌥⌘P, ⌥⌘←, ⌥⌘→), a bar to drag (VOD only), **Next** (⌥⌘N) when the app has a next item, and the state (VOD / LIVE / LIVE · DVR, DRM, ad breaks as orange
+   ticks, the last playback error). It goes when the player closes. A TV added
+   with Connect a TV… has no toolboxes, so no block. Agents do the same with
+   `tools_call(name: "player.pause")`.
 13. Session retention: Settings → General → **Delete sessions older than**
    shows 30 Days, and "Database on disk" fills in a few seconds after
    launch. `beaver_status` reports `retentionDays: 30` and `storeBytes`.
@@ -103,10 +111,13 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    "TV (DevTools)"; its console lines and exceptions stream in under subsystem
    `tv-cdp`. `beaver_status` lists it with `platform: "tv-cdp"`;
    `commands_send` to it fails with "only sends logs". Try the errors: a wrong
-   IP ("Can't reach"), a wrong port ("no DevTools on that port"), Chrome's
-   chrome://inspect attached to the TV ("page is busy"). Reload the app on
-   the TV: a `bridge` line says the page closed, then the logs carry on in
-   the same session. The sheet lists the TV under Recent next time.
+   IP or a TV that's off ("Can't reach … Is it on"), a wrong port ("no
+   DevTools on that port"), Chrome's chrome://inspect attached to the TV
+   ("page is busy"); Cancel while it connects leaves no TV behind. Reload
+   the app on the TV: a `bridge` line says the page closed, then the logs
+   carry on in the same session without repeating earlier lines. Put the TV
+   to sleep or pull its network: within ~15 s a `bridge` line says it
+   stopped answering; wake it and the logs carry on. The sheet lists the TV under Recent next time.
    Disconnect (pill menu) stops it. Agents: ask "connect the TV at
    192.168.1.40 port 9555" → `devices_connect_tv`. zapp-support's
    `node scripts/tv-bridge.mjs <tv-ip>:<port> --server ws://127.0.0.1:9080`
@@ -129,12 +140,51 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    Beaver X.Y.Z" with every version since the last one you ran (nothing on
    a fresh install). Beaver → **What's New…** and Settings → About show it
    again.
+18. A device that can't connect (Beaver 4.22.2 or later): with nothing
+   connected, the empty screen shows the `ws://` address(es) to connect to,
+   the last connection that went wrong ("… sent nothing for 15s; closed",
+   "didn't finish the WebSocket handshake", "failed before the WebSocket
+   handshake: …") and what usually blocks a device: a different Wi-Fi, the
+   macOS firewall (System Settings → Network → Firewall: allow Beaver), a
+   VPN, or guest/office Wi-Fi that keeps devices apart (client isolation).
+   Open a second copy of Beaver (or anything else on port 9080, such as the
+   old Logger app or zapp-support's local server): the toolbar pill turns red,
+   **Not listening**, even with devices connected; its tooltip, the pill's
+   menu and the empty screen say why, and Beaver re-binds by itself once the
+   port is free. `beaver_status` leads with "Beaver can't accept devices:
+   …", lists every address (`webSocket.deviceURLs`) and the recent failed
+   connections (`webSocket.connectionProblems`).
+19. Stopping a call: with a session in the list, run in Terminal
+   ```bash
+   curl -s -X POST http://127.0.0.1:9081/mcp -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"logs_wait","arguments":{"timeoutMs":60000}}}'
+   ```
+   and press ⌃C after a few seconds. The Agent panel lists `logs_wait` right
+   away as "Cancelled: the client disconnected before logs_wait finished.",
+   not a minute later as "Nothing matched in 60 s".
+20. TV remote (Beaver 4.26.0 or later; an LG webOS TV on the Mac's network,
+   no Developer Mode needed): connect an LG TV app, open its session's Log
+   feed and check View → **TV Remote** is on. A strip appears above the
+   Player block: "LG TV at <IP> isn't paired" with **Pair…**. Click it and
+   choose Accept on the TV; the strip shows the keys. Click the arrows, OK,
+   Back, Home and the play keys: the TV reacts. Click the strip's "TV" label
+   and use the arrow keys, Return (OK) and Esc (Back) on the Mac's keyboard.
+   Type in the text field and press Return: the text lands in a field whose
+   on-screen keyboard is open on the TV; ⏎ presses its Enter. The camera
+   button copies a screenshot ("Screenshot copied"). Turn the TV off and
+   click a key: the strip says it can't reach it (showing the strip never
+   touches the network). Agents do the same with `remote_*`; check
+   from Terminal:
+   ```bash
+   curl -s -X POST http://127.0.0.1:9081/mcp -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2025-06-18' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"remote_status","arguments":{}}}'
+   ```
+   It lists the TV with `paired` and `reachable`, and never makes the TV
+   prompt.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `beaver_status` | Every connected device (its `id` is the `deviceId` other tools take), live and viewed session, latest event id, where the device connects, how long old sessions are kept (`retentionDays`) and the store's size (`storeBytes`) |
+| `beaver_status` | Every connected device (its `id` is the `deviceId` other tools take; `host` is the address it connects from, an LG TV's for `remote_*`), live and viewed session, latest event id, where the device connects (every address), why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, how long old sessions are kept (`retentionDays`) and the store's size (`storeBytes`) |
 | `sessions_list` | Stored sessions, newest first, with app, device and counts |
 | `sessions_import` | Open a Beaver / zapp-support JSON or a HAR file as a new session |
 | `sessions_export` | Write a session (or a filtered part) as JSON, or its requests as HAR |
@@ -155,9 +205,9 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `storage_set` | Set a storage key; Beaver re-reads storage and says whether the app applied it |
 | `storage_delete` | Delete a storage key, with the same check |
 | `commands_list` | Commands a connected app accepts (`deviceId` when several are connected) |
-| `devices_disconnect` | Close a connected app's connection (the Disconnect button); its session ends. With several apps, `deviceId` is required: the default doesn't count |
+| `devices_disconnect` | Close a connected app's connection (the Disconnect button); its session ends. An app whose X-Ray SDK supports close code 4000 stays away until foregrounded or relaunched; older SDKs may reconnect on their own. With several apps, `deviceId` is required: the default doesn't count |
 | `devices_connect_tv` | Read a smart TV app (Vizio, Vidaa, …) over DevTools from its IP and port, like Connect a TV…; it becomes a device that only sends logs. `devices_disconnect` stops it |
-| `devices_set_default` | Make one connected app the default for device tools (follows it across restarts); `null` clears |
+| `devices_set_default` | Make one connected app the default for device tools, and for reads and waits without `sessionId` (follows it across restarts); `null` clears |
 | `toolboxes_list` | An app's toolboxes, or one toolbox's tools with their arguments; `deviceId: "beaver"` for Beaver's own |
 | `tools_call` | Run one tool from `toolboxes_list` on the app (or on Beaver) and get its answer; it is marked destructive, so clients that honor destructiveHint ask the user to confirm (app tools can delete data or restart the app) |
 | `commands_send` | Send a command to the app; optionally collect the logs it causes, following a restart |
@@ -175,13 +225,30 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `scheme_build` | Build a deep link into a Zapp app (Scheme Generator): open, present, web page, layout, X-Ray, native and plugin hosts, with the app's scheme from its storage; fill the form on screen, copy it, save its QR code |
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
+| `remote_status` | Whether a TV can be driven like its remote (LG webOS so far): reachable, paired, and once paired its model, OS version, foreground app, `capabilities`, the key names; `apps: true` adds the installed apps. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected LG TV app and paired TV. Never pairs |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts; the key goes to the Keychain. "Already paired" when it is; `timeoutMs` up to 50000 |
+| `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went |
+| `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (with no field focused the TV takes it silently). The text never appears in results or the journal |
+| `remote_app` | Launch or close an app on the TV; `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
+| `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`) |
 | `beaver_guide` | These recipes, by topic |
 
 Conventions: omitting `sessionId` means the live session (with several
-devices, the viewed one if it is live, else the newest), else the viewed one,
-else the most recent — and during a wait it follows the device into its new
-session if the app restarts (`sessionChanged`); a given `sessionId` stays put
-(`sessionEnded`). Subsystem and category values accept `*` globs, name
+devices: the default device's if one is set — while it restarts, its latest
+session, followed into the new one — else the viewed one if it is live, else
+the most recently active), else the viewed one, else the most
+recent — and during a wait it follows the device into its new session if the
+app process restarts (`sessionChanged`); a given `sessionId` stays put
+(`sessionEnded`). A session is one app process: with an SDK that sends a
+launch id (Beaver 4.21.0 or later), an app that reconnected (background, a
+network blip) or reloaded in-app (iOS `app.restart`, a React Native JS
+reload) keeps its session. A wait on a given `sessionId` gives a dropped
+device 3 s to come back into it before it says `sessionEnded`; only a process
+restart is `sessionChanged`. From Beaver 4.22.4 that holds without a device id
+too, and an app back before Beaver noticed the drop keeps its session without
+it ending at all (Beaver closes the old connection). The results of `commands_send`, `storage_set`
+and `tools_call` give the `sessionId` to wait on: pass it on, so the wait
+reads the app the action went to. Subsystem and category values accept `*` globs, name
 fragments and any case; results say what they matched. A filter's `search`
 is a query in the Log feed's syntax, the same as zapp-support's web logger
 (recipe `query`); `searchIsRegex: true` takes it as one regular expression
@@ -197,6 +264,13 @@ toolboxes are refused for it; read its logs instead.
 
 UI tools work in the background: the window changes where it is and nothing
 takes focus, unless you pass `reveal: true`.
+
+A call ends when its client goes away: stop the agent or drop the connection
+and the tool stops within a second. A wait stops waiting and nothing more goes
+to the device; what was already sent stays sent, and a `tools_call` already
+with the app is still answered by it. The Agent panel lists the call as
+"Cancelled: the client disconnected before <tool> finished." A watch is not a
+call: it keeps running until `watch_stop`.
 
 ## Recipes
 
@@ -222,7 +296,8 @@ takes focus, unless you pass `reveal: true`.
 and in zapp-support's web logger (Beaver 4.14.0 or later). Case never matters.
 
 - `timeout player` — both words; a word is found in message, subsystem or
-  category (and the data payload with `searchPayloads: true`).
+  category (and the data and context payloads with `searchPayloads: true`;
+  context since Beaver 4.25.0).
 - `timeout OR stall` — either; OR binds tighter than the space:
   `a OR b c` is (a or b) and c.
 - `-heartbeat` excludes; `+word` is the same as `word`.
@@ -232,23 +307,30 @@ and in zapp-support's web logger (Beaver 4.14.0 or later). Case never matters.
   "this and above".
 - `sub:auth`, `cat:net`, `msg:401` — in that field only; `*` globs in `sub:`
   and `cat:`. Other `word:` prefixes are plain text.
+- `ctx:payment_session_id=<id>` — the value at that key of the event's
+  context contains `<id>` (a dotted path for nested keys); `ctx:text` — the
+  context contains text; `ctx:/re/` — a regex over it. Searched with or
+  without `searchPayloads` (Beaver 4.25.0 or later).
 
 1. `logs_query(filter: {search: "level:error sub:*auth* -heartbeat"}, since: "15m")`
    — auth errors without the heartbeat noise.
 2. `logs_facets(filter: {search: "timeout OR stall"})` — who logs either.
-3. `ui_show(filter: {search: "level:error sub:*auth* -heartbeat"})` — the
+3. `logs_query(filter: {search: "ctx:payment_session_id=<id>"}, includeData: true)`
+   — one purchase flow: every event whose context carries that id, with the
+   data and context of each row.
+4. `ui_show(filter: {search: "level:error sub:*auth* -heartbeat"})` — the
    user sees the same query in the Filter field.
-4. An unclosed quote or a regex that doesn't compile is an error; fix the
+5. An unclosed quote or a regex that doesn't compile is an error; fix the
    query, or pass `searchIsRegex: true` to take the text as one regular
    expression.
 
 ### wait — see what an action causes
 
-1. `beaver_status()` — note `latestEventId` of the device.
+1. `beaver_status()` — note the device's `id` and `latestEventId`.
 2. Ask the user to do the action on the device, or do it yourself with
-   `commands_send` / `storage_set`.
-3. `logs_wait(afterId: <latestEventId>, filter: {search: "…"}, timeoutMs: 30000)`.
-4. Timed out? `logs_query(afterId: <latestEventId>)` shows what did arrive.
+   `commands_send` / `storage_set` (their results give `sessionId` and `afterId`).
+3. `logs_wait(sessionId: <id>, afterId: <latestEventId>, filter: {search: "…"}, timeoutMs: 30000)`.
+4. Timed out? `logs_query(sessionId: <id>, afterId: <latestEventId>)` shows what did arrive.
 
 ### network — a failing request
 
@@ -284,7 +366,8 @@ and in zapp-support's web logger (Beaver 4.14.0 or later). Case never matters.
    sessions always do).
 2. `storage_set(layer: "local", key: "onboardingDone", value: "false")` —
    `applied` means Beaver re-read storage and saw it; `notApplied` means the
-   app kept the old value; `noAnswer` means it didn't send storage back.
+   app kept the old value; `noAnswer` means it didn't send storage back;
+   `notSent` means the device disconnected and nothing went out (`beaver_status()`).
    Values can't contain spaces: pick another value.
 3. `storage_delete(layer: "local", key: "onboardingDone")`.
 4. `logs_wait(filter: {search: "onboardingDone"})` — what the app did with it.
@@ -314,17 +397,22 @@ and in zapp-support's web logger (Beaver 4.14.0 or later). Case never matters.
 1. `commands_list()` — what the app accepts.
 2. `commands_send(command: "debug.flag.on newPlayer", collectLogsMs: 5000)` —
    sends it and returns what the app logged in the next 5 s.
-3. Or in two steps: `beaver_status()` → note `latestEventId`, then
-   `commands_send(command: …)`, then
-   `logs_wait(afterId: <latestEventId>, filter: {subsystems: ["player*"]})`.
+3. Or in two steps: `commands_send(command: …)` — its result gives `sessionId`
+   and `afterId` — then
+   `logs_wait(sessionId: <sessionId>, afterId: <afterId>, filter: {subsystems: ["player*"]})`.
+   A command that never went out (the device disconnected) is an error that
+   starts with "Not sent": `beaver_status()`, then send it again.
 
 ### restart — the app restarts and you carry on
 
 1. `commands_send(command: "<restart command from commands_list>", collectLogsMs: 20000)`.
 2. The result says `sessionChanged: {from, to}` when the app came back in a
-   new session, and holds the logs from the new launch. Without `sessionId`,
-   `logs_wait` and `commands_send` follow the device; pass `sessionId` to stay
-   on one session (you get `sessionEnded: true` when it ends).
+   new session — its process restarted — and holds the logs from the new
+   launch. An in-app reload (iOS `app.restart`, a React Native JS reload) or
+   a reconnect stays in the same session: no `sessionChanged`. Without
+   `sessionId`, `logs_wait` and `commands_send` follow the device; pass
+   `sessionId` to stay on one session (you get `sessionEnded: true` when it
+   ends: the device isn't back in it within 3 s).
 3. `deviceDisconnected: true`: the app hasn't come back — ask the user to
    open it.
 
@@ -334,7 +422,7 @@ and in zapp-support's web logger (Beaver 4.14.0 or later). Case never matters.
 2. `commands_list(deviceId: "14")` — Beta's commands.
 3. `commands_send(deviceId: "14", command: "<command>", collectLogsMs: 5000)`.
 4. `logs_query(sessionId: 12, since: "5m")` — reads take a sessionId; a device's live session id is its deviceId.
-5. `devices_disconnect(deviceId: "12")` — only when the user asks to drop Alpha; an app that reconnects on its own comes back in a new session. With several apps it always needs `deviceId`, even with a default set.
+5. `devices_disconnect(deviceId: "12")` — only when the user asks to drop Alpha. An app whose X-Ray SDK supports close code 4000 stays disconnected until it returns to the foreground or is relaunched; older SDKs may reconnect on their own. With several apps it always needs `deviceId`, even with a default set.
 
 ### tv — logs from a smart TV
 
@@ -344,16 +432,71 @@ over the Chrome DevTools Protocol. The TV's developer mode must be on.
 1. Ask the user for the TV's IP address, and the DevTools port if it isn't
    the usual one: Vizio 9555, Vidaa 9226, others 9222.
 2. `devices_connect_tv(host: "192.168.1.40", port: 9555, name: "Living room Vizio")`
-   — returns its `deviceId`. An error says what to check: the address, the
-   port, an app open on the TV, or another DevTools window attached (close
-   it). A TV already connected returns its device.
+   — returns its `deviceId` once Beaver reads the TV's page. An error says
+   what to check: the address, "no DevTools on that port" (the TV refused
+   the port), "Can't reach the TV" (off, asleep or on another network), an
+   app open on the TV, or another DevTools window attached (close it). A TV
+   already connected, or still connecting, returns its device.
 3. `logs_query(sessionId: <deviceId>, since: "5m")` — console lines,
    exceptions (`exception`, with the stack) and log entries; `logs_wait`
    for what comes next. Lines in category `bridge` are Beaver's own: the
-   page closed (the app reloaded), the TV can't be reached. The device
-   stays connected meanwhile and picks the page up again.
+   page closed (the app reloaded), the TV stopped answering (asleep, off
+   the network; noticed within ~15 s), the TV can't
+   be reached. The device stays connected meanwhile and picks the page up
+   again; reattaching to the same page skips the lines it already sent.
 4. Commands, storage and toolboxes don't reach a TV.
    `devices_disconnect(deviceId: "<deviceId>")` stops reading it.
+
+### remote — drive a TV like its remote
+
+An LG webOS TV (Beaver 4.26.0 or later; Samsung and others later, under the
+same tools). The TV is found by `host` (its IP address), or by `deviceId`: the
+address an LG TV app connects from. Nothing is installed on the TV, and its
+Developer Mode isn't needed.
+
+1. `remote_status()` — connected LG TV apps and paired TVs, whether each
+   answers and is paired; one that doesn't answer has a `problem` (if it
+   names Local Network, macOS keeps Beaver off the network: the user turns
+   Beaver on in System Settings → Privacy & Security → Local Network).
+   `remote_status(deviceId: "<id>")` for one: once paired, its model,
+   foreground app and the key names.
+2. Not paired? Ask the user to be at the TV, then `remote_pair(host:
+   "192.168.1.68")`: the TV asks "allow this device?" and the call waits up to
+   50 s for Accept. Once per TV; later calls say "already paired". The
+   TV must be on the same network as the Mac.
+3. `remote_press(host: "192.168.1.68", keys: ["DOWN", "DOWN", "OK"],
+   collectLogsMs: 3000)` — the keys in order, 500 ms apart (`delayMs`; 1000–1200
+   ms all arrived on a webOS 4.0 TV, so raise it if keys go missing), and what
+   the app logged meanwhile. Keys aren't acknowledged: the result says "Sent",
+   not that the app reacted, so check the events or take a screenshot. At most
+   30 keys and 45 s per call; split longer sequences. A failure names the keys
+   that went: don't repeat them. HOME and EXIT leave the app. Keys sent while
+   the app shows its splash are lost: wait for the app first (its session
+   connecting, or a screenshot). A call whose client dropped stops between
+   keys: the keys already sent stay sent, so after a dropped call take a
+   screenshot before repeating anything.
+4. `remote_type(host: "192.168.1.68", text: "news", submit: true)` — into the
+   field the TV's on-screen keyboard is open for (focus it first with
+   `remote_press`; a focused field in a Zapp app opens the TV's keyboard).
+   Success means sent, not typed: with no field focused the TV takes the
+   text silently, so check with `remote_screenshot`. The text never shows up
+   in results or the Agent panel.
+5. `remote_screenshot(host: "192.168.1.68")` — the screen as an image (a
+   1920×1080 JPEG in 3–4 s on a webOS 4.0 TV), also saved under Beaver's
+   caches folder (`path`). Unprotected video is captured; protected video may
+   be black.
+6. `remote_app(host: "192.168.1.68", action: "close")` then
+   `remote_app(host: "192.168.1.68", action: "launch")` — restart the app
+   under test (`appId` defaults to the app of the session from that TV; with
+   only `host`, take it from `remote_status(host: …, apps: true)`). Closing
+   ends its session; `beaver_status()` shows the new one once it connects.
+   Success is what the TV answered, not that the app is on screen (an id
+   that never came to the front still succeeded): check `remote_status`'s
+   `foregroundApp` or take a screenshot.
+7. "Busy": another call or a click in Beaver holds the TV — call again in a
+   moment. "Runs on this Mac": that device is a simulator or a local build,
+   not a TV; pass the TV's `host`. "Is iOS 18; Beaver drives LG TVs only so
+   far": the device isn't an LG TV; pass an LG TV's `host`.
 
 ### toolboxes — use what the app offers beyond commands
 
@@ -370,6 +513,16 @@ over the Chrome DevTools Protocol. The TV's developer mode must be on.
 4. `tools_call(name: "storage.get", arguments: {key: "volume"})` — the app's answer. The summary names the app (`(default)` when the default picked it); Next's `logs_wait(sessionId: …)` reads that app's logs. `tools_call` is marked destructive, so clients that honor destructiveHint ask the user to confirm: app tools can delete data or restart the app.
 5. `tools_call(name: "app.restart")` may time out or report a disconnect: the app drops the connection first, so it may still have run. `beaver_status()` shows it back in a new session; the default follows it. The Agent panel notes the drop. An error that says the call didn't reach the app is different: nothing ran, so the same call can be sent again.
 6. `toolboxes_list(deviceId: "beaver")` and `tools_call(deviceId: "beaver", name: "logs.query", arguments: {since: "5m"})` — Beaver's own tools the same way (`"beaver"` in any case). Beaver's destructive tools aren't listed there: call them directly. A Beaver tool reached through `tools_call` is marked destructive too (the hint is `tools_call`'s), so call Beaver's tools directly to avoid a confirmation.
+
+### player — drive the app's player
+
+The same tools the Log feed's Player block uses (D99); apps on QuickBrick v16.0.0-rc.108 or later.
+
+1. `toolboxes_list(toolbox: "player")` — `state`, `play`, `pause`, `seek`, `offset`, and from QuickBrick v16.0.0-rc.122 (v15: after 15.1.21) `next`. No `player` toolbox: the app's QuickBrick is older.
+2. `tools_call(name: "player.state")` — `active`, entry, `position`/`duration` in seconds, `playing`, `ad`, `live`; QuickBrick v16.0.0-rc.122 or later (v15: after 15.1.21) adds `seekableDuration`, `contentPosition`/`contentDuration`, `drm`, `lastError`, `plugin` (the player plugin's id, e.g. `QuickBrickPlayerPlugin`, `quick-brick-player-brightcove`) and `engine` (the default player's web engine: hls.js, dash.js, shaka, video.js), `next` (what Play Next would play, or null when the item has no play-next feed; it is there from the start of the item). Live with `seekableDuration` > 0 is DVR. Don't seek a live stream with `seek`: engines count live positions differently (native players back from the live edge); use `offset`, as the app's own controls do.
+3. `tools_call(name: "player.pause")`, then `tools_call(name: "player.seek", arguments: {position: 600})` (negative counts from the end) or `tools_call(name: "player.offset", arguments: {seconds: -10})`. Read `player.state` again: SSAI may snap a seek back to the break before it. `tools_call(name: "player.next")` plays `next` the way the Play Next overlay does.
+4. `logs_wait(sessionId: <from the result>, afterId: <its latestEventId>, filter: {subsystems: ["*player*"]})` — what the player logged about it.
+5. "No JS handler is registered for 'player.state'" while `toolboxes_list` lists it: the app bundles two copies of quick-brick-xray (often one under quick-brick-iterable) and the wrong one answers. Every React toolbox is affected; tell the user it's the app's build: quick-brick-iterable 0.5.1 or later stops pulling the second copy, and quick-brick-xray 2.76.5 or later shares one handler registry between copies (all copies must be that new).
 
 ### organise — bookmarks, saved filters, a clean screen
 
@@ -476,7 +629,8 @@ Beaver 4.18.0 or later.
 1. `watch_start(name: "player errors", filter: {minLevel: "error", subsystems: ["player*"]}, notify: {atCount: 10})`
    — counting starts now. `notify` tells the **user** (an attention note and
    a notification); you are not woken. Without `sessionId` the watch follows
-   the device into new sessions.
+   the device into its new sessions (a process restart); other devices'
+   sessions never count.
 2. Your turn may end; later, `watch_status(name: "player errors")` — matches,
    first and last ids, counts per level, subsystem, category, whether it fired.
 3. `logs_query(afterId: <startId>, filter: {…same…}, order: "oldest")` for the

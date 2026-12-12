@@ -515,9 +515,9 @@ struct ToolboxToolsTests {
         #expect(!beaver.next.joined().contains("devices.disconnect"))
     }
 
-    // MARK: Beaver's own tools for the same job (D97)
+    // MARK: Beaver's own tools for the same job (D103)
 
-    @Test("D97: overlapping app tools point at Beaver's — in the list, the overview and after a call")
+    @Test("D103: overlapping app tools point at Beaver's — in the list, the overview and after a call")
     func beaverAlternatives() async throws {
         let (store, a, ui, device) = try await alpha { method, _ in
             if method == "tools/list" {
