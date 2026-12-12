@@ -1,0 +1,624 @@
+//
+//  RemoteTools.swift
+//  Beaver
+//
+//  D101: drive a TV like its remote — keys, text, apps, a screenshot. A
+//  remote belongs to a TV address, not to a session: the TV can be driven
+//  while the app isn't running (design §4.1). LG webOS TVs so far.
+//
+
+import Foundation
+
+enum RemoteTools {
+    static let all: [MCPTool] = [status, pair, press, type, app, screenshot]
+
+    /// A session's platform when the app runs on an LG webOS TV.
+    static let lgPlatform = "lg_tv"
+    static let maxKeys = 30
+    /// Keys and collected logs together. Plus the wait for a busy TV (5 s) and
+    /// getting ready (10 s, `LGRemote.readyTimeout`), a call stays within 60 s (D53).
+    static let maxSequenceMillis = 45_000
+    static let maxTextLength = 1_000
+    static let maxPairMillis = 50_000
+
+    private static let hostSchema = ToolSchema.string(
+        "The TV's IP address or host name, e.g. \"192.168.1.68\" (a URL or a port is stripped). Omit it for the TV of deviceId, the default device, or the only connected one.")
+
+    // MARK: remote_status
+
+    static let status: MCPTool = MCPTool(
+        name: "remote_status",
+        title: "TV remote status",
+        description: "Use to see whether a TV can be driven like its remote (LG webOS TVs so far): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and the key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected LG TV apps and paired TVs. It never asks the TV to pair: remote_pair does, once per TV.",
+        kind: .read,
+        inputSchema: ToolSchema.object([
+            "apps": ToolSchema.boolean("Also list the installed apps (id, title), e.g. for remote_app's appId. Default false."),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        let wantApps = try args.bool("apps") ?? false
+        guard try args.string("host") != nil || args.string("deviceId") != nil else {
+            return try await candidates(ctx, apps: wantApps)
+        }
+        let target = try await target(args, ctx, tool: "remote_status")
+        let host = target.host
+        var structured: [String: JSON] = ["host": .string(host), "reachable": true, "paired": true]
+        if let session = target.session { structured["sessionId"] = JSON(session.id) }
+        var paired = await ctx.remotes.isPaired(host)
+        var unreachable: String?
+        if paired {
+            do {
+                let (info, foreground, apps, capabilities) = try await ctx.remotes.withRemote(host) { remote in
+                    (try await remote.info(), try await remote.foregroundApp(), wantApps ? try await remote.apps() : nil,
+                     RemoteCapability.allCases.filter(remote.capabilities.contains).map(\.rawValue))
+                }
+                let isSessionApp = target.session?.session.appPackage.map { $0 == foreground }
+                structured.merge([
+                    "model": JSON(info.model), "osVersion": JSON(info.osVersion), "foregroundApp": JSON(foreground),
+                    "capabilities": .array(capabilities.map(JSON.string)), "keys": .array(RemoteKey.names.map(JSON.string)),
+                ]) { _, new in new }
+                if let isSessionApp { structured["foregroundIsSessionApp"] = .bool(isSessionApp) }
+                if let apps { structured["apps"] = .array(apps.map { ["id": .string($0.id), "title": .string($0.title)] }) }
+                return ToolResult(
+                    summary: "\(target.label(info)): paired, \(info.osVersion ?? "OS version unknown"); foreground app "
+                        + (foreground ?? "unknown") + (isSessionApp == true ? " (the session's app)" : "") + ".",
+                    body: (["Keys: " + RemoteKey.names.joined(separator: " ")] + (apps ?? []).map { "\($0.id) — \($0.title)" })
+                        .joined(separator: "\n"),
+                    structured: .object(structured),
+                    next: [example("remote_press", host, "keys: [\"OK\"]"), example("remote_screenshot", host),
+                           apps?.first.map { example("remote_app", host, "action: \"launch\", appId: \"\($0.id)\"") }
+                               ?? example("remote_status", host, "apps: true") + " for the installed apps"],
+                    sessionId: target.session?.id
+                )
+            } catch TVRemoteError.notPaired {
+                paired = false   // the TV no longer knew the key: dropped, pair again
+            } catch TVRemoteError.unreachable(_, let reason) {
+                unreachable = reason
+            } catch TVRemoteError.noRemote {
+                unreachable = "nothing answers like an LG TV's remote on ports 3001 and 3000"
+            } catch {
+                throw toolError(error, host: host, retry: example("remote_status", host), target: target)
+            }
+        } else {
+            unreachable = await ctx.remotes.unreachableReason(host)
+        }
+        structured["paired"] = .bool(paired)
+        if let unreachable {
+            structured["reachable"] = false
+            structured["problem"] = .string(unreachable)
+        }
+        if let foreign = target.foreign {
+            return ToolResult(summary: foreign.text, structured: .object(structured), next: [foreign.example],
+                              sessionId: target.session?.id)
+        }
+        if let unreachable {
+            return ToolResult(
+                summary: TVRemoteError.unreachable(host: host, reason: unreachable).localizedDescription
+                    + (paired ? "" : " It isn't paired yet either."),
+                structured: .object(structured),
+                next: [unreachableNext(unreachable, then: example("remote_status", host))],
+                sessionId: target.session?.id
+            )
+        }
+        return ToolResult(
+            summary: "\(target.label) answers but isn't paired. Pair it once, while a person can accept the prompt on the TV.",
+            structured: .object(structured),
+            next: [example("remote_pair", host) + " — the TV shows a prompt; ask the user to choose Accept"],
+            sessionId: target.session?.id
+        )
+    }
+
+    /// No target: connected LG TV apps and paired TVs, probed in parallel. Nothing registers.
+    private static func candidates(_ ctx: ToolContext, apps: Bool) async throws -> ToolResult {
+        struct Row { var host: String?; var session: Session? }
+        let sessions = try await ctx.store.sessions()
+        var rows: [Row] = []
+        for id in await ctx.ui.snapshot().liveSessionIds {
+            guard let session = sessions.first(where: { $0.id == id }), session.platform == lgPlatform else { continue }
+            rows.append(Row(host: await ctx.device.host(of: id).flatMap(RemoteHost.normalize), session: session))
+        }
+        for host in await ctx.remotes.pairedHosts() where !rows.contains(where: { $0.host == host }) {
+            rows.append(Row(host: host))
+        }
+        // An app whose address is this Mac's has no TV: not probed.
+        let probed = await withTaskGroup(of: (String, Bool, String?).self) { group in
+            for row in rows {
+                guard let host = row.host, row.session == nil || !RemoteHost.isThisMac(host) else { continue }
+                group.addTask { (host, await ctx.remotes.isPaired(host), await ctx.remotes.unreachableReason(host)) }
+            }
+            var found: [String: (paired: Bool, problem: String?)] = [:]
+            for await (host, paired, problem) in group { found[host] = (paired, problem) }
+            return found
+        }
+        guard !rows.isEmpty else {
+            return ToolResult(
+                summary: "No LG TV app is connected and no TV is paired.",
+                structured: ["tvs": []],
+                next: ["ask the user for the TV's IP address, then remote_pair(host: \"<its IP>\") while they can accept the prompt on the TV",
+                       "beaver_status()"])
+        }
+        // TVs (probed) and the rows that aren't one (no address, this Mac): only TVs are counted.
+        var tvs: [String] = [], others: [String] = [], json: [JSON] = [], next: [String] = []
+        var problems: [String] = []
+        for row in rows {
+            let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — paired, no app connected"
+            var o: [String: JSON] = ["host": JSON(row.host)]
+            if let session = row.session { o["deviceId"] = .string(String(session.id)); o["app"] = JSON(session.appName) }
+            guard let host = row.host else {
+                o["note"] = "Beaver doesn't know its network address: pass host"
+                json.append(.object(o))
+                others.append("address unknown\(device): Beaver doesn't know its network address; pass host, e.g. "
+                    + example("remote_status", "192.168.1.68"))
+                next.append("ask the user for the TV's IP address, then remote_status(host: \"<its IP>\")")
+                continue
+            }
+            guard let state = probed[host] else {
+                o["note"] = "runs on this Mac: no TV remote"
+                json.append(.object(o))
+                others.append("\(host)\(device): runs on this Mac, no TV remote")
+                continue
+            }
+            o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil)
+            if let problem = state.problem { o["problem"] = .string(problem); problems.append(problem) }
+            json.append(.object(o))
+            tvs.append("\(host)\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
+                + (state.paired ? "paired" : "not paired"))
+            if state.problem == nil { next.append(state.paired ? example("remote_status", host) : example("remote_pair", host)) }
+        }
+        // apps lists one TV's: say which.
+        if apps {
+            let host = rows.lazy.compactMap(\.host).first { probed[$0] != nil } ?? "<its IP>"
+            next.insert("apps needs one TV: pass its host, e.g. \(example("remote_status", host, "apps: true"))", at: 0)
+        }
+        if let problem = problems.first { next.append(unreachableNext(problem, then: "remote_status()")) }
+        let summary = (tvs.isEmpty ? "No TV to drive" : "\(tvs.count) TV(s) to drive: " + tvs.joined(separator: "; "))
+            + (others.isEmpty ? "" : (tvs.isEmpty ? ": " : "; not a TV to drive: ") + others.joined(separator: "; "))
+        return ToolResult(
+            summary: summary + ".",
+            body: (tvs + others).joined(separator: "\n"),
+            structured: ["tvs": .array(json)],
+            next: next.isEmpty ? ["ask the user whether the TV is on and on this Mac's network, then remote_status()"] : Array(next.prefix(3))
+        )
+    }
+
+    /// What to do about a TV that doesn't answer; Beaver's own network access first when that is why.
+    private static func unreachableNext(_ problem: String, then call: String) -> String {
+        problem.contains("Local Network")
+            ? "ask the user to turn Beaver on in System Settings → Privacy & Security → Local Network (macOS keeps it off "
+                + "the local network), then \(call)"
+            : "ask the user whether the TV is on and on this Mac's network (an older TV also needs Settings → Network → "
+                + "LG Connect Apps on), then \(call)"
+    }
+
+    // MARK: remote_pair
+
+    static let pair: MCPTool = MCPTool(
+        name: "remote_pair",
+        title: "Pair with a TV",
+        description: "Use once per TV, before the other remote_* tools: Beaver asks the TV for its remote (LG webOS TVs so far); the TV shows a prompt a person must accept, and Beaver keeps the TV's key in the Keychain. Ask the user to be at the TV. A TV already paired answers at once.",
+        kind: .change,
+        idempotent: true,
+        inputSchema: ToolSchema.object([
+            "timeoutMs": ToolSchema.integer("How long the call may take, connecting and waiting for Accept included. Default and max 50000."),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        let timeout = min(maxPairMillis, max(1_000, try args.int("timeoutMs") ?? maxPairMillis))
+        let target = try await target(args, ctx, tool: "remote_pair")
+        let host = target.host
+        let outcome: TVRemotes.PairOutcome
+        do {
+            outcome = try await ctx.remotes.pair(host, timeout: .milliseconds(timeout))
+        } catch TVRemoteError.busy {
+            throw ToolError("The TV at \(host) is busy: a pairing may already be waiting on it, or another remote sequence holds it. "
+                + "Call remote_status in a moment. Example: \(example("remote_status", host)).")
+        } catch {
+            throw toolError(error, host: host, retry: example("remote_pair", host), target: target)
+        }
+        let (info, already) = switch outcome {
+        case .alreadyPaired(let info): (info, true)
+        case .paired(let info): (info, false)
+        }
+        return ToolResult(
+            summary: already ? "Already paired with \(info.label)." : "Paired with \(info.label); Beaver keeps its key in the Keychain.",
+            structured: ["outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "model": JSON(info.model),
+                         "osVersion": JSON(info.osVersion), "timeoutMs": JSON(timeout)],
+            next: [example("remote_status", host) + " for its foreground app and keys", example("remote_screenshot", host)],
+            sessionId: target.session?.id
+        )
+    }
+
+    // MARK: remote_press
+
+    static let press: MCPTool = MCPTool(
+        name: "remote_press",
+        title: "Press TV remote keys",
+        description: "Use to press remote keys on a TV, one after another, like its remote: move the focus, select, go back, play or pause. Beaver can't see whether the app got a key (the TV acknowledges none): check with the logs it returns (collectLogsMs) or remote_screenshot. HOME and EXIT leave the app. Keys: UP DOWN LEFT RIGHT OK BACK HOME MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD RED GREEN YELLOW BLUE 0-9 VOLUMEUP VOLUMEDOWN MUTE CHANNELUP CHANNELDOWN (ENTER and SELECT are OK, RETURN is BACK). The TV must be paired once (remote_pair).",
+        kind: .change,
+        inputSchema: ToolSchema.object([
+            "keys": ToolSchema.strings("The keys in order, e.g. [\"DOWN\", \"DOWN\", \"OK\"]; one string with spaces works too. At most 30."),
+            "delayMs": ToolSchema.integer("Pause between keys. Default 500, 100 to 3000: keys sent back to back get lost on older TVs."),
+            "collectLogsMs": ToolSchema.integer("With an app session on the TV, also collect the events logged for this long after the last key. Default 0, max 30000. The keys' pauses plus this: at most 45000."),
+            "filter": ToolSchema.filter,
+            "limit": ToolSchema.integer("Most events to return with collectLogsMs. Default 100, max 500."),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ], required: ["keys"])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        let names = (try args.strings("keys") ?? []).flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        guard !names.isEmpty else { throw ToolError("keys is required. Example: remote_press(keys: [\"DOWN\", \"OK\"]).") }
+        guard names.count <= maxKeys else {
+            throw ToolError("\(names.count) keys are too many for one call: at most \(maxKeys). Split the sequence into two calls. "
+                + "Example: remote_press(keys: \(list(names.prefix(maxKeys)))).")
+        }
+        let keys = try names.map { name in
+            guard let key = RemoteKey(parsing: name) else {
+                throw ToolError("Unknown key \"\(name)\". Keys: \(RemoteKey.names.joined(separator: ", ")) (ENTER and SELECT are OK, "
+                    + "RETURN is BACK). Example: remote_press(keys: [\"DOWN\", \"OK\"]).")
+            }
+            return key
+        }
+        let sent = keys.map(\.rawValue)
+        let delay = min(3_000, max(100, try args.int("delayMs") ?? 500))
+        let collect = min(CommandTools.maxCollectMillis, max(0, try args.int("collectLogsMs") ?? 0))
+        let millis = (keys.count - 1) * delay + collect
+        guard millis <= maxSequenceMillis else {
+            throw ToolError("\(keys.count) keys \(delay) ms apart" + (collect > 0 ? " plus \(collect) ms of logs" : "")
+                + " take \(millis) ms; one call may take at most \(maxSequenceMillis). Split the sequence into two calls, "
+                + "or shorten delayMs or collectLogsMs. Example: remote_press(keys: \(list(sent.prefix(keys.count / 2))), delayMs: \(delay)).")
+        }
+        let limit = try args.limit(default: 100, max: 500)
+        let target = try await target(args, ctx, tool: "remote_press", rest: "keys: \(list(sent))")
+        let host = target.host
+        var filter = ResolvedFilter(filter: .none, notes: [])
+        if let session = target.session, collect > 0 { filter = try await ctx.resolveFilter(args, sessionId: session.id) }
+
+        // All keys inside one hold of the TV: a click in Beaver can't land between them.
+        let before: Int64?
+        do {
+            before = try await ctx.remotes.withRemote(host) { remote in
+                // Read once the TV is held, right before the first key: earlier events weren't caused by the keys.
+                let before = try await latestEventId(target, ctx)
+                for (i, key) in keys.enumerated() {
+                    do {
+                        if i > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                        try await remote.press(key)
+                    } catch {
+                        throw PressFailed(sent: i, error: error)
+                    }
+                }
+                return before
+            }
+        } catch let failure as PressFailed where failure.sent > 0 {
+            let rest = Array(sent[failure.sent...])
+            let why = (failure.error as? LocalizedError)?.errorDescription ?? failure.error.localizedDescription
+            throw ToolError("Sent \(sent[..<failure.sent].joined(separator: ", ")); \(rest[0]) wasn't sent"
+                + (rest.count > 1 ? ", nor the \(rest.count - 1) key(s) after it" : "") + ": \(why) Don't repeat the keys that went. "
+                + "Example: \(example("remote_screenshot", host)) to see where it got to, then \(example("remote_press", host, "keys: \(list(rest))")).")
+        } catch {
+            throw toolError((error as? PressFailed)?.error ?? error, host: host,
+                            retry: example("remote_press", host, "keys: \(list(sent))"), lead: "Nothing was sent: ", target: target)
+        }
+
+        var summary = "Sent \(sent.joined(separator: ", ")) to \(target.label)"
+        var body = ""
+        var structured: [String: JSON] = ["sent": .array(sent.map(JSON.string)), "host": .string(host), "delayMs": JSON(delay)]
+        var next = [example("remote_screenshot", host) + " to see whether they landed: the TV acknowledges no key"]
+        var sessionId = target.session?.id
+        if let session = target.session, let before {
+            structured["sessionId"] = JSON(session.id)
+            structured["afterId"] = JSON(before)
+            if collect > 0 {
+                let w = try await ctx.waitForEvents(from: session, afterId: before, filter: filter.filter, limit: limit,
+                                                    timeout: .milliseconds(collect), untilFirst: false)
+                let resolved = filter.notes.isEmpty ? "" : " Resolved: " + filter.notes.joined(separator: "; ") + "."
+                summary += "; \(w.total) event(s) logged in \(collect) ms (\(ToolText.describe(filter.filter))).\(resolved)"
+                    + (w.followText.isEmpty ? "" : " " + w.followText)
+                body = w.events.map(ToolText.eventLine).joined(separator: "\n")
+                structured.merge([
+                    "sessionId": JSON(w.sessionId), "collectLogsMs": JSON(collect), "total": JSON(w.total),
+                    "hasMore": .bool(w.total > w.events.count),
+                    "events": .array(w.events.map { ["id": JSON($0.id), "line": .string(ToolText.eventLine($0))] }),
+                    "resolved": .array(filter.notes.map(JSON.string)),
+                ]) { _, new in new }
+                structured.merge(w.followFields) { current, _ in current }
+                sessionId = w.sessionId
+            }
+            next.insert("logs_wait(sessionId: \(sessionId ?? session.id), afterId: \(before), timeoutMs: 15000) for what the app logs", at: 0)
+        } else if collect > 0 {
+            summary += "; no app session comes from this TV, so no logs were collected"
+        }
+        return ToolResult(summary: summary + (summary.hasSuffix(".") ? "" : "."), body: body, structured: .object(structured),
+                          next: next, sessionId: sessionId)
+    }
+
+    /// A key that didn't go out, after `sent` that did.
+    private struct PressFailed: Error {
+        let sent: Int
+        let error: any Error
+    }
+
+    // MARK: remote_type
+
+    static let type: MCPTool = MCPTool(
+        name: "remote_type",
+        title: "Type on a TV",
+        description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot.",
+        kind: .change,
+        inputSchema: ToolSchema.object([
+            "text": ToolSchema.string("What to type, at most 1000 characters. Never echoed back."),
+            "replace": ToolSchema.boolean("Replace the field's content instead of adding to it. Default false."),
+            "submit": ToolSchema.boolean("Then press the on-screen keyboard's Enter. Default false."),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ], required: ["text"])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        // The text itself never goes into an error, a summary or structured content.
+        guard let text = try args.string("text") else {
+            throw ToolError("text is required. Example: remote_type(text: \"news\", submit: true).")
+        }
+        // The TV's own words, without the text in case it echoes it; Beaver's words (host, example) stay whole.
+        @Sendable func hide(_ error: any Error) -> any Error {
+            guard !text.isEmpty, case .refused(let what, let said)? = error as? TVRemoteError else { return error }
+            return TVRemoteError.refused(what: what, text: said.replacingOccurrences(of: text, with: "…"))
+        }
+        let replace = try args.bool("replace") ?? false
+        let submit = try args.bool("submit") ?? false
+        guard !text.isEmpty || replace else {
+            throw ToolError("text is empty, so there is nothing to type. To clear the field, pass replace: true. "
+                + "Example: remote_type(text: \"\", replace: true).")
+        }
+        guard text.count <= maxTextLength else {
+            throw ToolError("text has \(text.count) characters; one call types at most \(maxTextLength). Split it into several calls. "
+                + "Example: remote_type(text: \"<the first \(maxTextLength) characters>\").")
+        }
+        let target = try await target(args, ctx, tool: "remote_type", rest: "text: \"…\"")
+        let host = target.host
+        let before: Int64?
+        do {
+            before = try await ctx.remotes.withRemote(host) { remote in
+                // Read once the TV is held, right before the text: earlier events weren't caused by it.
+                let before = try await latestEventId(target, ctx)
+                try await remote.type(text, replace: replace)
+                guard submit else { return before }
+                do { try await remote.enter() } catch { throw EnterFailed(error: error) }
+                return before
+            }
+        } catch let failure as EnterFailed {
+            let error = hide(failure.error)
+            let why = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            throw ToolError("Sent \(text.count) character(s) to \(target.label), but Enter wasn't pressed: \(why) Don't type it again. "
+                + "Example: \(example("remote_screenshot", host)) to see the field, then \(example("remote_press", host, "keys: [\"OK\"]")).")
+        } catch {
+            throw toolError(hide(error), host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ",
+                            target: target)
+        }
+        var structured: [String: JSON] = ["length": JSON(text.count), "replace": .bool(replace), "submit": .bool(submit),
+                                          "host": .string(host)]
+        var next = [example("remote_screenshot", host)
+            + " to check the field: this means sent, not typed (with no field focused the TV takes the text silently)"]
+        if let session = target.session, let before {
+            structured["sessionId"] = JSON(session.id)
+            structured["afterId"] = JSON(before)
+            next.append("logs_wait(sessionId: \(session.id), afterId: \(before), timeoutMs: 15000) for what the app logs")
+        }
+        return ToolResult(
+            summary: "Typed \(text.count) character(s) on \(target.label)" + (replace ? ", replacing the field" : "")
+                + (submit ? ", then pressed the keyboard's Enter" : "") + ".",
+            structured: .object(structured),
+            next: next,
+            sessionId: target.session?.id
+        )
+    }
+
+    private struct EnterFailed: Error { let error: any Error }
+
+    // MARK: remote_app
+
+    static let app: MCPTool = MCPTool(
+        name: "remote_app",
+        title: "Launch or close a TV app",
+        description: "Use to launch or close an app on the TV, e.g. to restart the app under test (close, then launch). appId defaults to the app of the session on that TV; with only host, remote_status(host: …, apps: true) lists the ids. Closing the session's app ends its session (not an error); after a launch, beaver_status() shows the new one once the app connects.",
+        kind: .change,
+        inputSchema: ToolSchema.object([
+            "action": ToolSchema.string("What to do.", oneOf: ["launch", "close"]),
+            "appId": ToolSchema.string("The TV app's id, e.g. \"com.example.app\". Default: the app of the session on that TV (its appPackage)."),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ], required: ["action"])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        guard let action = try args.string("action").flatMap(ToolContext.trimmedNonEmpty)?.lowercased(),
+              action == "launch" || action == "close" else {
+            throw ToolError("action must be launch or close. Example: remote_app(action: \"launch\", appId: \"com.example.app\").")
+        }
+        let target = try await target(args, ctx, tool: "remote_app", rest: "action: \"\(action)\"")
+        let host = target.host
+        let sessionApp = target.session?.session.appPackage
+        guard let appId = try args.string("appId").flatMap(ToolContext.trimmedNonEmpty) ?? sessionApp else {
+            throw ToolError("No appId, and no app session comes from the TV at \(host) to take it from. "
+                + "remote_status lists the installed apps' ids. Example: \(example("remote_status", host, "apps: true")).")
+        }
+        do {
+            try await ctx.remotes.withRemote(host) { remote in
+                if action == "launch" { try await remote.launch(appId) } else { try await remote.close(appId) }
+            }
+        } catch {
+            throw toolError(error, host: host, retry: example("remote_app", host, "action: \"\(action)\", appId: \"\(appId)\""),
+                            target: target)
+        }
+        var structured: [String: JSON] = ["action": .string(action), "appId": .string(appId), "host": .string(host)]
+        var ends = false
+        if let session = target.session, appId == sessionApp {
+            // Like commands_send: the Agent panel notes the app dropping, and where it came back.
+            await ctx.watchForDisconnect(after: "remote_app \(action) \(appId)", sessionId: session.id)
+            structured["sessionId"] = JSON(session.id)
+            ends = action == "close"
+        }
+        structured["sessionEnds"] = .bool(ends)
+        let summary = action == "launch"
+            ? "Launched \(appId) on \(target.label)."
+            : "Closed \(appId) on \(target.label)" + (target.session.map { ends ? "; its session #\($0.id) ends." : "." } ?? ".")
+        return ToolResult(
+            summary: summary,
+            structured: .object(structured),
+            next: action == "launch"
+                // The TV's answer isn't proof the app is on screen: an id that never came to the front still succeeded.
+                ? [example("remote_status", host) + " — its foregroundApp says whether \(appId) came to the front; "
+                       + "the TV's answer only says it took the request",
+                   example("remote_screenshot", host),
+                   "beaver_status() in a few seconds for its new session, once the app connects"]
+                : [example("remote_app", host, "action: \"launch\", appId: \"\(appId)\"") + " to start it again", "beaver_status()"],
+            sessionId: target.session?.id
+        )
+    }
+
+    // MARK: remote_screenshot
+
+    static let screenshot: MCPTool = MCPTool(
+        name: "remote_screenshot",
+        title: "TV screenshot",
+        description: "Use to see what the TV shows: after remote_press or remote_type, or to read a screen the logs don't describe. Returns the picture as an image and saves it in Beaver's caches folder (the newest 20 are kept). Protected video may come out black.",
+        kind: .read,
+        inputSchema: ToolSchema.object([
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        let target = try await target(args, ctx, tool: "remote_screenshot")
+        let host = target.host
+        let image: RemoteImage
+        do {
+            image = try await ctx.remotes.withRemote(host) { try await $0.screenshot() }
+        } catch {
+            throw toolError(error, host: host, retry: example("remote_screenshot", host), target: target)
+        }
+        var structured: [String: JSON] = ["mimeType": .string(image.mimeType), "bytes": JSON(image.data.count),
+                                          "width": JSON(image.width), "height": JSON(image.height), "host": .string(host)]
+        let saved: String
+        do {
+            let url = try await ctx.remotes.saveScreenshot(image, host: host, at: ctx.now())
+            structured["path"] = .string(url.path)
+            saved = "saved to \(url.path)."
+        } catch {
+            // The picture is still worth having: only the copy on disk is missing.
+            saved = "not saved to a file, so this result is the only copy: \(error.localizedDescription)"
+        }
+        return ToolResult(
+            summary: "Screenshot of \(target.label): \(image.width)×\(image.height), \(saved)",
+            structured: .object(structured),
+            next: [example("remote_press", host, "keys: [\"OK\"]") + " to act on what it shows"],
+            sessionId: target.session?.id,
+            images: [ToolImage(data: image.data, mimeType: image.mimeType)]
+        )
+    }
+
+    // MARK: Helpers
+
+    /// Which TV a call means (design §4.1), and the app session on it when one is live.
+    private struct Target: Sendable {
+        let host: String
+        let session: ResolvedSession?
+        /// The target came from a device whose platform is known and isn't an LG TV's (design §4.2):
+        /// what to say instead of "pair it", and an example call with `host`.
+        var foreign: (text: String, example: String)?
+
+        /// `OLED55C1 at 192.168.1.68 (Alpha 1.0, session #12)`.
+        var label: String { label(RemoteInfo(driver: "lg", host: host, model: session?.session.deviceModel, osVersion: nil)) }
+
+        /// The TV as `info` names it, then the session's app.
+        func label(_ info: RemoteInfo) -> String {
+            info.label + (session.map { s in " (" + [s.session.appName, "session #\(s.id)"].compactMap { $0 }.joined(separator: ", ") + ")" } ?? "")
+        }
+    }
+
+    /// `host` as given (loopback too: a TV reached through a tunnel), else the
+    /// device's peer address. `tool` and `rest` make the example calls.
+    private static func target(_ args: ToolArguments, _ ctx: ToolContext, tool: String, rest: String = "") async throws -> Target {
+        let live = await ctx.ui.snapshot().liveSessionIds
+        if let text = try args.string("host").flatMap(ToolContext.trimmedNonEmpty) {
+            guard let host = RemoteHost.normalize(text) else {
+                throw ToolError("host \"\(text)\" isn't a TV address. Give the TV's IP address or host name, without a port. "
+                    + "Example: \(example(tool, "192.168.1.68", rest)).")
+            }
+            // A live app from that address: the call knows its session.
+            for id in live {
+                if await ctx.device.host(of: id).flatMap(RemoteHost.normalize) == host {
+                    return Target(host: host, session: try await ctx.liveSession(id))
+                }
+            }
+            return Target(host: host, session: nil)
+        }
+        guard !live.isEmpty else {
+            let paired = await ctx.remotes.pairedHosts()
+            guard let first = paired.first else {
+                throw ToolError("No device is connected and no TV is paired, so Beaver doesn't know which TV you mean. "
+                    + "Ask the user for the TV's IP address and pair it once (a person accepts the prompt on the TV). "
+                    + "Example: remote_pair(host: \"192.168.1.68\").")
+            }
+            throw ToolError("No device is connected, so say which TV with host. Paired: \(paired.joined(separator: ", ")). "
+                + "Example: \(example(tool, first, rest)).")
+        }
+        let (_, id) = try await ctx.requireDevice(args, doing: "drive its TV", call: "\(tool)(\(rest))", logsOnlyOK: true)
+        let session = try await ctx.liveSession(id)
+        let device = "\(StatusTools.describeDevice(session.session)) (device \"\(id)\")"
+        guard let host = await ctx.device.host(of: id).flatMap(RemoteHost.normalize) else {
+            throw ToolError("Beaver doesn't know the network address of \(device), so it can't tell which TV that is. "
+                + "Pass the TV's host. Example: \(example(tool, "192.168.1.68", rest)).")
+        }
+        var target = Target(host: host, session: session)
+        // A hint, not proof (a Vidaa build says lg_tv at first): only a known other platform changes the words.
+        if let platform = session.session.platform, platform != lgPlatform {
+            let paired = await ctx.remotes.pairedHosts()
+            target.foreign = (
+                text: "Device \"\(id)\"" + (session.session.appName.map { " (\($0))" } ?? "")
+                    + " is \(platform); Beaver drives LG TVs only so far. "
+                    + (paired.isEmpty ? "Pass an LG TV's address as host (pair it once with remote_pair)."
+                                      : "Paired TVs: \(paired.joined(separator: ", ")); pass one as host."),
+                example: example(tool, paired.first ?? "192.168.1.68", rest))
+        }
+        guard !RemoteHost.isThisMac(host) else {
+            if let foreign = target.foreign { throw ToolError("\(foreign.text) Example: \(foreign.example).") }
+            throw ToolError("\(device) runs on this Mac, so it has no TV remote. "
+                + "For a TV, pass its address. Example: \(example(tool, "192.168.1.68", rest)).")
+        }
+        return target
+    }
+
+    /// The latest event id of the target's session (0 before its first event); nil without a session.
+    private static func latestEventId(_ target: Target, _ ctx: ToolContext) async throws -> Int64? {
+        guard let session = target.session else { return nil }
+        return try await ctx.store.latestEventId(sessionId: session.id) ?? 0
+    }
+
+    /// `remote_press(host: "192.168.1.68", keys: ["OK"])`.
+    private static func example(_ tool: String, _ host: String, _ rest: String = "") -> String {
+        "\(tool)(host: \"\(host)\"" + (rest.isEmpty ? "" : ", \(rest)") + ")"
+    }
+
+    /// `["DOWN","OK"]`.
+    private static func list<S: Sequence<String>>(_ names: S) -> String { JSON.array(names.map(JSON.string)).text }
+
+    /// A remote's failure as what to do next, with an example call; other errors pass through.
+    /// A target from a device that isn't an LG TV is told so, instead of to pair or check that device's address.
+    private static func toolError(_ error: any Error, host: String, retry: String, lead: String = "",
+                                  target: Target? = nil) -> any Error {
+        guard let error = error as? TVRemoteError else { return error }
+        if let foreign = target?.foreign {
+            switch error {
+            case .notPaired, .noRemote, .unreachable: return ToolError("\(lead)\(foreign.text) Example: \(foreign.example).")
+            default: break
+            }
+        }
+        switch error {
+        case .busy:
+            return ToolError("\(lead)The TV at \(host) is busy with another remote sequence (another call, or a click in Beaver). "
+                + "Call again in a moment. Example: \(retry).")
+        case .notPaired, .pairingTimedOut, .pairingDeclined, .certificateChanged, .keyNotKept:
+            return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_pair", host)).")
+        default:
+            return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_status", host)), then \(retry).")
+        }
+    }
+}

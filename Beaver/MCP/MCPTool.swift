@@ -22,6 +22,13 @@ public struct ToolError: Error, Sendable, Equatable {
     }
 }
 
+/// A picture a tool returns (D101: a TV screenshot); MCP image content after the text.
+public struct ToolImage: Sendable, Equatable {
+    public var data: Data
+    public var mimeType: String
+    public init(data: Data, mimeType: String) { self.data = data; self.mimeType = mimeType }
+}
+
 public struct ToolResult: Sendable {
     /// First line the agent reads; also the journal line.
     public var summary: String
@@ -40,15 +47,18 @@ public struct ToolResult: Sendable {
     /// The journal kind when it isn't the tool's own: `tools_call` runs
     /// tools of any kind (a destructive app tool gets the destructive toast).
     public var journalKind: AgentActivity.Kind?
+    /// Image content blocks, after the text block.
+    public var images: [ToolImage]
 
     public init(summary: String, body: String = "", structured: JSON = .object([:]),
                 next: [String] = [], sessionId: Int64? = nil,
                 level: String? = nil, links: [JournalLink] = [], notice: String? = nil,
-                journalKind: AgentActivity.Kind? = nil) {
+                journalKind: AgentActivity.Kind? = nil, images: [ToolImage] = []) {
         self.summary = summary; self.body = body; self.structured = structured
         self.next = next; self.sessionId = sessionId
         self.level = level; self.links = links; self.notice = notice
         self.journalKind = journalKind
+        self.images = images
     }
 
     public var text: String {

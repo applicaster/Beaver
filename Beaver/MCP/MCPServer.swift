@@ -22,7 +22,9 @@ public struct MCPServer: Sendable {
         native sink also offer toolboxes (storage, app, debugfeatures, React ones): list them with \
         toolboxes_list and run one with tools_call; deviceId "beaver" reaches Beaver's own tools the same way. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
-        sends logs. If no device is connected you can still read past sessions \
+        sends logs. An LG TV can be driven like its remote (keys, text, apps, a screenshot) with the \
+        remote_* tools; pair it once with remote_pair while someone accepts the prompt on the TV. \
+        If no device is connected you can still read past sessions \
         (sessions_list) and log files the user has (sessions_import). For what's broken in a session, \
         issues_list: its warnings and errors grouped by signature, each with a filter for its events. When it works in one session and \
         not in another (app versions, devices), sessions_compare(a: <works>, b: <fails>). Omitting sessionId means the \
@@ -117,7 +119,7 @@ public struct MCPServer: Sendable {
             let result = try await tool.run(arguments, context)
             await journal.record(toolName: tool.name, kind: result.journalKind ?? tool.kind, client: client, result: result, error: nil)
             let structuredValue: JSON? = if structured { result.structured } else { nil }
-            return Self.content(result.text, structured: structuredValue, isError: false)
+            return Self.content(result.text, structured: structuredValue, isError: false, images: result.images)
         } catch let error where Task.isCancelled {
             // The listener cancels a call whose client hung up. Whatever the
             // tool threw on its way out, the journal says what happened.
@@ -146,9 +148,11 @@ public struct MCPServer: Sendable {
         return [:]
     }
 
-    private static func content(_ text: String, structured: JSON?, isError: Bool) -> JSON {
+    private static func content(_ text: String, structured: JSON?, isError: Bool, images: [ToolImage] = []) -> JSON {
         var o = [String: JSON]()
-        o["content"] = .array([.object(["type": .string("text"), "text": .string(text)])])
+        o["content"] = .array([["type": "text", "text": .string(text)]] + images.map {
+            ["type": "image", "data": .string($0.data.base64EncodedString()), "mimeType": .string($0.mimeType)]
+        })
         o["isError"] = .bool(isError)
         if let structured { o["structuredContent"] = structured }
         return .object(o)

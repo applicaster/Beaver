@@ -98,6 +98,7 @@ this document gets updated.
 | `WSServer`            | `actor`                  | Owns `NWListener` + current `NWConnection`. Inbound frames published as `AsyncStream<Inbound>`, bracketed by `.connected` / `.disconnected`. |
 | `ProtocolDecoder`     | Free function / struct   | Pure. Stateless. Called from WSServer's consumer task. |
 | `TVBridge`            | `actor`                  | Connect a TV… (D94): reads a smart TV over the Chrome DevTools Protocol and is a `register` client of our own WSServer (ws://127.0.0.1:9080), so the TV takes the inbound path above. `CDP` holds the pure mapping. Stops when WSServer closes its connection. |
+| `TVRemotes`           | `actor`                  | D101: every TV Beaver drives like its remote, by address (`Transport/Remote/`). One instance in `AppEnvironment`, shared by the `remote_*` tools and the Log feed's remote strip; one sequence at a time per TV; connects lazily, closes after 5 idle minutes. `LGRemote` (the SSAP driver, an actor) implements `TVRemote`; keys live in the Keychain (`RemoteKeyStore`). |
 | `LogStore`            | `actor`                  | Owns a single GRDB `DatabaseQueue`. All reads and writes go through it. Publishes `AsyncStream<StoreChange>` notifications. |
 | `LogFeedViewModel`    | `@MainActor @Observable` | Subscribes to `LogStore` snapshots, owns visible-window state, manages follow-tail/auto-pause. Owned by `MainWindow` (see D32), keyed by `env.viewingSessionId`. |
 | `StoragesViewModel`   | `@MainActor @Observable` | Owns selected tab + current snapshot. Triggers `storage.list` on activation. Same ownership model as `LogFeedViewModel` — lives on `MainWindow`, not on `StoragesView`. |
@@ -442,7 +443,12 @@ Beaver/
 │   │   └── Queries.swift
 │   ├── Transport/
 │   │   ├── WSServer.swift
-│   │   └── ProtocolDecoder.swift
+│   │   ├── ProtocolDecoder.swift
+│   │   └── Remote/                 # D101: a TV driven like its remote
+│   │       ├── TVRemote.swift      (the driver protocol, RemoteKey, TVRemoteError, RemoteHost)
+│   │       ├── LGRemote.swift      (LG webOS over SSAP)
+│   │       ├── RemoteKeyStore.swift (pairing keys in the Keychain)
+│   │       └── TVRemotes.swift     (the registry actor the tools and the strip share)
 │   ├── Features/
 │   │   ├── LogFeed/
 │   │   │   ├── LogFeedView.swift
@@ -464,6 +470,9 @@ Beaver/
 │   │   ├── DetailPane/
 │   │   │   ├── DetailPaneView.swift
 │   │   │   └── PlayerControlsView.swift  # D99: player block, pinned under the pane
+│   │   ├── Remote/
+│   │   │   ├── RemoteStripView.swift     # D101: TV remote strip, above the player block
+│   │   │   └── RemoteStripModel.swift    (its rules for tests: Domain/RemoteStrip.swift)
 │   │   └── Shared/
 │   │       ├── JSONSyntaxText.swift   (D18 colour palette + row builder)
 │   │       └── Toast.swift            (D33 ToastCenter + ToastPresenter)

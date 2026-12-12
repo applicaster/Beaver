@@ -487,6 +487,23 @@ public actor WSServer {
         networkQueue.asyncAfter(deadline: .now() + 1) { target.cancel() }
     }
 
+    /// A connection's peer address as a TV address (D101): where the device's
+    /// TV remote answers. Nil once the connection is gone.
+    public func peerHost(_ connection: UUID) -> String? {
+        connections[connection].flatMap { Self.host(of: $0.endpoint) }
+    }
+
+    /// An endpoint's host, normalised: an IPv4-mapped address as IPv4, no interface.
+    static func host(of endpoint: NWEndpoint) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        switch host {
+        case .ipv4(let address): return RemoteHost.normalize("\(address)")
+        case .ipv6(let address): return RemoteHost.normalize(address.asIPv4.map { "\($0)" } ?? "\(address)")
+        case .name(let name, _): return RemoteHost.normalize(name)
+        @unknown default: return nil
+        }
+    }
+
     /// Closes one client without 4000, so its app comes back (D97: another
     /// connection of the same app launch took its session over). Ends
     /// through `receive`, like the silence close.

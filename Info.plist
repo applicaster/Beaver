@@ -88,7 +88,7 @@
          local network: macOS asks for Local Network access with this
          text, and ATS lets local (non-TLS) loads through. -->
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Beaver connects to smart TVs on your network to read their app's logs.</string>
+    <string>Beaver connects to smart TVs on your network to read their app's logs and to control them like a remote.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

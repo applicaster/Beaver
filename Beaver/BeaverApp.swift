@@ -28,6 +28,9 @@ struct BeaverApp: App {
     @AppStorage(AgentAccess.enabledKey) private var agentAccessEnabled = true
     private let agentAccess: AgentAccess
 
+    /// View → TV Remote (D101): the Log feed's remote strip, on by default.
+    @AppStorage(RemoteStrip.visibleKey) private var tvRemoteVisible = true
+
     /// Serializes `applyAgentAccess()` calls so a quick off→on toggle
     /// doesn't race the previous stop against the next start.
     @State private var agentAccessApply: Task<Void, Never>?
@@ -71,7 +74,7 @@ struct BeaverApp: App {
         _env = State(initialValue: environment)
         let toastCenter = ToastCenter()
         _toasts = State(initialValue: toastCenter)
-        agentAccess = AgentAccess(store: store, ui: environment, device: environment)
+        agentAccess = AgentAccess(store: store, ui: environment, device: environment, remotes: environment.remotes)
         // design M28: permission read and click delegate ready at launch,
         // before the first attention note or an old notification's click.
         _ = AgentNotifier.shared
@@ -151,6 +154,9 @@ struct BeaverApp: App {
                     toasts.success("Copied: \(command)")
                 }
                 .disabled(env.agentAccessPort == nil)
+            }
+            CommandGroup(after: .toolbar) {
+                Toggle("TV Remote", isOn: $tvRemoteVisible)
             }
         }
 

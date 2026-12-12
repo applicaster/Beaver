@@ -16,6 +16,9 @@ public final class AppEnvironment {
     public let store: LogStore
     public let server: WSServer
 
+    /// The TVs Beaver drives like their remote (D101); the tools and the strip share it.
+    public let remotes = TVRemotes(keys: KeychainRemoteKeyStore())
+
     /// Connected devices: which connection writes which live session (D73).
     /// Drives where inbound events get appended.
     public var live = LiveDevices()
@@ -193,6 +196,11 @@ extension AppEnvironment: DeviceLink {
     nonisolated public func disconnect(_ sessionId: Int64) async {
         guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }) else { return }
         await server.disconnect(connection)
+    }
+
+    nonisolated public func host(of sessionId: Int64) async -> String? {
+        guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }) else { return nil }
+        return await server.peerHost(connection)
     }
 
     nonisolated public func connectTV(host: String, port: Int, name: String?) async throws -> Int64 {
