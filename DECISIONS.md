@@ -3482,3 +3482,162 @@ toolboxes" (D75–D77); D91 (Beaver #57) stays rejected.
 - **Alternatives:** searching context with the toggle off (every query pays
   for 80 KB rows); `ctx:` as `json_each` over every key (parses every
   context on every query).
+
+## D101. Beaver drives a TV like its remote (LG first)
+
+**Status:** Accepted (2026-12-11). Design: `plans/2026-12-11-tv-remote-design.md`.
+D91 (Beaver #57) stays rejected.
+
+- **Decision:** Beaver drives an LG webOS TV the way its remote does —
+  keys, text into the TV's on-screen keyboard, launching and closing apps,
+  a screenshot — natively, in Swift, with nothing installed on the TV or
+  changed in the app or in quick-brick-xray. Agents get six tools on the
+  existing MCP server: `remote_status`, `remote_pair`, `remote_press`,
+  `remote_type`, `remote_app`, `remote_screenshot`. People get a **remote
+  strip** pinned in the Log feed's detail pane, directly above the player
+  block (D99), while the viewed session is live, its platform is `lg_tv`
+  and its address isn't this Mac's; View → **TV Remote** (on by default,
+  persisted as `tvRemoteVisible`) turns it off. The strip: ◀ ▲ ▼ ▶, OK,
+  Back, Home, Rewind, Play, Pause, Fast forward; a text field (Return types
+  its text, `replace: false`, and clears it), the keyboard's Enter, and a
+  camera that copies a screenshot to the clipboard ("Screenshot copied" for
+  2 s; no file). Clicking its "TV" label gives it keyboard focus: then the
+  arrows, Return (OK) and Esc or ⌫ (Back) go to the TV, nothing else, and
+  only while that label has focus — the text field and the Log feed keep
+  their keys. Two rows of icons in the usual pane, one when it is wide
+  enough, three at the pane's narrowest (`ViewThatFits`). Errors are one
+  line in the strip with Retry, or with **Pair…** when the TV's certificate
+  changed (Retry would fail again; `RemoteStrip.errorAction`); **Pair…**
+  while an agent's sequence holds the TV ends in that line too ("busy").
+  No toasts, no alerts, nothing activates Beaver or takes focus. A person's
+  presses aren't journaled (the journal is agents' calls).
+- **Why:** testers and agents reading an LG app's logs had to switch to the
+  physical remote, or run a teammate's Python server (`LGTVMCP`: Python 3.14
+  and uv, 38 tools, its own MCP bound to `0.0.0.0`, the key in a plain
+  JSON file). In Beaver, a key press and the logs it caused come back in one
+  call, on the same `deviceId` and journal as every other tool.
+- **How:**
+  - **The seam.** `Beaver/Transport/Remote/` (BeaverCore, outside
+    `Beaver/MCP/`, so the strip works with Agent Access off): `TVRemote`
+    is the protocol every driver implements, with a neutral vocabulary —
+    `RemoteKey` (UP…CHANNELDOWN, aliases ENTER/SELECT → OK, RETURN → BACK),
+    `TVRemoteError` whose texts say what to check. `LGRemote` is the only
+    driver; `TVRemotes`, one actor owned by `AppEnvironment` and shared by
+    the tools and the strip, keeps one remote per TV address and runs **one
+    sequence at a time per TV**: an agent's whole `remote_press` holds the
+    TV, a click while something is in flight is dropped (D99's rule), and
+    an agent's call waits at most 5 s for a busy TV, then fails "busy — try
+    again". Connections are lazy and close after 5 idle minutes. Samsung,
+    Vizio/Vidaa and an X-Ray toolbox fit later as more `TVRemote`s under the
+    same tools and strip (design §7).
+  - **Which TV.** A remote belongs to an address, not a session (the app
+    can be launched while it isn't running). `host` is taken as given (a
+    TV reached through a tunnel is `localhost`); otherwise the device's
+    peer address (`WSServer.peerHost`, `AppEnvironment.host(of:)`). A
+    device on this Mac has no remote ("runs on this Mac"), and one whose
+    address Beaver doesn't know says to pass `host`. `beaver_status` shows
+    each device's `host`.
+  - **SSAP**, ported from tester-army's `lg-ssap.js`: `wss://<host>:3001`,
+    then `ws://<host>:3000` (2023+ webOS answers only on 3001); register
+    with the stored client key; keys over the pointer socket (opened on the
+    main socket's scheme, host and port — the TV may name another
+    interface), one `type:button` frame per key; `ssap://` requests for
+    text, Enter, apps, launch/close, the screenshot (`tv/executeOneShot`,
+    then a GET of its image) and the model and OS. Getting ready (socket,
+    register, key socket, a reconnect after a drop) shares **10 s per
+    call**; past that a dropped connection fails the call and the next one
+    reconnects. The model and OS read after a pairing are best-effort
+    within 5 s.
+  - **Pairing and the Keychain.** Only `remote_pair` and the strip's
+    **Pair…** let the TV show its "allow this device?" prompt; every other
+    path without a stored key fails `notPaired` without registering, and the
+    strip appearing touches no network (its first state comes from the key
+    store). The key lives in the Keychain: generic password, service
+    `<bundle id>.tv-remote`, account the host, value `{driver, clientKey,
+    certSHA256?}`. A stored key the TV answers with a prompt is stale (the
+    TV was reset): the socket closes at once and the key is deleted, so the
+    prompt flashes once and never again. No "forget" action. Keyed by
+    address: a TV whose IP changes pairs again.
+  - **The certificate rule.** The TV's TLS certificate is LG's own chain and
+    matches no host or trust store; the remote's own `URLSession` delegate
+    accepts it for that host only (never process-wide) and stores the
+    leaf's SHA-256 with the key on first use. A different certificate is
+    `certificateChanged`, raised before anything is sent; a host with a
+    stored hash is never tried over plain `ws`; `remote_pair` then pairs
+    from scratch and never shows the old key to the new certificate. The
+    rule is one function (`LGRemote.checkCertificate`), to drop if LG's
+    certificates turn out not to be stable per TV (design §8). What it
+    costs: the first pairing trusts whoever answers at that address, so an
+    active attacker on the LAN at that moment can learn the key or stand in
+    for the TV and receive what is typed. Older TVs on `ws://:3000` have no
+    TLS and no pin, so the key and typed text cross the LAN in clear.
+    `remote_pair` after `certificateChanged` re-trusts on the caller's
+    say-so: the old key is protected, later typed text is not.
+  - **The 60 s limit.** No tool call runs longer than 60 s (D53's ceiling,
+    so clients' timeouts stay above it; a client that gives up and retries
+    would repeat keys, which aren't idempotent): 5 s waiting for a busy TV,
+    10 s getting ready, 45 s of sequence — `(keys − 1) × delayMs +
+    collectLogsMs` ≤ 45000, at most 30 keys — and `remote_pair` at most
+    50 s plus the 5 s info read. A request that can't fit is refused before
+    anything is sent; a key that fails mid-sequence names the keys already
+    sent.
+  - **Typed text is never recorded.** `remote_type`'s text appears in no
+    summary, body, `structuredContent`, journal entry or log line ("Typed
+    12 character(s) on …"), and is scrubbed from the TV's own error text.
+    The strip's field logs nothing either: it is often a test password.
+  - **Sent, not delivered.** The TV acknowledges nothing per key: results
+    say "sent" and point at the logs (`collectLogsMs`) or
+    `remote_screenshot`. The same holds for text and apps: with no field
+    focused the TV takes `remote_type`'s text silently (sent, not typed),
+    and `remote_app(launch)` reports what the TV answered, not that the app
+    is on screen; their `Next:` point at `remote_screenshot` and
+    `remote_status`'s `foregroundApp`. Screenshots come back as an MCP
+    image block (`ToolResult.images`) and are kept in Beaver's caches folder
+    (`tv-screenshots/`, the newest 20). The picture's address is the TV's
+    word: only `http`/`https`, no redirects, 10 MB counted while it arrives
+    and one 10 s deadline for all of it.
+  - **Why a TV doesn't answer.** `remote_status` gives the reason
+    (`problem`), not only `reachable: false`: on the test Mac macOS had
+    denied Beaver Local Network access, and two TVs that were on looked
+    off. A device that isn't an LG TV (an iPhone, a `tv-cdp` bridge) is
+    told so ("is iOS 18; Beaver drives LG TVs only so far"), not to pair
+    its address. What a TV says (model, OS, app titles, errors) is cut to
+    one line of 200 characters.
+  - `Info.plist`'s `NSLocalNetworkUsageDescription` says Beaver also
+    controls the TV like a remote. The MCP server stays on 127.0.0.1.
+- **Not D91:** #57 ran any tool of any toolbox from forms built from their
+  schemas. This is a fixed set of keys and actions for one job, like D99's
+  player block: no schema-built forms, no arbitrary calls.
+- **Consequences:** the MCP HTTP handler's task isn't cancelled when its
+  client disconnects (`MCPHTTPListener`, every tool, from before D101).
+  So "a caller that gave up or was cancelled never sends anything later"
+  (design §4.2) holds for the strip and for a caller still waiting for a
+  busy TV, not for an agent whose client dropped mid-sequence: the rest of
+  that sequence (at most 45 s) still runs. MCP.md's recipe says to keep
+  sequences short and, after a dropped call, to take a screenshot before
+  repeating. A request the driver retries after a drop (design §4.3) can
+  type the text or launch the app twice.
+- **Checked on a TV** (LG 43UK6300PUE, webOS TV 4.0 05.50.70, 2026-12-11):
+  pairing, keys, text, apps and the screenshot work over plain `ws` on
+  3000. A focused `<input>` in a Zapp app's page opens the TV's keyboard
+  and `remote_type` types into it (`replace: true` replaces); with no field
+  focused the TV accepts the text silently. `remote_app(launch)` of an id
+  that never came to the foreground still succeeded. Keys sent during the
+  app's splash are lost: wait for the app (its session, or a screenshot)
+  first. The screenshot is a 1920×1080 JPEG over `http`, 3–4 s, 33–270 KB;
+  unprotected video is captured (DRM not tried). Keys 1000–1200 ms apart
+  all arrived (three sequences; 500 ms not tried).
+- **Still to check on a real TV** (design §8): the `wss` path past the
+  handshake (a 2023+ TV answered a TLS 1.3 handshake and its unanswered
+  prompt timed out as designed), the certificate rule, a stale key, a
+  declined prompt, `remote_app(close)`, whether 500 ms between keys is
+  enough on webOS 4.4, protected video, whether the certificate is per TV
+  and stable, whether closing the socket takes a prompt off the screen.
+- **Alternatives:** run the Python server beside Beaver (testers have no
+  Python 3.14 or uv — D94 refused bundling Node for the same reason; a
+  second MCP endpoint; no link to sessions, the journal or `deviceId`; 38
+  tools doubling Beaver's surface); keys through an X-Ray toolbox inside the
+  app (every platform, no pairing, but synthetic events that work only
+  while the app's JS runs — no Home, no TV keyboard, no launching — and an
+  SDK release plus app rebuilds; kept as a possible driver for TVs with no
+  network remote).

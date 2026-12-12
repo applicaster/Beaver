@@ -33,13 +33,13 @@ public actor AgentAccess {
     /// and race another call against it deterministically.
     private let duringDrain: (@Sendable () async -> Void)?
 
-    public init(store: LogStore, ui: any AgentUI, device: any DeviceLink,
+    public init(store: LogStore, ui: any AgentUI, device: any DeviceLink, remotes: TVRemotes,
                 beforeBind: (@Sendable () async -> Void)? = nil,
                 duringDrain: (@Sendable () async -> Void)? = nil) {
         let watches = Watches()
         self.watches = watches
         server = MCPServer(tools: BeaverTools.all,
-                           context: ToolContext(store: store, ui: ui, device: device, watches: watches),
+                           context: ToolContext(store: store, ui: ui, device: device, watches: watches, remotes: remotes),
                            journal: AgentJournal(store: store))
         self.beforeBind = beforeBind
         self.duringDrain = duringDrain
@@ -268,6 +268,12 @@ public actor AgentAccess {
             note: "App and SDK versions, Zapp ids, screens, plugins, the device and its advertising id — each value with where it came from — and the app's config files as Zapp had them when it connected.",
             example: "Use beaver: which app version, SDK and plugins is this session running?",
             tools: ["app_info", "app_config"]),
+        Capability(
+            icon: "av.remote",
+            title: "Drive a TV like its remote",
+            note: "On an LG TV: press remote keys and get the logs they cause, type into the TV's keyboard (the text is never shown or journaled), launch or close the app, and look at the screen. Pair once — a person accepts the prompt on the TV.",
+            example: "Use beaver: on the LG TV, open search, type \"news\" and show me the screen.",
+            tools: ["remote_status", "remote_pair", "remote_press", "remote_type", "remote_app", "remote_screenshot"]),
         Capability(
             icon: "hand.point.up.left",
             title: "Show you what it found",

@@ -11,7 +11,7 @@ enum StatusTools {
     static let status: MCPTool = MCPTool(
         name: "beaver_status",
         title: "Beaver status",
-        description: "Use first, and whenever you are unsure what is connected: which apps are connected (each with the deviceId to pass to device tools), their live and the viewed session ids, the latest event id (a starting point for afterId), where the device should connect, why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, and how long old sessions are kept.",
+        description: "Use first, and whenever you are unsure what is connected: which apps are connected (each with the deviceId to pass to device tools, and host: the address it connects from, a TV's for the remote_* tools), their live and the viewed session ids, the latest event id (a starting point for afterId), where the device should connect, why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, and how long old sessions are kept.",
         kind: .read,
         inputSchema: ToolSchema.object([:])
     ) { (_: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
@@ -20,13 +20,20 @@ enum StatusTools {
         var devices: [JSON] = []
         var described: [String] = []
         var lines: [String] = []
+        var remoteHints: [String] = []
         // The one session device tools use, not every session with its uid.
         let defaultId = host.defaultDevice?.liveSession(in: sessions, live: await ctx.store.byRecency(host.liveSessionIds))
         for live in host.liveSessionIds {
             guard let session = sessions.first(where: { $0.id == live }) else { continue }
             let latest = try await ctx.store.latestEventId(sessionId: live)
             let isDefault = live == defaultId
+            // D101: where the device connects from — its TV's address, for the remote tools.
+            let peer = await ctx.device.host(of: live)
+            if session.platform == RemoteTools.lgPlatform {
+                remoteHints.append("remote_status(deviceId: \"\(live)\") to drive its TV like a remote")
+            }
             devices.append([
+                "host": JSON(peer),
                 "id": .string(String(live)),
                 "app": JSON(session.appName), "appVersion": JSON(session.appVersion),
                 "model": JSON(session.deviceModel), "platform": JSON(session.platform),
@@ -37,6 +44,7 @@ enum StatusTools {
             ])
             described.append("\(describeDevice(session)) (deviceId \"\(live)\")")
             lines.append("Device \"\(live)\": \(describeDevice(session)) — live session #\(live)"
+                + (peer.map { ", from \($0)" } ?? "")
                 + (latest.map { ", latest event #\($0)" } ?? ", no events yet")
                 + (isDefault ? " (default)" : ""))
         }
@@ -80,6 +88,7 @@ enum StatusTools {
             : devices.count == 1
                 ? ["logs_facets(since: \"10m\")", "logs_query(filter: {minLevel: \"warning\"}, since: \"10m\")"]
                 : ["commands_list(deviceId: \"\(first ?? 0)\")", "logs_facets(sessionId: \(first ?? 0), since: \"10m\")"]
+        next += remoteHints
         // Leads: until it's fixed no device can connect, whatever else is true.
         if let problem = host.acceptProblem {
             summary = "Beaver can't accept devices: \(problem). " + summary

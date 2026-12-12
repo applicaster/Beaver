@@ -19,6 +19,20 @@ does the same for a manual release.
   matches that key of the context, `ctx:text` anywhere in it — both with `{}`
   off too. Agents: the same in `filter.search` and `searchPayloads`, and
   `logs_query` with `includeData` now shows each row's context.
+- **A TV remote for LG TVs.** While the Log feed shows a live LG webOS app, a
+  strip above the Player block drives the TV like its remote: arrows, OK,
+  Back, Home, rewind/play/pause/fast forward, a text field that types into
+  the TV's on-screen keyboard (with its Enter), and a camera that copies a
+  screenshot of the screen. Pair once with **Pair…** and accept the prompt
+  on the TV; the key stays in the Keychain. Click the strip's "TV" label to
+  use the Mac's arrows, Return (OK) and Esc (Back). View → **TV Remote**
+  hides it. Agents get six tools: `remote_status`, `remote_pair`,
+  `remote_press` (with the logs the keys caused), `remote_type` (the text
+  never shows up in results or the Agent panel), `remote_app` (launch or
+  close an app) and `remote_screenshot`, plus a `remote` recipe in
+  `beaver_guide`. `remote_status` says why a TV doesn't answer (`problem`,
+  e.g. macOS keeping Beaver off the local network), and `beaver_status`
+  shows each device's `host`, the address it connects from.
 
 ## [4.24.0] - 2026-10-30
 

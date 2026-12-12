@@ -61,8 +61,10 @@ final class FakeDevice: DeviceLink {
     init(onSend: @escaping @Sendable (String) async -> Void = { _ in },
          onMCP: @escaping @Sendable (String, JSON) async throws -> JSON = { _, _ in throw DeviceMCPError.unsupported },
          callsOnSent: Bool = true,
-         onConnectTV: @escaping @Sendable (String, Int) throws -> Int64 = { _, _ in throw TVBridgeError.noPage }) {
+         onConnectTV: @escaping @Sendable (String, Int) throws -> Int64 = { _, _ in throw TVBridgeError.noPage },
+         hosts: [Int64: String] = [:]) {
         self.onConnectTV = onConnectTV
+        self.peers = Mutex(hosts)
         self.onSend = onSend
         self.onMCP = onMCP
         self.callsOnSent = callsOnSent
@@ -85,6 +87,14 @@ final class FakeDevice: DeviceLink {
         tvs.withLock { $0.append((host, port, name)) }
         return try onConnectTV(host, port)
     }
+
+    /// Each live session's peer address (D101).
+    private let peers: Mutex<[Int64: String]>
+    var hosts: [Int64: String] {
+        get { peers.withLock { $0 } }
+        set { peers.withLock { $0 = newValue } }
+    }
+    func host(of sessionId: Int64) async -> String? { hosts[sessionId] }
 
     /// The connection is gone: sends report false and nothing goes out.
     private let gone = Mutex(false)
@@ -111,6 +121,7 @@ struct ClientDevice: DeviceLink {
     func send(command: String, to sessionId: Int64) async -> Bool { true }
     func disconnect(_ sessionId: Int64) async {}
     func connectTV(host: String, port: Int, name: String?) async throws -> Int64 { throw TVBridgeError.noPage }
+    func host(of sessionId: Int64) async -> String? { nil }
     func mcp(_ method: String, params: JSON, to sessionId: Int64, timeout: Duration,
              onSent: (@Sendable () async -> Void)?) async throws -> JSON {
         try await client.request(method, params: params, timeout: timeout, onSent: onSent)
@@ -123,8 +134,9 @@ func makeContext(_ store: LogStore, ui: HostSnapshot = HostSnapshot(), device: F
 }
 
 func makeContext(_ store: LogStore, fakeUI: FakeUI, device: FakeDevice = FakeDevice(),
-                 now: Date = Date(timeIntervalSince1970: 1_000_000)) -> ToolContext {
-    ToolContext(store: store, ui: fakeUI, device: device, now: { now })
+                 now: Date = Date(timeIntervalSince1970: 1_000_000),
+                 remotes: TVRemotes = TVRemotes(keys: MemoryRemoteKeyStore())) -> ToolContext {
+    ToolContext(store: store, ui: fakeUI, device: device, now: { now }, remotes: remotes)
 }
 
 /// A context whose fake UI the test can read back.

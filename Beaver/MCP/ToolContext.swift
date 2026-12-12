@@ -109,6 +109,10 @@ public protocol DeviceLink: Sendable {
     /// returns its live session id; an already connected TV returns its own.
     /// Throws `TVBridgeError`.
     func connectTV(host: String, port: Int, name: String?) async throws -> Int64
+    /// The network address of the device whose live session is `sessionId`
+    /// (D101): its connection's peer, where its TV's remote answers. Nil once
+    /// it's gone.
+    func host(of sessionId: Int64) async -> String?
 }
 
 extension DeviceLink {
@@ -128,14 +132,18 @@ public struct ToolContext: Sendable {
     public let now: @Sendable () -> Date
     /// Zapp's CMS and config bucket for `app_info` (D79).
     public let zapp: ZappHTTP
+    /// The TVs Beaver drives like their remote (D101): the instance the UI's strip shares.
+    public let remotes: TVRemotes
 
     public init(store: LogStore, ui: any AgentUI, device: any DeviceLink, watches: Watches = Watches(),
-                now: @escaping @Sendable () -> Date = { Date() }, zapp: ZappHTTP = .live) {
+                now: @escaping @Sendable () -> Date = { Date() }, zapp: ZappHTTP = .live,
+                remotes: TVRemotes = TVRemotes(keys: MemoryRemoteKeyStore())) {
         self.store = store
         self.ui = ui
         self.device = device
         self.watches = watches
         self.now = now
         self.zapp = zapp
+        self.remotes = remotes
     }
 }

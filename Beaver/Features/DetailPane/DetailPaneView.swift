@@ -37,9 +37,10 @@ struct DetailPaneView: View {
     }
 
     var body: some View {
-        // The player block (D99) stays under whatever the pane shows.
+        // The TV remote (D101) and the player block (D99) stay under whatever the pane shows.
         VStack(spacing: 0) {
             content.frame(maxHeight: .infinity)
+            RemoteStripView()
             PlayerControlsView()
         }
     }
