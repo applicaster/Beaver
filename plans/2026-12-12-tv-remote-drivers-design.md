@@ -272,8 +272,9 @@ What Samsung's SmartThings app and every third-party remote speak.
 Samsung publishes no reference: the facts come from client code
 (samsung-tv-ws-api, Home Assistant, openHAB, our own
 `tester-army/runner/drivers/samsung-remote.js`) and recorded messages,
-collected in the notes file `tv-remote-research-samsung.md`. ⚠ marks what
-no TV has confirmed to us (§8).
+collected with their sources in
+[`2026-12-12-tv-remote-wire-samsung.md`](2026-12-12-tv-remote-wire-samsung.md).
+⚠ marks what no TV has confirmed to us (§8).
 
 ### 4.1 What it can do
 
@@ -411,6 +412,9 @@ in an error (a failed connection's URL is not quoted).
 
 ## 5. Android TV and Fire TV (slice 3): ADB over TCP
 
+The wire, from AOSP's sources, with what an NVIDIA SHIELD answered:
+[`2026-12-12-tv-remote-wire-adb.md`](2026-12-12-tv-remote-wire-adb.md).
+
 ### 5.1 Which protocol
 
 | | (a) ADB on TCP 5555 | (b) Android TV Remote Service |
@@ -547,7 +551,9 @@ on LG's plain `ws` — the tool description says so.
 What the iPhone's Remote app speaks. Ported from pyatv 0.18.0
 (`protocols/companion`, `auth/hap_*`, `support/opack.py`; MIT), which is
 installed on the team's Macs and already used by tester-army
-(`pyatv-remote.py`, KB `apple-tv-device-control`). Facts marked ⚠ are not
+(`pyatv-remote.py`, KB `apple-tv-device-control`). The wire, byte by byte,
+with test vectors:
+[`2026-12-12-tv-remote-wire-companion.md`](2026-12-12-tv-remote-wire-companion.md). Facts marked ⚠ are not
 confirmed on a TV by us (§8).
 
 **Go / no-go.** pyatv issue #2837 (open) reports that on tvOS 26.3–27.2
@@ -739,8 +745,8 @@ Fire TV on the test network)
 5. A 4K UI's screenshot size and time; protected video.
 6. Non-ASCII text really types nothing (the reason it is refused).
 
-**Apple TV** (Workshop: AppleTV5,3, tvOS 26.6.1; Bedroom: AppleTV14,1,
-tvOS 27.2.1)
+**Apple TV** (the test TVs: an Apple TV HD on tvOS 26.6.1 and an Apple TV
+4K on tvOS 27.2.1)
 1. Pairing works at all on these versions (pyatv #2837) — the go/no-go.
 2. How long the TV keeps a code up; what a wrong code returns.
 3. `_mcc` 7 with a skip amount; `rpFl & 0x4`; whether `NSBonjourServices`

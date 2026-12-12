@@ -177,9 +177,282 @@ Tool arguments added: `driver` on `remote_status` and `remote_pair` (`ToolSchema
   - `unknownKeyForDriverRefusesTheSequence` — a fake whose `keys` lack `.red`: `remote_press(keys: ["DOWN", "RED"])` errors naming RED and the driver's keys; the fake saw no `press`.
   - `sequenceStopsAt45Seconds` — inject the limit (an internal `RemoteTools` static the test shortens, or a parameter) so a fake whose `press` sleeps makes the sequence stop: the error names the keys sent.
   - `labelsAndTextsArePerDriver` — `RemoteInfo(driver: "x", …).label` for a registered fake vs an unknown id ("TV at …"); `TVRemoteError.noRemote(host:driver:)` reads the fake's `texts.noRemote`.
-  - `stripShowsForEveryDriverPlatform` — `RemoteStrip.isShown` true for `lg_tv`; false for `android`, `ios`, `vidaa`, nil. (Tasks 3–5 add their platforms to this test.)
+  - `stripShowsForEveryDriverPlatform` — `RemoteStrip.isShown` true for `lg_tv`; false for `android`, `ios`, `vidaa`, nil. (Tasks 3–5 assert their own platforms in their own test files.)
   - `statusAndPairNameTheDriver` — `structuredContent.driver`, and the summary's "<driver name> at <host>".
 - [ ] **Step 2:** `swift test --filter RemoteDriver` → fails to compile.
 - [ ] **Step 3: Implement** in the order: `RemoteTLS.swift` (move, then `swift test --filter TVRemote` still green) → `RemoteDriver.swift` + `TVRemote.swift` + `LGRemote` conformance → `TVRemotes` → `RemoteStrip` → `RemoteTools` / `StatusTools` → the strip's model and view → the card, the instructions sentence, the two MCP.md rows. `RemoteTools.lgPlatform` and `RemoteStrip.lgPlatform` are deleted; nothing outside `LGRemote.swift` and `RemoteDriver.lg` says "lg" or "LG".
 - [ ] **Step 4:** `swift test` → every earlier test passes (only `otherPlatformsSaySo`'s sentence edited) plus the new suite; `make build` succeeds.
 - [ ] **Step 5: Commit** `feat: TV remote drivers — a registry picks the driver per TV (D104)`.
+
+---
+
+## Tasks 3–5: the drivers
+
+Common to the three driver tasks:
+
+- Read `Beaver/Transport/Remote/RemoteDriver.swift`, `RemoteTLS.swift`, `TVRemote.swift`, `TVRemotes.swift` and `LGRemote.swift` (the model for a driver: an actor, the hold deadline from `beginHold`, `ensureConnected(by:)`, how a credential is stored and dropped, `connectError`) and `FakeLGTV` in `BeaverTests/TVRemoteTests.swift` (the model for a fake TV) before writing.
+- A driver's factory is an extension in its own file (`extension RemoteDriver { static func samsung(…) -> RemoteDriver }`); the only edit to `RemoteDriver.swift` is one more element in `all`, in the order `lg`, `samsung`, `androidtv`, `appletv`. `RemoteDriverTests.swift` is not edited: each driver's own test file asserts `RemoteStrip.isShown` for its platforms.
+- Errors are `TVRemoteError`'s existing cases, with `driver:` set to the driver's id where the case has it. No new case.
+- A driver's test seams are initializer parameters with production defaults (addresses, timings), as `LGRemote.init(host:keys:urls:…)` has.
+- The wire is in the task's notes file under `plans/`; where the notes and the spec disagree, the spec wins; where both are silent, do what the named reference client does and say so in the report.
+- The last test of each task drives the driver through `MCPServer` the way `RemoteToolsTests.Fixture` does (`TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [<the driver with its test seam>])`): `remote_pair`, `remote_status`, `remote_press`, `remote_type` (the typed text is in no result, `structuredContent` or journal entry), `remote_app`, `remote_screenshot`.
+
+### Task 3: Samsung
+
+**Spec:** design §4, §7, §8. **Wire:** `plans/2026-12-12-tv-remote-wire-samsung.md`. Reference client: samsung-tv-ws-api.
+
+**Files:**
+- Create: `Beaver/Transport/Remote/SamsungRemote.swift`
+- Modify: `Beaver/Transport/Remote/RemoteDriver.swift` (`all`)
+- Test: `BeaverTests/SamsungRemoteTests.swift` (with `FakeSamsungTV`)
+
+**Interfaces — Produces:**
+
+```swift
+actor SamsungRemote: RemoteConnection {
+    struct Endpoints: Sendable { var rest: URL; var channel: URL }
+    /// `https://<host>:8002` and `wss://<host>:8002` (IPv6 hosts bracketed).
+    static func endpoints(_ host: String) -> Endpoints
+    static let clientName = "Beaver"
+    static let infoLimit = 256 << 10, replyLimit = 64 << 10, messageLimit = 1 << 20
+    init(host: String, keys: any RemoteKeyStore,
+         endpoints: @escaping @Sendable (String) -> Endpoints = SamsungRemote.endpoints,
+         timing: RemoteDriver.Timing, requestTimeout: Duration = .seconds(10),
+         appsTimeout: Duration = .seconds(3), keyGap: Duration = .milliseconds(120))
+    // The pure parts, tested directly:
+    static func channelURL(_ base: URL, token: String?) -> URL      // …/api/v2/channels/samsung.remote.control?name=QmVhdmVy[&token=…]
+    static func keyName(_ key: RemoteKey) -> String                  // "KEY_ENTER"
+    static func keyMessage(_ key: RemoteKey) -> JSON
+    static func textMessage(_ text: String) -> JSON                  // SendInputString, base64 in Cmd
+    static func token(in connect: JSON) -> String?                   // data.token as a string or a number
+    static func isAppId(_ id: String) -> Bool                        // ^[A-Za-z0-9._-]{1,128}$
+}
+extension RemoteDriver {
+    static func samsung(endpoints: @escaping @Sendable (String) -> SamsungRemote.Endpoints = SamsungRemote.endpoints) -> RemoteDriver
+}
+```
+
+`RemoteDriver.samsung`: id `samsung`, name `Samsung TV`, platforms `["samsung_tv"]`, pairing `.prompt`, capabilities `[.keys, .text, .apps]`, keys `RemoteKey.allCases`, texts:
+
+| | |
+|---|---|
+| `noRemote` | `nothing answers like a Samsung TV's remote on port 8002` |
+| `check` | `is the TV on (not in standby), a 2018 or newer model, and on this Mac's subnet?` |
+| `pairHow` | `a person chooses Allow on the TV` |
+| `accept` | `choose Allow on the TV (a remembered Deny is under Settings → General → External Device Manager → Device Connection Manager → Device List)` |
+| `pairingLine` | `Choose Allow on the TV…` |
+
+Credential: `RemoteCredential(driver: "samsung", clientKey: <token, "" when the TV gave none>, certSHA256: <the pin>)`.
+
+- [ ] **Step 1: `FakeSamsungTV`** in the test file: TLS listeners on 127.0.0.1 (one speaking WebSocket for the channel, one answering HTTP for `/api/v2/` and `/api/v2/applications/<id>`), with an identity made in memory from a PKCS#12 embedded in the test as base64 (`SecPKCS12Import` with `kSecImportToMemoryOnly`; a second identity for the pin test). Scripted as design §7 lists; records every upgrade (path, `name`, `token`), frame and HTTP request. If an in-memory identity can't be made without the Keychain, stop and report: don't touch the Keychain.
+- [ ] **Step 2: Failing tests** (`@Suite("Samsung remote")`):
+  - `keyTable` — every `RemoteKey` has a name; BACK `KEY_RETURN`, OK `KEY_ENTER`, REWIND `KEY_REWIND`, FASTFORWARD `KEY_FF`, BLUE `KEY_BLUE`, VOLUMEUP `KEY_VOLUP`, CHANNELDOWN `KEY_CHDOWN`, digit 7 `KEY_7`; `keyMessage(.ok)` is exactly `{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_ENTER","Option":"false","TypeOfRemote":"SendRemoteKey"}}`.
+  - `channelAddress` — the name is base64 of `Beaver`; the token is percent-encoded; no token, no parameter.
+  - `probe` — a Samsung document → nil; `PowerState: "standby"` → `.unreachable` whose reason says standby; another JSON, HTML → `.noRemote(driver: "samsung")`; `TokenAuthSupport` absent or `"false"` → `.unsupported`; a document over `infoLimit` is refused without reading past it; nothing listening → `.noRemote` or `.unreachable` as `LGRemote.connectError` decides.
+  - `pairStoresTheTokenAndThePin` — the fake "accepts" after 200 ms: `.paired(already: false)`; the credential holds the token and the fake's certificate hash. A number token (`123456789`) is stored as `"123456789"`.
+  - `pairAgainIsAlready`, `pairDeclined` (`ms.channel.unauthorized`), `pairTimesOut` (silence to the deadline, and `ms.channel.timeOut`), `eventsBeforeTheVerdictAreSkipped`.
+  - `forgottenTokenIsNotPaired` — `unauthorized` to a stored token: `.notPaired`, the credential is gone, no frame was sent.
+  - `renewedTokenIsStored`; `timeOutWithATokenNamesTheSubnet`; `silenceWithATokenNamesRemotePair` (ready budget shortened).
+  - `keysKeepTheirGap` — two presses with `keyGap: .milliseconds(80)` arrive ≥ 80 ms apart, in order.
+  - `textReplaces`; `textAddsToWhatTheFieldHolds` (the fake opened its keyboard with "ab": `type("c", replace: false)` sends "abc"); `addingBlindIsUnsupported` (no `imeUpdate` seen on this connection) and `addingToAPasswordIsUnsupported`, each naming `replace: true`; `noKeyboardIsRefused` (after `imeEnd`); `textWithNoEventsIsSent`; `textReceivedGoesOnceBeforeTheFirstText`; `enterIsInputEnd`.
+  - `textStaysOutOfErrors` — every error a failing `type` can throw (closed socket, refused, unsupported) doesn't contain the text or its base64.
+  - `appsLaunchAndClose` — `POST` / `DELETE /api/v2/applications/3201907018807` and `…/AbCdEfGhIj.theApp`; 404 → `.refused` naming the id; 401 → `.refused` naming Developer Mode's Host PC IP; a redirect isn't followed.
+  - `appIdsAreChecked` — `../x`, `a/b`, `a?b=c`, `a b`, `""`, 129 characters: refused, the fake saw no request.
+  - `appsListOrUnsupported` — the fixture reply → `[RemoteApp(id: "111299001912", title: "YouTube")]`, titles cleaned, at most 500; silence → `.unsupported` after `appsTimeout`.
+  - `screenshotIsUnsupported`, `foregroundIsUnknown` (nil).
+  - `repliesAreBounded` — a channel message over `messageLimit` and an app reply over `replyLimit` fail the call at the limit.
+  - `anotherCertificateSendsNothing` — the second identity: `.certificateChanged`; the fake recorded no upgrade (so no token left the Mac).
+  - `stripShowsForSamsung` — `RemoteStrip.isShown(platform: "samsung_tv", …)`.
+  - `throughTheTools` (see above; `remote_screenshot` is an error holding "X-Ray's `ui` toolbox" and `Example:`).
+- [ ] **Step 3:** `swift test --filter Samsung` → fails to compile.
+- [ ] **Step 4: Implement `SamsungRemote`** with `URLSession` (one ephemeral session with `RemoteTLS`'s delegate, as `LGRemote` has): `URLSessionWebSocketTask` for the channel (`maximumMessageSize = messageLimit`; it answers the TV's pings itself), data tasks for the document and the app calls, read through `bytes(for:)` with the limit counted as it arrives, as `LGRemote.download` does. One receive loop keeps the keyboard state (`unknown` / `open(text: String?, secret: Bool)` / `closed`) and feeds the verdict and the app list to whoever waits. Never build an address from what the TV sent.
+- [ ] **Step 5:** `swift test --filter Samsung` passes; `swift test` passes; `make build` succeeds.
+- [ ] **Step 6: Commit** `feat: Samsung TV remote — keys, text and apps over the Tizen channel (D104)`.
+
+### Task 4: Android TV and Fire TV
+
+**Spec:** design §5, §7, §8. **Wire:** `plans/2026-12-12-tv-remote-wire-adb.md`. Reference client: AOSP `adb` (the notes cite it).
+
+**Files:**
+- Create: `Beaver/Transport/Remote/ADB.swift` — `ADBPacket`, `ADBKey`, `ADBConnection` (the link: framing, sign-in, one command at a time).
+- Create: `Beaver/Transport/Remote/AndroidRemote.swift` — the driver: commands, what goes into a shell, parsing, the screenshot.
+- Modify: `Beaver/Transport/Remote/RemoteDriver.swift` (`all`)
+- Test: `BeaverTests/ADBTests.swift`, `BeaverTests/AndroidRemoteTests.swift` (with `FakeADB`)
+
+**Interfaces — Consumes:** `BigUInt` (Task 1): `BigUInt(2).power(BigUInt(4096), modulus: n)` for `R² mod n`; `n0inv` is five Newton steps on a `UInt32` (notes §c).
+
+**Interfaces — Produces:**
+
+```swift
+struct ADBPacket: Equatable, Sendable {
+    static let cnxn: UInt32 = 0x4e584e43, auth: UInt32 = 0x48545541, open: UInt32 = 0x4e45504f,
+               okay: UInt32 = 0x59414b4f, wrte: UInt32 = 0x45545257, clse: UInt32 = 0x45534c43, stls: UInt32 = 0x534c5453
+    static let headerSize = 24, maxPayload = 1 << 20
+    var command: UInt32, arg0: UInt32, arg1: UInt32, payload: Data
+    var encoded: Data                                           // header (byte-sum checksum, magic) + payload
+    /// Throws for a short header, a wrong magic or a length over `maxPayload`.
+    static func header(_ bytes: Data) throws -> (command: UInt32, arg0: UInt32, arg1: UInt32, length: Int)
+}
+
+struct ADBKey: Sendable {
+    static func generate() throws -> ADBKey                     // RSA-2048, e = 65537, in memory only
+    init(der: Data) throws                                      // PKCS#1 private key
+    var der: Data { get }
+    func sign(token: Data) throws -> Data                       // .rsaSignatureDigestPKCS1v15SHA1; throws unless 20 bytes
+    func publicKeyPayload(label: String) throws -> Data         // base64(struct) + " " + label + "\0"
+    static func androidStruct(modulus: Data, exponent: UInt32) -> Data   // 524 bytes; modulus big-endian, 256 bytes
+}
+
+actor AndroidRemote: RemoteConnection {
+    static let textLimit = 1 << 20, screenshotLimit = 32 << 20, clearCount = 200
+    init(host: String, keys: any RemoteKeyStore, port: UInt16 = 5555, timing: RemoteDriver.Timing,
+         requestTimeout: Duration = .seconds(10), label: String = AndroidRemote.keyLabel)
+    static var keyLabel: String { get }                         // "beaver@<this Mac's name, [A-Za-z0-9-] only>"
+    // The pure parts, tested directly:
+    static func keyCode(_ key: RemoteKey) -> Int?               // nil for .exit
+    static func isAppId(_ id: String) -> Bool
+    static func textCommand(_ text: String) throws -> String?   // nil for ""; throws .unsupported for a character outside 0x20–0x7E
+    static func foreground(in output: String) -> String?
+    static func launchable(in output: String) -> [RemoteApp]
+    static func model(inBanner banner: String) -> String?
+    static func image(png: Data) throws -> RemoteImage
+}
+extension RemoteDriver { static func androidTV(port: UInt16 = 5555) -> RemoteDriver }
+```
+
+`RemoteDriver.androidTV`: id `androidtv`, name `Android TV`, platforms `["android_tv", "amazon_fire_tv"]`, pairing `.prompt`, all four capabilities, keys every `RemoteKey` but `.exit`, texts:
+
+| | |
+|---|---|
+| `noRemote` | `nothing answers like Android's debug bridge on port 5555` |
+| `check` | `on the TV turn on Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging)` |
+| `pairHow` | `a person accepts “Allow USB debugging?” on the TV and ticks “Always allow from this computer”` |
+| `accept` | `choose Allow on the TV, with “Always allow from this computer” ticked (choosing Deny looks the same as not answering)` |
+| `pairingLine` | `Accept “Allow USB debugging?” on the TV, with “Always allow” ticked…` |
+
+Credential: `RemoteCredential(driver: "androidtv", clientKey: <base64 of ADBKey.der>, certSHA256: nil)`.
+
+- [ ] **Step 1: Failing tests** in `BeaverTests/ADBTests.swift` (`@Suite("ADB wire")`):
+  - `packetBytes` — `ADBPacket(command: cnxn, arg0: 0x01000001, arg1: 0x100000, payload: "host::\0")` encodes to `43 4e 58 4e 01 00 00 01 00 00 10 00 07 00 00 00 32 02 00 00 bc b1 a7 b1 68 6f 73 74 3a 3a 00`; `header` reads it back.
+  - `headersAreChecked` — 23 bytes, a wrong magic and a length of `maxPayload + 1` each throw.
+  - `androidKeyFormat` — for one fixed 2048-bit modulus (hex in the test), `androidStruct` equals the bytes `python3` gives (`n0inv = (-pow(n, -1, 2**32)) % 2**32`, `rr = pow(2, 4096, n)`, all little-endian: `<LL256s256sL`); the payload is base64 of 524 bytes, a space, the label, one NUL, under 4096 bytes.
+  - `signatureVerifies` — a generated key signs a 20-byte token; `SecKeyVerifySignature(…, .rsaSignatureDigestPKCS1v15SHA1, …)` accepts it against the public key rebuilt from the struct; 19 and 21 bytes throw; `init(der:)` of `der` signs the same.
+- [ ] **Step 2: `FakeADB`** in `BeaverTests/AndroidRemoteTests.swift` as design §7 and notes §g describe: profiles `modern`, `old`, `tls`, `noAuth`; a set of trusted keys; the dialog script (`accept`, `acceptAlways`, `never`, `close`); a command table (exact string or a closure) → output bytes; waits for the client's `OKAY` after every `WRTE`; records each packet and each command string. It verifies signatures and the key struct's `n0inv` and `rr` itself.
+- [ ] **Step 3: Failing tests** (`@Suite("Android TV remote")`):
+  - `pairShowsTheDialogOnce` — `acceptAlways` after 200 ms: `.paired(already: false)`; the credential's key is the one the fake was sent, labelled `beaver@…`; `pair` again → `.paired(already: true)`; after `disconnect()` a key press signs in with no `RSAPUBLICKEY`.
+  - `denyIsSilence` — `never`: `.pairingTimedOut(driver: "androidtv")` at the deadline; nothing stored.
+  - `acceptedOnceIsForgotten` — `accept` (the key isn't trusted on the next connection): after `disconnect()`, a call is `.notPaired`, the credential is gone, and that connection carried no `RSAPUBLICKEY`.
+  - `pairingKeepsItsKey` — pairing again after that sends the public key of a stored key when one exists, a new one otherwise.
+  - `noAuthTVPairsWithoutADialog`; `wirelessDebuggingIsUnsupported` (`tls`, from `probe`, `pair` and a call; the text names Network debugging and `adb tcpip 5555`).
+  - `probeShowsNothing` — the fake received one `CNXN` and nothing else; a closed port is `.noRemote(driver: "androidtv")`.
+  - `oldAndroid` — profile `old`: every packet Beaver sends has a correct checksum, `OPEN` ends in NUL with `arg1 == 0`, a 300 KB screenshot arrives through 4096-byte packets.
+  - `keysAreKeyEvents` — `press(.ok)` runs exactly `exec:input keyevent 23`; the table: UP 19, DOWN 20, LEFT 21, RIGHT 22, BACK 4, HOME 3, MENU 82, INFO 165, PLAY 126, PAUSE 127, STOP 86, REWIND 89, FASTFORWARD 90, RED 183, GREEN 184, YELLOW 185, BLUE 186, digits 7–16, VOLUMEUP 24, VOLUMEDOWN 25, MUTE 164, CHANNELUP 166, CHANNELDOWN 167; EXIT nil; `press` returns only after the stream's `CLSE`.
+  - `appIdsAreValidated` — `com.x; reboot`, `com.x$(id)`, "com.x\nreboot", `a b`, `-p`, `com..x`, `com`, `9com.x`, 224 characters: `.refused`, the fake saw no `OPEN`. `com.applicaster.companion` runs exactly `exec:monkey -p com.applicaster.companion -c android.intent.category.LEANBACK_LAUNCHER 1`; "No activities found" retries with `android.intent.category.LAUNCHER`; neither injects → `.refused`. `close` runs `exec:am force-stop <id>`.
+  - `textIsQuoted` — `textCommand("it's $(reboot) `id` \"x\" \\ ;")` is `input text 'it'\''s $(reboot) `id` "x" \ ;'`; `"100%sure"` becomes two `input text` commands (`'100%'` and `'sure'`) joined by `; `; `"é"`, a tab and a newline throw `.unsupported` whose text holds the count and not the character; `""` is nil.
+  - `replaceClearsFirst` — one `exec`: `input keyevent 123` followed by 200 × ` 67`, then `; ` and the text command; `type("", replace: true)` is the clear alone. `enterIsKey66`.
+  - `foregroundApp` — the SHIELD's lines (notes §h) → the package; an Android 12 line `    topResumedActivity=ActivityRecord{1a2b3c u0 com.x.y/.Main t12}` → `com.x.y`; no match → nil.
+  - `appsAreListed` — the `query-activities` output in notes §h → ids in order, title = id, no duplicates; an output with no component lines falls back to `pm list packages -3`.
+  - `modelAndVersion` — the banner `device::ro.product.name=darcy;ro.product.model=SHIELD Android TV;ro.product.device=darcy;features=…` → `SHIELD Android TV`; `osVersion` from `getprop ro.build.version.release`.
+  - `screenshots` — a 1280×720 PNG (drawn with CoreGraphics in the test) comes back as it is, `image/png`; a 3840×2160 one comes back `image/jpeg`, 1920 wide; bytes that aren't a PNG and a PNG header claiming 20000 px are `.refused`.
+  - `outputIsBounded` — a screenshot that never ends is `.refused` at `screenshotLimit` (shortened through a test seam) and Beaver sent `CLSE`; text output over `textLimit` likewise; a header claiming more than `maxPayload` closes the connection; a command that never finishes is `.noAnswer` at `requestTimeout`.
+  - `aDropMidCommandReconnects` — the fake closes mid-output: that call fails, the next one signs in again and works.
+  - `stripShowsForAndroidTV` — `android_tv` and `amazon_fire_tv` yes; `android` no.
+  - `throughTheTools` (see above; `remote_status` lists the keys without EXIT and the foreground app; `remote_screenshot` returns the picture).
+- [ ] **Step 4:** `swift test --filter "ADB|Android"` → fails to compile.
+- [ ] **Step 5: Implement** `ADB.swift` (an `NWConnection` with `TCP_NODELAY`; reads exactly a header, then exactly its payload; local stream ids count up from 1) and `AndroidRemote.swift`. `SecKeyCreateRandomKey` without `kSecAttrIsPermanent`; the modulus from `SecKeyCopyExternalRepresentation` of the public key (PKCS#1 `SEQUENCE { n, e }`: a minimal DER read). The screenshot through ImageIO: read the pixel size from the source's properties before any decode; scale with `CGImageSourceCreateThumbnailAtIndex` (`kCGImageSourceThumbnailMaxPixelSize`).
+- [ ] **Step 6:** `swift test --filter "ADB|Android"` passes; `swift test` passes; `make build` succeeds.
+- [ ] **Step 7: Commit** `feat: Android TV and Fire TV remote — keys, text, apps and a screenshot over ADB (D104)`.
+
+### Task 5: Apple TV
+
+Built only if the lead says so (design §6 "Go / no-go"). Two commits: the codecs and the pairing math first, then the driver.
+
+**Spec:** design §6, §7, §8. **Wire:** `plans/2026-12-12-tv-remote-wire-companion.md`. Reference client: pyatv 0.18.0 (installed at `~/.local/share/uv/tools/pyatv`; run its own code with that environment's `python` to make any vector the notes lack, and paste the result as hex with a comment naming the pyatv function).
+
+**Files:**
+- Create: `Beaver/Transport/Remote/AppleTV/OPACK.swift`, `TLV8.swift`, `SRPClient.swift`, `HAPPairing.swift` (the pair-setup and pair-verify messages and checks), `RTIPayload.swift` (the text plists)
+- Create: `Beaver/Transport/Remote/AppleTV/CompanionConnection.swift`, `AppleTVRemote.swift`
+- Modify: `Beaver/Transport/Remote/RemoteDriver.swift` (`all`), `Info.plist` (`NSBonjourServices`: `_companion-link._tcp`)
+- Test: `BeaverTests/CompanionCodecTests.swift`, `BeaverTests/AppleTVRemoteTests.swift` (with `FakeAppleTV`)
+
+**Interfaces — Consumes:** `BigUInt` (Task 1). `(B − k·v) mod N` is written `(B + N − (k * v) % N) % N`.
+
+**Interfaces — Produces:**
+
+```swift
+enum OPACK {
+    indirect enum Value: Equatable, Sendable {
+        case null, bool(Bool), int(Int64), double(Double), string(String), data(Data), uuid(UUID), date(Date)
+        case array([Value]), dictionary([Pair])
+        struct Pair: Equatable, Sendable { var key: Value; var value: Value }
+        subscript(key: String) -> Value? { get }
+    }
+    static let depthLimit = 32
+    static func pack(_ value: Value) -> Data             // never a back-reference; ints by signed range
+    static func unpack(_ data: Data) throws -> Value     // back-references resolved; throws past depthLimit or the data's end
+}
+enum TLV8 {
+    static func encode(_ items: [(tag: UInt8, value: Data)]) -> Data   // values over 255 bytes split
+    static func decode(_ data: Data) throws -> [UInt8: Data]            // split values joined
+}
+struct SRPClient {                                        // SRP-6a, RFC 5054 3072-bit group, SHA-512, as srptools computes it
+    init(username: String, password: String, privateKey: Data)        // a: 32 random bytes in production
+    var publicKey: Data { get }                                        // A, 384 bytes
+    mutating func process(salt: Data, serverPublicKey: Data) throws    // throws when B mod N == 0
+    var proof: Data { get }                                            // M1
+    func verify(serverProof: Data) -> Bool                             // M2
+    var sessionKey: Data { get }                                       // K
+}
+enum RTIPayload {
+    static func sessionUUID(inStart reply: Data) throws -> Data        // from _tiD's keyed archive
+    static func clear(session: Data) -> Data
+    static func insert(_ text: String, session: Data) -> Data
+}
+actor AppleTVRemote: RemoteConnection {
+    struct Service: Sendable, Equatable { var port: UInt16; var model: String?; var name: String?; var flags: UInt64? }
+    typealias Resolve = @Sendable (_ host: String, _ within: Duration) async -> Service?
+    static let frameLimit = 1 << 20
+    static func bonjour(_ host: String, _ within: Duration) async -> Service?   // NWBrowser + resolve, AppleTV* models only
+    init(host: String, keys: any RemoteKeyStore, resolve: @escaping Resolve = AppleTVRemote.bonjour,
+         timing: RemoteDriver.Timing, requestTimeout: Duration = .seconds(10))
+}
+extension RemoteDriver { static func appleTV(resolve: @escaping AppleTVRemote.Resolve = AppleTVRemote.bonjour) -> RemoteDriver }
+```
+
+`RemoteDriver.appleTV`: id `appletv`, name `Apple TV`, platforms `["tvos"]`, pairing `.code`, capabilities `[.keys, .text, .apps]`, keys UP DOWN LEFT RIGHT OK BACK HOME PLAY PAUSE REWIND FASTFORWARD VOLUMEUP VOLUMEDOWN CHANNELUP CHANNELDOWN, texts:
+
+| | |
+|---|---|
+| `noRemote` | `no Apple TV advertises its remote there (Bonjour _companion-link._tcp)` |
+| `check` | `wake the Apple TV, and check it is on this Mac's network and that Beaver may use the local network (System Settings → Privacy & Security → Local Network)` |
+| `pairHow` | `the Apple TV shows a 4-digit code that a person reads` |
+| `accept` | `type the code the Apple TV shows` |
+| `pairingLine` | `Type the code the Apple TV shows` |
+
+Credential: `RemoteCredential(driver: "appletv", clientKey: <JSON: {"seed": b64, "id": "<pairing id>", "tvKey": b64, "tvId": "<TV's identifier>"}>, certSHA256: nil)`.
+
+- [ ] **Step 1 (5a): Failing codec tests** in `CompanionCodecTests.swift`, every expected value from the notes or from pyatv's code: OPACK (each tag both ways, the notes' vectors; a back-reference decodes; nesting past 32 and a truncated buffer throw; ints at the signed boundaries 127/128, −1, 2³¹, 2³²), TLV8 (a 600-byte value splits and joins), `SRPClient` (the notes' fixed `a`, salt, `B` and PIN → `A`, `M1`, `K`, and the server's `M2` verifies; a wrong PIN's `M2` doesn't; `B = 0` and `B = N` throw), `HAPPairing` (the M5 encrypted TLV and the verify M3 for fixed keys equal pyatv's bytes; a tampered M4 proof and a bad M6 signature are refused), `RTIPayload` (clear and insert equal pyatv's bytes for a fixed session UUID and text, non-ASCII text included; a start reply without a session throws).
+- [ ] **Step 2:** `swift test --filter Companion` → fails to compile. **Step 3:** implement the five files (CryptoKit for Curve25519, HKDF, ChaCha20-Poly1305 and SHA-512; the binary plist written and read by hand for these shapes only). **Step 4:** the suite and `swift test` pass. **Commit** `feat: Apple TV remote — the Companion codecs and pairing math (D104)`.
+- [ ] **Step 5 (5b): `FakeAppleTV`** (notes §9, design §7) and failing tests (`@Suite("Apple TV remote")`):
+  - `pairInTwoCalls` — `pair(code: nil)` → `.codeShown`, the fake got M1 on a socket that stays open; `pair(code: "1234")` on the same socket → `.paired(already: false)`; the credential holds what the fake exchanged; the code is in no error.
+  - `wrongCode` → `.wrongCode`; a back-off TLV → `.refused` naming the seconds; `codeAfterTheSocketClosed` → `.noPairingWaiting`; `pairingDisabledOnTheTV` (flags `& 0x4`) fails before M1.
+  - `verifyEveryConnection` — a call after `disconnect()` runs pair-verify, sends `_systemInfo` (with a 12-hex `_i` that isn't `cafecafecafe`), `_touchStart`, `_sessionStart`, `TVRCSessionStart`, then the command.
+  - `forgottenPairingIsNotPaired` — an error in verify M2 or M4, or another TV identifier: `.notPaired`, the credential is gone.
+  - `closeAfterVerifyReconnectsOnce`; `repliesWithEmEcEdAreErrors`.
+  - `keys` — each key's `_hidC` down and up codes (UP 1, DOWN 2, LEFT 3, RIGHT 4, BACK 5, OK 6, HOME 7, VOLUMEUP 8, VOLUMEDOWN 9, CHANNELUP 15, CHANNELDOWN 16) and PLAY / PAUSE / REWIND / FASTFORWARD as `_mcc`; `keys` lacks RED, MENU, EXIT, digits.
+  - `apps` — the list sorted by title; `launch` sends `_launchApp`; `_ec: 4` is `.refused`; `close` is `.unsupported` naming HOME and `devicectl`; `foregroundApp` is nil; `screenshot` is `.unsupported`.
+  - `text` — no `_tiD` → `.refused` ("no text field has focus"); `replace: true` sends clear then insert; `enter` is `.unsupported`; the text is in no error.
+  - `framesAreBounded` — a header claiming more than `frameLimit` closes the connection; a reply that never comes is `.noAnswer` at `requestTimeout`.
+  - `noAppleTVThere` — `resolve` returns nil: `probe` is `.noRemote(driver: "appletv")`.
+  - `stripShowsForAppleTV` — platform `tvOS` (any case).
+  - `throughTheTools` (see above; pairing through `remote_pair` twice; `remote_app(close)` is the `unsupported` text).
+- [ ] **Step 6:** fails to compile. **Step 7:** implement `CompanionConnection` and `AppleTVRemote`. **Step 8:** the suites, `swift test` and `make build` pass. **Commit** `feat: Apple TV remote — keys, text and apps over the Companion link (D104)`.
+
+### Task 6: Documents
+
+After the drivers that ship are merged into the branch.
+
+**Files:** `DECISIONS.md` (D104, in the style of D101: the decision, then each choice with its cost if wrong, then what a device confirmed and what none did, from design §8), `Beaver/Resources/MCP.md` (the Tools table rows, the `remote` recipe with one short block per kind of TV — how it pairs, what it can't do and what to use instead — and "Testing without Xcode": what to turn on at each TV), `Beaver/MCP/MCPServer.swift` (`instructions`), the six tools' descriptions in `RemoteTools.swift` (no sentence may be true of LG only: "check with remote_screenshot" becomes conditional on the TV having one), `Beaver/MCP/AgentAccess.swift` (the card), `CHANGELOG.md` `[Unreleased]`, `ARCHITECTURE.md` (the remote paragraph and the file list).
+
+- [ ] **Step 1:** Write them. `swift test` (the MCP.md drift tests) and `make build` pass.
+- [ ] **Step 2: Commit** `feat: TV remote drivers — decision D104 and the docs`.
