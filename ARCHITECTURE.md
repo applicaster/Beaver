@@ -595,6 +595,12 @@ watches firing and the device dropping after a command are journal rows;
 the app reads new rows for toasts and the Dock badge, and `AgentNotifier`
 (app target) turns attention notes into macOS notifications.
 
+A call is its request's task. `MCPHTTPListener` keeps a read pending on the
+connection and cancels that task when the client hangs up before the reply;
+tools stop on the cancellation and `MCPServer` journals the call as
+cancelled. Watches, the disconnect watcher and the journal write run in tasks
+of their own, so a cancelled call doesn't take them with it.
+
 `AgentAccess` is the only entry point the app uses. All of it except the
 `AgentUI` conformance and the panel lives in BeaverCore and is covered by
 `swift test`.

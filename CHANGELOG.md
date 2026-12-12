@@ -22,6 +22,15 @@ does the same for a manual release.
   off too. Agents: the same in `filter.search` and `searchPayloads`, and
   `logs_query` with `includeData` now shows each row's context.
 
+### Fixed
+- **A stopped agent no longer leaves its call running.** When an agent's
+  client disconnects mid-call (the agent was stopped, its request timed out),
+  Beaver cancels that call within a second instead of running it to the end:
+  `logs_wait` and `commands_send` stop waiting, `storage_snapshot` stops
+  waiting for the app, and a toolbox call still waiting its turn is never sent
+  to the app. The Agent panel lists the call as "Cancelled: the client
+  disconnected before … finished." Watches keep running.
+
 ## [4.24.0] - 2026-10-30
 
 ### Added

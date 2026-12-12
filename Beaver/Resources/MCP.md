@@ -154,6 +154,13 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    port is free. `beaver_status` leads with "Beaver can't accept devices:
    …", lists every address (`webSocket.deviceURLs`) and the recent failed
    connections (`webSocket.connectionProblems`).
+19. Stopping a call: with a session in the list, run in Terminal
+   ```bash
+   curl -s -X POST http://127.0.0.1:9081/mcp -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"logs_wait","arguments":{"timeoutMs":60000}}}'
+   ```
+   and press ⌃C after a few seconds. The Agent panel lists `logs_wait` right
+   away as "Cancelled: the client disconnected before logs_wait finished.",
+   not a minute later as "Nothing matched in 60 s".
 
 ## Tools
 
@@ -233,6 +240,13 @@ toolboxes are refused for it; read its logs instead.
 
 UI tools work in the background: the window changes where it is and nothing
 takes focus, unless you pass `reveal: true`.
+
+A call ends when its client goes away: stop the agent or drop the connection
+and the tool stops within a second. A wait stops waiting and nothing more goes
+to the device; what was already sent stays sent, and a `tools_call` already
+with the app is still answered by it. The Agent panel lists the call as
+"Cancelled: the client disconnected before <tool> finished." A watch is not a
+call: it keeps running until `watch_stop`.
 
 ## Recipes
 
