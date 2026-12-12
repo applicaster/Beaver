@@ -192,7 +192,7 @@ Common to the three driver tasks:
 
 - Read `Beaver/Transport/Remote/RemoteDriver.swift`, `RemoteTLS.swift`, `TVRemote.swift`, `TVRemotes.swift` and `LGRemote.swift` (the model for a driver: an actor, the hold deadline from `beginHold`, `ensureConnected(by:)`, how a credential is stored and dropped, `connectError`) and `FakeLGTV` in `BeaverTests/TVRemoteTests.swift` (the model for a fake TV) before writing.
 - A driver's factory is an extension in its own file (`extension RemoteDriver { static func samsung(…) -> RemoteDriver }`); the only edit to `RemoteDriver.swift` is one more element in `all`, in the order `lg`, `samsung`, `androidtv`, `appletv`. `RemoteDriverTests.swift` is not edited: each driver's own test file asserts `RemoteStrip.isShown` for its platforms.
-- Errors are `TVRemoteError`'s existing cases, with `driver:` set to the driver's id where the case has it. No new case.
+- Errors are `TVRemoteError`'s existing cases, with `driver:` set to the driver's id where the case has it. No new case. A driver's `Texts` are read inside fixed sentences (`TVRemoteError.errorDescription`): `noRemote` after "Beaver found no TV remote at <host>: ", `check` after "Check the address, and ", `pairHow` inside "Pair it once (…)", `accept` after "Pair again, then ".
 - A driver's test seams are initializer parameters with production defaults (addresses, timings), as `LGRemote.init(host:keys:urls:…)` has.
 - The wire is in the task's notes file under `plans/`; where the notes and the spec disagree, the spec wins; where both are silent, do what the named reference client does and say so in the report.
 - The last test of each task drives the driver through `MCPServer` the way `RemoteToolsTests.Fixture` does (`TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [<the driver with its test seam>])`): `remote_pair`, `remote_status`, `remote_press`, `remote_type` (the typed text is in no result, `structuredContent` or journal entry), `remote_app`, `remote_screenshot`.
@@ -237,7 +237,7 @@ extension RemoteDriver {
 | | |
 |---|---|
 | `noRemote` | `nothing answers like a Samsung TV's remote on port 8002` |
-| `check` | `is the TV on (not in standby), a 2018 or newer model, and on this Mac's subnet?` |
+| `check` | `that the TV is on (not in standby), a 2018 or newer model, and on this Mac's subnet` |
 | `pairHow` | `a person chooses Allow on the TV` |
 | `accept` | `choose Allow on the TV (a remembered Deny is under Settings → General → External Device Manager → Device Connection Manager → Device List)` |
 | `pairingLine` | `Choose Allow on the TV…` |
@@ -424,7 +424,7 @@ extension RemoteDriver { static func appleTV(resolve: @escaping AppleTVRemote.Re
 | | |
 |---|---|
 | `noRemote` | `no Apple TV advertises its remote there (Bonjour _companion-link._tcp)` |
-| `check` | `wake the Apple TV, and check it is on this Mac's network and that Beaver may use the local network (System Settings → Privacy & Security → Local Network)` |
+| `check` | `that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network (System Settings → Privacy & Security → Local Network)` |
 | `pairHow` | `the Apple TV shows a 4-digit code that a person reads` |
 | `accept` | `type the code the Apple TV shows` |
 | `pairingLine` | `Type the code the Apple TV shows` |
