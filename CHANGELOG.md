@@ -28,15 +28,7 @@ does the same for a manual release.
   e.g. macOS keeping Beaver off the local network), and `beaver_status`
   shows each device's `host`, the address it connects from.
 
-## [4.25.0] - 2026-12-12
-
-### Added
-- **Search finds values in an event's context.** With `{}` on, Filter and
-  Exclude also search the context payload (where X-Ray puts ids such as
-  `payment_session_id`). New in the query syntax: `ctx:payment_session_id=<id>`
-  matches that key of the context, `ctx:text` anywhere in it — both with `{}`
-  off too. Agents: the same in `filter.search` and `searchPayloads`, and
-  `logs_query` with `includeData` now shows each row's context.
+## [4.25.1] - 2026-12-12
 
 ### Fixed
 - **A stopped agent no longer leaves its call running.** When an agent's
@@ -46,6 +38,16 @@ does the same for a manual release.
   waiting for the app, and a toolbox call still waiting its turn is never sent
   to the app. The Agent panel lists the call as "Cancelled: the client
   disconnected before … finished." Watches keep running.
+
+## [4.25.0] - 2026-12-12
+
+### Added
+- **Search finds values in an event's context.** With `{}` on, Filter and
+  Exclude also search the context payload (where X-Ray puts ids such as
+  `payment_session_id`). New in the query syntax: `ctx:payment_session_id=<id>`
+  matches that key of the context, `ctx:text` anywhere in it — both with `{}`
+  off too. Agents: the same in `filter.search` and `searchPayloads`, and
+  `logs_query` with `includeData` now shows each row's context.
 
 ## [4.24.0] - 2026-10-30
 
@@ -1082,7 +1084,7 @@ end-to-end. No code-visible changes versus 1.0.0.
 
 Initial Beaver release. See `DECISIONS.md` D1–D20 for the design history.
 
-[Unreleased]: https://github.com/applicaster/Beaver/compare/4.25.0...HEAD
+[Unreleased]: https://github.com/applicaster/Beaver/compare/4.25.1...HEAD
 [2.0.1]: https://github.com/applicaster/Beaver/releases/tag/2.0.1
 [2.0.0]: https://github.com/applicaster/Beaver/releases/tag/2.0.0
 [1.0.2]: https://github.com/applicaster/Beaver/releases/tag/1.0.2
