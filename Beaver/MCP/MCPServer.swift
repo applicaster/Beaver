@@ -22,8 +22,9 @@ public struct MCPServer: Sendable {
         native sink also offer toolboxes (storage, app, debugfeatures, React ones): list them with \
         toolboxes_list and run one with tools_call; deviceId "beaver" reaches Beaver's own tools the same way. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
-        sends logs. An LG TV can be driven like its remote (keys, text, apps, a screenshot) with the \
-        remote_* tools; pair it once with remote_pair while someone accepts the prompt on the TV. \
+        sends logs. A TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))) can be driven like its remote (keys, \
+        text, apps, a screenshot) with the remote_* tools; pair it once with remote_pair: someone accepts the \
+        prompt on the TV, or the TV shows a code you pass back as code. \
         If no device is connected you can still read past sessions \
         (sessions_list) and log files the user has (sessions_import). For what's broken in a session, \
         issues_list: its warnings and errors grouped by signature, each with a filter for its events. When it works in one session and \

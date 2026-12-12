@@ -7,7 +7,9 @@
 //  only when the person clicks something, one thing at a time; a click
 //  while something is on its way is dropped (D99's rule), and so is one
 //  while an agent's sequence holds the TV. Nothing here is journaled or
-//  logged: the journal is agents' calls, and typed text is often a password.
+//  logged: the journal is agents' calls, and typed text is often a password
+//  (and a pairing code is a one-time secret). D104: the TV's kind of remote
+//  (`RemoteDriver`) decides how it pairs and what the strip offers.
 //
 
 import AppKit
@@ -16,13 +18,15 @@ import Observation
 @MainActor @Observable
 final class RemoteStripModel {
     /// An error's line offers Retry, or Pair… when only pairing again gets past it (`RemoteStrip.errorAction`).
-    enum State: Equatable { case unpaired, pairing, ready, error(String, RemoteStrip.ErrorAction) }
+    /// `codeEntry`: the TV shows a code for the person to type (a `.code` driver).
+    enum State: Equatable { case unpaired, pairing, codeEntry, ready, error(String, RemoteStrip.ErrorAction) }
 
     /// Nil until the key store has been read.
     private(set) var state: State?
     /// "Screenshot copied", for 2 s.
     private(set) var note: String?
     let host: String
+    let driver: RemoteDriver
 
     @ObservationIgnored private let remotes: TVRemotes
     /// The click or pairing on its way; nil when idle.
@@ -32,16 +36,17 @@ final class RemoteStripModel {
     /// Like `remote_pair`'s longest wait: the person walks to the TV.
     static let pairTimeout: Duration = .seconds(50)
 
-    init(remotes: TVRemotes, host: String) {
+    init(remotes: TVRemotes, host: String, driver: RemoteDriver) {
         self.remotes = remotes
         self.host = host
+        self.driver = driver
     }
 
     var sending: Bool { work != nil }
 
     /// From the key store alone; also the error line's Retry.
     func refresh() async {
-        state = await remotes.isPaired(host) ? .ready : .unpaired
+        state = await remotes.isPaired(host, driver: driver.id) ? .ready : .unpaired
     }
 
     func press(_ key: RemoteKey) { perform { try await $0.press(key) } }
@@ -72,23 +77,35 @@ final class RemoteStripModel {
         }
     }
 
-    /// The only path that lets the TV prompt; the person clicked Pair….
+    /// The only path that lets the TV prompt or show a code; the person clicked Pair….
     func pair() {
         guard work == nil else { return }
+        pairing(code: nil)
+    }
+
+    /// The code the TV shows, typed by the person: it finishes the pairing `pair()` started.
+    func pair(code: String) {
+        guard work == nil, state == .codeEntry, !code.isEmpty else { return }
+        pairing(code: code)
+    }
+
+    /// Cancelling the pairing's task takes the TV's call back; a code not typed is simply not sent.
+    func cancelPairing() {
+        if state == .pairing { work?.cancel() } else if state == .codeEntry { Task { await refresh() } }
+    }
+
+    private func pairing(code: String?) {
         state = .pairing
         work = Task {
             defer { work = nil }
             do {
-                _ = try await remotes.pair(host, timeout: Self.pairTimeout)
-                state = .ready
+                let outcome = try await remotes.pair(host, driver: driver.id, code: code, timeout: Self.pairTimeout)
+                if case .codeNeeded = outcome { state = .codeEntry } else { state = .ready }
             } catch {
                 if Task.isCancelled { await refresh() } else { state = Self.failed(error) }
             }
         }
     }
-
-    /// Cancelling the pairing's task takes the TV's call back.
-    func cancelPairing() { if state == .pairing { work?.cancel() } }
 
     /// The strip went away or shows another TV: nothing it started keeps running.
     func stop() {
@@ -102,7 +119,7 @@ final class RemoteStripModel {
         work = Task {
             defer { work = nil }
             do {
-                let value = try await remotes.withRemote(host, wait: false, body)
+                let value = try await remotes.withRemote(host, driver: driver.id, wait: false, body)
                 // Stopped meanwhile: the strip is gone or shows another TV.
                 if !Task.isCancelled { done(value) }
             } catch TVRemoteError.busy {

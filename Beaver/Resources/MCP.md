@@ -225,8 +225,8 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `scheme_build` | Build a deep link into a Zapp app (Scheme Generator): open, present, web page, layout, X-Ray, native and plugin hosts, with the app's scheme from its storage; fill the form on screen, copy it, save its QR code |
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
-| `remote_status` | Whether a TV can be driven like its remote (LG webOS so far): reachable, paired, and once paired its model, OS version, foreground app, `capabilities`, the key names; `apps: true` adds the installed apps. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected LG TV app and paired TV. Never pairs |
-| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts; the key goes to the Keychain. "Already paired" when it is; `timeoutMs` up to 50000 |
+| `remote_status` | Whether a TV can be driven like its remote (LG webOS so far): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app, `capabilities`, the key names; `apps: true` adds the installed apps. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected LG TV app and paired TV. Never pairs |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (with no field focused the TV takes it silently). The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV; `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
@@ -495,8 +495,8 @@ Developer Mode isn't needed.
    `foregroundApp` or take a screenshot.
 7. "Busy": another call or a click in Beaver holds the TV — call again in a
    moment. "Runs on this Mac": that device is a simulator or a local build,
-   not a TV; pass the TV's `host`. "Is iOS 18; Beaver drives LG TVs only so
-   far": the device isn't an LG TV; pass an LG TV's `host`.
+   not a TV; pass the TV's `host`. "Is iOS 18, which has no TV remote in
+   Beaver": the device is no kind of TV Beaver drives; pass a TV's `host`.
 
 ### toolboxes — use what the app offers beyond commands
 

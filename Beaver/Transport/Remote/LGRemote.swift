@@ -11,13 +11,13 @@
 //  frames.
 //
 
-import CryptoKit
 import Foundation
 import ImageIO
-import Synchronization
 
-actor LGRemote: TVRemote {
+actor LGRemote: RemoteConnection {
     nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .screenshot]
+    /// LG's names are the neutral ones (OK is ENTER on the wire, `press`): every key.
+    nonisolated let keys: [RemoteKey] = RemoteKey.allCases
 
     static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
     static let screenshotLimit = 10 << 20
@@ -29,7 +29,7 @@ actor LGRemote: TVRemote {
     static let infoTimeout = Duration.seconds(5)
 
     private let host: String
-    private let keys: any RemoteKeyStore
+    private let credentials: any RemoteKeyStore
     private let urls: @Sendable (String) -> [URL]
     /// The budget for getting ready (`readyTimeout`), or for a probe.
     private let connectTimeout: Duration
@@ -66,7 +66,7 @@ actor LGRemote: TVRemote {
          connectTimeout: Duration = LGRemote.readyTimeout, requestTimeout: Duration = .seconds(10),
          registerTimeout: Duration = .seconds(5), infoTimeout: Duration = LGRemote.infoTimeout) {
         self.host = host
-        self.keys = keys
+        credentials = keys
         self.urls = urls
         self.connectTimeout = connectTimeout
         self.requestTimeout = requestTimeout
@@ -93,15 +93,9 @@ actor LGRemote: TVRemote {
         credential?.certSHA256 == nil ? urls : urls.filter { $0.scheme == "wss" }
     }
 
-    /// The TLS rule (trust on first use): the hash to store with the key,
-    /// nil when there's nothing new to store (plain `ws`, or the same
-    /// certificate); a different certificate throws before anything is sent.
-    // ponytail: §8 item 8 — if LG's certificates aren't stable per TV, drop this rule (and the stored hash).
+    /// The TLS rule, shared with other drivers since D104 (`RemoteTLS`).
     static func checkCertificate(stored: String?, presented: String?, host: String) throws -> String? {
-        guard let presented else { return nil }
-        guard let stored else { return presented }
-        guard stored == presented else { throw TVRemoteError.certificateChanged(host: host) }
-        return nil
+        try RemoteTLS.checkCertificate(stored: stored, presented: presented, host: host)
     }
 
     /// The TV names its own interface in the key socket's address, which may
@@ -278,7 +272,7 @@ actor LGRemote: TVRemote {
     /// stored key was accepted without a prompt.
     func pair(until deadline: ContinuousClock.Instant) async throws -> Bool {
         closeSockets()
-        let credential = keys.load(host)
+        let credential = credentials.load(host)
         let remaining = ContinuousClock.now.duration(to: deadline)
         guard remaining > .zero else { throw TVRemoteError.pairingTimedOut(host: host) }
         try await openMain(credential, by: min(readyDeadline(), deadline))
@@ -291,12 +285,17 @@ actor LGRemote: TVRemote {
         }
     }
 
+    /// LG pairs with a prompt, never a code: `TVRemotes` refuses a code before it gets here.
+    func pair(code: String?, until deadline: ContinuousClock.Instant) async throws -> PairStep {
+        .paired(already: try await pair(until: deadline))
+    }
+
     /// Nil when the TV answers on a remote port (opens a socket and closes it, registers nothing); else why it
     /// doesn't, as `connectError` says it — Beaver's own missing Local Network access included.
     func probe() async -> TVRemoteError? {
         let deadline = readyDeadline()
         var failure: any Error = URLError(.timedOut)
-        for url in Self.candidates(urls(host), credential: keys.load(host)) {
+        for url in Self.candidates(urls(host), credential: credentials.load(host)) {
             let left = ContinuousClock.now.duration(to: deadline)
             guard left > .zero else { break }
             do {
@@ -328,7 +327,7 @@ actor LGRemote: TVRemote {
     /// Connects and registers with the stored key, by `deadline`; without a key, nothing is sent.
     private func ensureConnected(by deadline: ContinuousClock.Instant) async throws {
         guard main == nil else { return }
-        guard let credential = keys.load(host) else { throw TVRemoteError.notPaired(host: host) }
+        guard let credential = credentials.load(host) else { throw TVRemoteError.notPaired(host: host) }
         // The hold's budget is spent: a connection that dropped stays closed until the next call.
         guard ContinuousClock.now < deadline else { throw closedError }
         try await openMain(credential, by: deadline)
@@ -416,7 +415,7 @@ actor LGRemote: TVRemote {
                     // The TV was reset and prompts for a key it no longer knows: let go
                     // at once, so the prompt flashes this once and never again.
                     closeSockets()
-                    keys.remove(host)
+                    credentials.remove(host)
                     throw TVRemoteError.notPaired(host: host)
                 }
                 prompted = true
@@ -434,7 +433,7 @@ actor LGRemote: TVRemote {
             throw TVRemoteError.refused(what: "the registration", text: "the TV sent no client key")
         }
         let updated = RemoteCredential(driver: "lg", clientKey: key, certSHA256: hash ?? credential?.certSHA256)
-        if updated != credential { keys.save(updated, for: host) }
+        if updated != credential { credentials.save(updated, for: host) }
     }
 
     /// Part of getting ready: the request and the socket both by `deadline`.
@@ -627,87 +626,4 @@ actor LGRemote: TVRemote {
         + "+59aFNwYDyjQgKk3auukd7pcegmE2CzPCa0bJ0ZsRAcKkCTJrWo5iDzNhMBWRyaMOv5zWSrthlf7G128qvIlpMT0YNY+n/FaOHE73uLrS/g7swl3/qH/BGFG2Hu4"
         + "RlL48eb3lLKqTt2xKHdCs6Cd4RMfJPYnzgvI4BNrFUKsjkcu+WD4OO2A27Pq1n50cMchmcaXadJhGrOqH5YmHdOCj5NSHzJYrsW0HPlpuAx/ECMeIZYDh6RMqaFM"
         + "2DXzdKX9NmmyqzJ3o/0lkk/N97gfVRLW5hA29yeAwaCViZNCP8iC9aO0q9fQojoa7NQnAtw=="
-}
-
-/// The remote's own URLSession delegate. It accepts the TV's certificate
-/// (LGE's own chain, CN "LGE TV SSG": it matches no host and no trust store)
-/// for this host only — never process-wide — once the certificate rule
-/// passes, and tells `open` when a WebSocket opened.
-private final class SessionDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
-    private struct State {
-        var opening: [Int: CheckedContinuation<Void, any Error>] = [:]
-        /// The SHA-256 of the last certificate this host presented.
-        var presented: String?
-        /// The last handshake was refused by the certificate rule.
-        var rejected = false
-    }
-    private let state = Mutex(State())
-    private let host: String
-    private let keys: any RemoteKeyStore
-
-    init(host: String, keys: any RemoteKeyStore) {
-        self.host = host
-        self.keys = keys
-    }
-
-    var presented: String? { state.withLock { $0.presented } }
-
-    func takeRejected() -> Bool { state.withLock { s in defer { s.rejected = false }; return s.rejected } }
-
-    /// Starts `task` and returns once its WebSocket is open; throws its error, or `URLError(.timedOut)`.
-    func open(_ task: URLSessionWebSocketTask, timeout: Duration) async throws {
-        let id = task.taskIdentifier
-        let timer = Task { [weak self] in
-            try await Task.sleep(for: timeout)
-            self?.finish(id, URLError(.timedOut))
-            task.cancel()
-        }
-        defer { timer.cancel() }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                state.withLock { $0.opening[id] = continuation }
-                task.resume()
-            }
-        } onCancel: {
-            finish(id, CancellationError())
-            task.cancel()
-        }
-    }
-
-    private func finish(_ id: Int, _ error: (any Error)?) {
-        guard let continuation = state.withLock({ $0.opening.removeValue(forKey: id) }) else { return }
-        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-    }
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        finish(webSocketTask.taskIdentifier, nil)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        finish(task.taskIdentifier, error ?? URLError(.networkConnectionLost))
-    }
-
-    /// Never followed: the TV names its picture's address, and a redirect would take Beaver elsewhere.
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
-              RemoteHost.normalize(space.host) == host,
-              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
-        else { return completionHandler(.performDefaultHandling, nil) }
-        let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
-        do {
-            _ = try LGRemote.checkCertificate(stored: keys.load(host)?.certSHA256, presented: hash, host: host)
-            state.withLock { $0.presented = hash }
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } catch {
-            state.withLock { $0.rejected = true }
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
-    }
 }
