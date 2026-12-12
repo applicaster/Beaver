@@ -12,6 +12,25 @@ does the same for a manual release.
 
 ## [Unreleased]
 
+## [4.27.0] - 2026-12-12
+
+### Changed
+- **Agents pick Beaver's tools over the app's own for the same job.** The
+  app's X-Ray toolboxes also read logs, change storage and run commands.
+  Beaver now tells agents which tool to use, right where they choose:
+  - `toolboxes_list` marks each overlapping tool with Beaver's own and when
+    the app's is the right one: `logs.tail` only for logs from before the
+    app connected, `storage.set` for a value with spaces;
+  - `tools_call` suggests Beaver's call next (`logs_query`, or
+    `storage_snapshot` so the Storages tab sees a change);
+  - `storage_set`, refusing a value with spaces, shows the exact
+    `tools_call(storage.set …)` that sends it;
+  - the MCP instructions state the rule.
+
+## [4.26.1] - 2026-12-12
+
+No user-facing changes.
+
 ## [4.26.0] - 2026-12-12
 
 ### Added
@@ -1086,7 +1105,7 @@ end-to-end. No code-visible changes versus 1.0.0.
 
 Initial Beaver release. See `DECISIONS.md` D1–D20 for the design history.
 
-[Unreleased]: https://github.com/applicaster/Beaver/compare/4.26.0...HEAD
+[Unreleased]: https://github.com/applicaster/Beaver/compare/4.27.0...HEAD
 [2.0.1]: https://github.com/applicaster/Beaver/releases/tag/2.0.1
 [2.0.0]: https://github.com/applicaster/Beaver/releases/tag/2.0.0
 [1.0.2]: https://github.com/applicaster/Beaver/releases/tag/1.0.2

@@ -3640,3 +3640,45 @@ D91 (Beaver #57) stays rejected.
   while the app's JS runs — no Home, no TV keyboard, no launching — and an
   SDK release plus app rebuilds; kept as a possible driver for TVs with no
   network remote).
+
+## D102. A Debug build never updates itself
+
+**Status:** Accepted (2026-09-30; merged 2026-12-12). Amends D13.
+
+- **Decision:** in Debug (`#if DEBUG`) `BeaverApp` creates Sparkle's
+  controller with `startingUpdater: false` and skips the launch check. No
+  scheduled check, no background download, no install on quit; Beaver →
+  Check for Updates… stays disabled. Release is unchanged.
+- **Why:** a Debug build carries the project's `MARKETING_VERSION`, which
+  is behind the newest release as soon as CI tags one. On 2026-09-30 a
+  4.20.0 Debug build found 4.20.1, replaced
+  `DerivedData/…/Debug/Beaver.app` with the signed release and relaunched:
+  every device dropped and the change under test was gone.
+- **Alternatives:** `updater.automaticallyChecksForUpdates = false` in
+  Debug (Sparkle saves it in user defaults, and Debug and Release share the
+  bundle ID, so it would turn off updates for the installed release too);
+  a Debug-only `SUEnableAutomaticChecks = NO` (a value already saved in
+  user defaults wins over Info.plist, and the launch check ignores it).
+
+## D103. Beaver's tools first when an app toolbox does the same job
+
+**Status:** Accepted (2026-09-30; merged 2026-12-12).
+
+- **Decision:** X-Ray's native toolboxes overlap Beaver's own tools:
+  - `logs.tail` / `logs.facets` overlap `logs_query` / `logs_facets`;
+  - `storage.*` overlaps `storage_snapshot` / `storage_set` / `storage_delete`;
+  - `console.*` overlaps `commands_send`;
+  - `app.info` / `build.plugins` overlap `app_info`.
+
+  Beaver's are the default: they cover the whole session, check that a change applied, journal it, and show it to the user. The app's are right in two cases:
+  - its logs from before it connected (its in-memory buffer);
+  - a storage value with spaces or line breaks (the command channel splits on spaces; the toolbox takes JSON).
+- **Where it's said:** where the agent chooses, not only up front.
+  - `ToolboxTools.beaverAlternative` adds a "↳ Beaver: …" line under each overlapping tool in `toolboxes_list(toolbox:)`, and the overview gets a one-line rule.
+  - `beaverNext` puts Beaver's call first in `tools_call`'s `Next:` (`storage_snapshot` after `storage.set`, so the Storages tab sees it).
+  - `storage_set`'s whitespace refusal spells out the `tools_call(storage.set …)` that sends it.
+  - The MCP instructions carry the rule in two sentences, and MCP.md's toolboxes recipe the details.
+- **Why:** the names nearly match (`logs.facets` / `logs_facets`), and an agent reaches for what it sees. The app's buffer has no ids or links, and a change made through a toolbox doesn't show in Beaver until storage is read again.
+- **Alternatives:**
+  - hiding the overlapping tools from `toolboxes_list`: loses the two cases where they're the right one;
+  - instructions only: read once, forgotten by the time of the call.

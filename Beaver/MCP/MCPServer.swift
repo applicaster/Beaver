@@ -21,6 +21,9 @@ public struct MCPServer: Sendable {
         to commands_send, commands_list and storage changes. Or set a default with devices_set_default. Apps built with quick-brick-xray's \
         native sink also offer toolboxes (storage, app, debugfeatures, React ones): list them with \
         toolboxes_list and run one with tools_call; deviceId "beaver" reaches Beaver's own tools the same way. \
+        For logs, storage and commands use Beaver's own tools (logs_query, storage_snapshot, storage_set, \
+        commands_send): they cover the whole session, check the app applied a change and show it to the user. \
+        The app's logs.* only add what it logged before connecting; its storage.set sends values with spaces. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
         sends logs. A TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))) can be driven like its remote (keys, \
         text, apps, a screenshot) with the remote_* tools; pair it once with remote_pair: someone accepts the \
