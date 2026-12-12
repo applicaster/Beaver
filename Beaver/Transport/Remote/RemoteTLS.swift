@@ -106,4 +106,11 @@ final class SessionDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
+
+    /// `bytes(for:)` asks the task, never the session, about the TV's certificate: the same rule (an https download
+    /// otherwise fails as an untrusted certificate).
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
 }
