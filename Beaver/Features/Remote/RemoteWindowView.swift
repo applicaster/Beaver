@@ -117,7 +117,8 @@ struct RemoteWindowView: View {
             Menu {
                 if let tv {
                     Button("Rename…") { editing = .rename(tv) }
-                    Button("Change Address…") { editing = .move(tv) }
+                    // A simulator's address is its UDID, which never changes (D106).
+                    if RemoteHost.simulatorUDID(tv.host) == nil { Button("Change Address…") { editing = .move(tv) } }
                     Divider()
                     Button("Forget…", role: .destructive) { forgetting = tv }
                 }
@@ -237,7 +238,8 @@ struct RemoteTVSheet: View {
 
     private var hint: String? {
         switch edit {
-        case .add: "Turn the TV on. Beaver asks it what kind of TV it is; nothing shows on its screen."
+        case .add: "Turn the TV on. Beaver asks it what kind of TV it is; nothing shows on its screen. "
+            + "A tvOS simulator on this Mac goes by its UDID."
         case .rename: nil
         case .move: "The TV stays paired. A fixed address in the router saves doing this again."
         }

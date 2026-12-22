@@ -172,7 +172,7 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         case .nameTaken(let name, let host):
             "\"\(TVText.clean(name))\" already means the TV at \(host). Choose another name."
         case .badName(let name):
-            "\"\(TVText.clean(name))\" can't be a TV's name: at most \(SavedTV.nameLimit) characters, and not an IP address."
+            "\"\(TVText.clean(name))\" can't be a TV's name: at most \(SavedTV.nameLimit) characters, and not an IP address or a simulator's UDID."
         }
     }
 

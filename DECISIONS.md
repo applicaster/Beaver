@@ -4103,9 +4103,9 @@ dropped click) and D104 (no new tool).
 no remote") and D104 ("the simulator isn't supported"). D105 is the TV
 Remote window; the two ship together.
 
-- **Decision:** the six `remote_*` tools and the remote strip drive an app
-  that runs in a tvOS simulator on this Mac, through the Apple TV driver
-  (D104). A simulator's address is its **UDID**: `host:
+- **Decision:** the six `remote_*` tools, the remote strip and the TV
+  Remote window (D105) drive an app that runs in a tvOS simulator on this
+  Mac, through the Apple TV driver (D104). A simulator's address is its **UDID**: `host:
   "<the simulator's UDID>"`, the same string `xcrun simctl` takes. A
   session whose app runs in a tvOS simulator gets that UDID as its `host`
   by itself, so `deviceId` and the strip work with nothing to pass. No new
@@ -4184,7 +4184,9 @@ Remote window; the two ship together.
     means that simulator), and **Forget** deletes its key. Its kind is
     always the Apple TV's: saving it as another kind is refused, and
     nothing is probed. **Change Address…** to or from a UDID is refused:
-    a UDID never changes, and a simulator's key is for that simulator.
+    a UDID never changes, and a simulator's key is for that simulator. A
+    UDID is no TV's name either, whether that simulator is on the list or
+    not: a name would then take `host: "<UDID>"` away from the simulator.
   - **What a simulator's remote can't do names `simctl` instead.** No
     screenshot (`xcrun simctl io <udid> screenshot`), no close (`xcrun
     simctl terminate <udid> <bundle id>`), and no app list: the simulator
@@ -4209,7 +4211,9 @@ Remote window; the two ship together.
   behave the same); an app built with quick-brick-xray in the simulator
   and the Log feed's strip in the running app (the tie was checked with a
   program that opens a socket the same way, not through Beaver's own
-  server); Xcode's cloned test simulators and SwiftUI previews.
+  server); a simulator driven from the TV Remote window, or by a name
+  saved for it (tests only); Xcode's cloned test simulators and SwiftUI
+  previews.
 - **Alternatives:** asking the app (a `simulatorUDID` in the handshake:
   an SDK release and app rebuilds, and the app's word instead of the
   kernel's); "the only booted tvOS simulator" (wrong as soon as someone

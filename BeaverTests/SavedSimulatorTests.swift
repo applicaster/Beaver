@@ -23,6 +23,10 @@ struct SavedSimulatorTests {
         #expect(saved.driver == "appletv")
         #expect(await remotes.address(ofTV: "sim") == Self.udid.lowercased())
         #expect(await remotes.tvs().map(\.title) == ["Sim"])
+        // Its model is the whole of its title: no "Apple" in front of a simulator someone named.
+        #expect(SavedTV(host: Self.udid.lowercased(), driver: "appletv", model: "Living Room (tvOS simulator)").kind
+                == "Living Room (tvOS simulator)")
+        #expect(SavedTV(host: Self.tv, driver: "appletv", model: "Living Room").kind == "Apple Living Room")
         // The UDID decides before the session's platform and the saved kind (D106), in either case.
         #expect(try await remotes.driver(for: Self.udid, platform: "lg_tv", explicit: nil)?.id == "appletv")
         #expect(try await remotes.driver(for: Self.udid.lowercased(), platform: nil, explicit: nil)?.id == "appletv")
@@ -38,9 +42,9 @@ struct SavedSimulatorTests {
         await #expect(throws: TVRemoteError.nameTaken("Sim", host: Self.udid.lowercased())) {
             try await remotes.save(Self.tv, name: "Sim", driver: "lg")
         }
-        // A UDID as a TV's name would send that TV's keys to the simulator, or the other way round.
-        await #expect(throws: TVRemoteError.nameTaken(Self.udid, host: Self.udid.lowercased())) {
-            try await remotes.save(Self.tv, name: Self.udid, driver: "lg")
+        // A UDID as a TV's name would take `host: "<UDID>"` away from the simulator, on the list or not.
+        for udid in [Self.udid, Self.udid.lowercased(), "5F0B9C2E-6A1D-4E0B-9C2E-6A1D4E0B9C2E"] {
+            await #expect(throws: TVRemoteError.badName(udid)) { try await remotes.save(Self.tv, name: udid, driver: "lg") }
         }
         #expect(await remotes.tvs().map(\.driver).sorted() == ["appletv", "lg"])
     }

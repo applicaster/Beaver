@@ -219,7 +219,10 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    Choose another TV in the menu at the top: only
    that one reacts. A TV without a name is called by its model ("LG
    32SQ780S-WY at <IP>") once it has paired in 4.28.0 or later. ⋯ → **Change Address…** keeps the pairing, **Forget…**
-   deletes it. The pin keeps the window above others. Agents: `remote_status`
+   deletes it. The pin keeps the window above others. A tvOS simulator
+   paired in 20 is on the list too, as "<its name> (tvOS simulator) at
+   <UDID>": **Rename…** and **Forget…** work for it, and there is no
+   **Change Address…**. Agents: `remote_status`
    lists the same TVs by name, and `remote_press(host: "<name>", keys:
    ["OK"])` presses OK on that one.
 
@@ -274,7 +277,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV only launches); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
 | `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV; a Samsung TV and an Apple TV answer what to use instead |
-| `remote_tv` | Change Beaver's list of TVs (the TV Remote window shows it): `save` adds or names one, `move` gives it a new address and keeps its pairing, `forget` removes it and deletes its key. `host` is required: never the connected app's TV by default. Nothing shows on the TV |
+| `remote_tv` | Change Beaver's list of TVs (the TV Remote window shows it): `save` adds or names one, `move` gives it a new address and keeps its pairing (not a simulator: its UDID never changes), `forget` removes it and deletes its key. `host` is required: never the connected app's TV by default. Nothing shows on the TV |
 | `beaver_guide` | These recipes, by topic |
 
 Conventions: omitting `sessionId` means the live session (with several
@@ -622,7 +625,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
     the `simctl` command that does it. "Can't tell in which simulator": the
     app reaches Beaver through another process (a proxy), so pass the UDID
     as `host`. "Can't reach the tvOS simulator": it isn't booted, or the
-    UDID is wrong.
+    UDID is wrong. A paired simulator is on Beaver's list of TVs: name it
+    with `remote_tv(action: "save", host: "<UDID>", name: "Sim")`, and
+    `remote_tv(action: "forget", host: "<UDID>")` removes one that was
+    deleted. Its address can't be moved.
 
 ### toolboxes — use what the app offers beyond commands
 

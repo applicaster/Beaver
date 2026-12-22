@@ -25,6 +25,7 @@ public struct SavedTV: Codable, Sendable, Equatable, Identifiable {
     public var kind: String {
         let kind = RemoteDriver.known(driver)?.name ?? "TV"
         guard let model else { return kind }
+        if RemoteHost.simulatorUDID(host) != nil { return model }  // "Living Room (tvOS simulator)" is the whole of it (D106)
         let brand = kind.replacingOccurrences(of: " TV", with: "")
         return model.localizedCaseInsensitiveContains(brand) ? model : "\(brand) \(model)"  // "AppleTV14,1" says it itself
     }
@@ -32,10 +33,12 @@ public struct SavedTV: Codable, Sendable, Equatable, Identifiable {
     static let nameLimit = 60
 
     /// One trimmed line; nil when nothing is left. An IP address isn't a name: it would send keys to another TV than it says.
+    /// Nor is a simulator's UDID, on the list or not: a UDID always means that simulator (D106).
     static func cleaned(_ name: String) throws -> String? {
         let line = name.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         // As a tool's `host` would be read: "http://192.168.1.68:3000" is that address too.
-        guard line.count <= nameLimit, !RemoteHost.isIP(RemoteHost.normalize(line) ?? line) else {
+        let address = RemoteHost.normalize(line) ?? line
+        guard line.count <= nameLimit, !RemoteHost.isIP(address), RemoteHost.simulatorUDID(address) == nil else {
             throw TVRemoteError.badName(line)
         }
         return line.isEmpty ? nil : line

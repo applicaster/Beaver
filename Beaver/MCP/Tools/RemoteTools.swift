@@ -684,9 +684,9 @@ enum RemoteTools {
         destructiveHint: true,
         inputSchema: ToolSchema.object([
             "action": ToolSchema.string("What to do.", oneOf: ["save", "move", "forget"]),
-            "host": ToolSchema.string("The TV: its name on Beaver's list, or its IP address or host name. Never guessed from the connected app."),
+            "host": ToolSchema.string("The TV: its name on Beaver's list, or its IP address or host name (a tvOS simulator: its UDID). Never guessed from the connected app."),
             "name": ToolSchema.string("save: what to call it, e.g. \"Living room\"; one TV per name, at most 60 characters. \"\" removes the name."),
-            "newHost": ToolSchema.string("move: its new IP address or host name."),
+            "newHost": ToolSchema.string("move: its new IP address or host name. Not for a simulator: its UDID never changes."),
             "driver": driverSchema,
         ], required: ["action", "host"])
     ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
@@ -743,7 +743,8 @@ enum RemoteTools {
     private static func listed(_ tv: SavedTV, paired: Bool, summary: String) -> ToolResult {
         ToolResult(summary: summary,
                    structured: ["host": .string(tv.host), "name": JSON(tv.name), "model": JSON(tv.model), "driver": .string(tv.driver), "paired": .bool(paired)],
-                   next: [paired ? example("remote_status", tv.host) : example("remote_pair", tv.host) + " while someone is at the TV"])
+                   next: [paired ? example("remote_status", tv.host) : example("remote_pair", tv.host)
+                       + (RemoteHost.simulatorUDID(tv.host) == nil ? " while someone is at the TV" : ": its code comes up on the simulator's screen")])
     }
 
     // MARK: Helpers
