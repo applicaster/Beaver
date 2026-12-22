@@ -725,11 +725,11 @@ actor AppleTVRemote: RemoteConnection {
 
     /// The addresses of a host name, by `deadline`; `getaddrinfo` itself may go on past it, on a thread of its own.
     private static func addresses(of name: String, by deadline: ContinuousClock.Instant) async -> [String] {
-        let once = Mutex(false)
+        let waiting = Mutex<CheckedContinuation<[String], Never>?>(nil)
         return await withCheckedContinuation { done in
-            @Sendable func finish(_ found: [String]) {
-                if !once.withLock({ let was = $0; $0 = true; return was }) { done.resume(returning: found) }
-            }
+            waiting.withLock { $0 = done }
+            // A closure, not a local function: see `CompanionConnection.started`.
+            let finish: @Sendable ([String]) -> Void = { found in waiting.withLock { $0.take() }?.resume(returning: found) }
             DispatchQueue.global().async {
                 var hints = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
                 hints.ai_socktype = SOCK_STREAM

@@ -72,10 +72,13 @@ actor CompanionConnection {
     }
 
     private static func started(_ connection: NWConnection, by deadline: ContinuousClock.Instant) async throws(Failure) -> CompanionConnection {
-        let once = Mutex(false)
+        // The first of ready, failed and the deadline takes the continuation (as `TVBridge.pong` does). `finish` is a
+        // closure and not a local function: a task that captured the function would capture the lock by reference.
+        let waiting = Mutex<CheckedContinuation<Result<Void, Failure>, Never>?>(nil)
         let result: Result<Void, Failure> = await withCheckedContinuation { done in
-            @Sendable func finish(_ result: Result<Void, Failure>) {
-                guard !once.withLock({ let was = $0; $0 = true; return was }) else { return }
+            waiting.withLock { $0 = done }
+            let finish: @Sendable (Result<Void, Failure>) -> Void = { result in
+                guard let done = waiting.withLock({ $0.take() }) else { return }
                 if case .failure = result { connection.cancel() }
                 done.resume(returning: result)
             }
