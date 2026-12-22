@@ -105,6 +105,16 @@ struct SamsungRemoteTests {
         #expect(text.contains("256 KB"))
         #expect(started.duration(to: .now) < .seconds(3))
 
+        // Something else's web server on that port: no TV refused Beaver, so "nothing answers" stays.
+        let other = FakeRemoteDriver.Log()
+        other.update { $0.answers = false }
+        let remotes = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [
+            .samsung(endpoints: { [endpoints = tv.endpoints] _ in endpoints }), FakeRemoteDriver.driver(id: "samsung-nobody", log: other),
+        ])
+        await #expect(throws: TVRemoteError.noneAnswers(host: Self.host, drivers: ["samsung", "samsung-nobody"])) {
+            try await remotes.pair(Self.host, timeout: .seconds(5))
+        }
+
         let gone = try await FakeSamsungTV.start()
         let endpoints = gone.endpoints
         gone.stop()

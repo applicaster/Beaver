@@ -15,11 +15,21 @@ struct AndroidRemoteTests {
     private static func remote(_ fake: FakeADB, _ keys: MemoryRemoteKeyStore, ready: Duration = .seconds(5),
                                requestTimeout: Duration = .seconds(5), textLimit: Int = AndroidRemote.textLimit,
                                screenshotLimit: Int = AndroidRemote.screenshotLimit, info: Duration = .seconds(5),
-                               idleLimit: Duration = .seconds(60)) -> AndroidRemote {
+                               idleLimit: Duration = .seconds(60), waits: Duration = .seconds(30)) -> AndroidRemote {
         AndroidRemote(host: host, keys: keys, port: fake.port,
                       timing: RemoteDriver.Timing(ready: ready, info: info, probe: .seconds(3)),
                       requestTimeout: requestTimeout, textLimit: textLimit, screenshotLimit: screenshotLimit,
-                      idleLimit: idleLimit)
+                      idleLimit: idleLimit, waitsForSignIn: waits)
+    }
+
+    /// A registry that has to probe: the fake's driver, and a kind of remote that is never there.
+    private static func registry(_ fake: FakeADB, _ keys: MemoryRemoteKeyStore = MemoryRemoteKeyStore(),
+                                 waits: Duration = .seconds(30)) -> TVRemotes {
+        let nobody = FakeRemoteDriver.Log()
+        nobody.update { $0.answers = false }
+        return TVRemotes(keys: keys, drivers: [FakeRemoteDriver.driver(id: "adb-nobody", log: nobody),
+                                               .androidTV(port: fake.port, waitsForSignIn: waits)],
+                         readyTimeout: .seconds(30))
     }
 
     private static let screencap = "screencap -p 2>/dev/null"
@@ -207,18 +217,147 @@ struct AndroidRemoteTests {
         #expect(!fake.packets.contains { $0.command != ADBPacket.cnxn })
     }
 
-    @Test("A probe is one CNXN and nothing else; a closed port is noRemote")
+    @Test("A probe is one CNXN and nothing else, its connection closed once nobody signs in on it; a closed port is noRemote")
     func probeShowsNothing() async throws {
         let fake = try await FakeADB.start()
         defer { fake.stop() }
         let keys = MemoryRemoteKeyStore()
-        #expect(await Self.remote(fake, keys).probe() == nil)
+        #expect(await Self.remote(fake, keys, waits: .milliseconds(200)).probe() == nil)
         try await until { fake.hangUps == 1 }
         #expect(fake.packets.map(\.command) == [ADBPacket.cnxn])
         #expect(fake.publicKeys.isEmpty)
         await fake.stopListening()
         #expect(await Self.remote(fake, keys).probe() == .noRemote(host: Self.host, driver: "androidtv"))
         #expect(TVRemoteError.noRemote(host: Self.host, driver: "androidtv").localizedDescription.contains("port 5555"))
+    }
+
+    // MARK: - One connection from the probe to the sign-in
+
+    @Test("Pairing with no driver named signs in on the connection the probe opened: a TV that serves only its first one pairs")
+    func pairingUsesTheProbesConnection() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.serves = 1
+        fake.dialog = .acceptAlways(after: .milliseconds(50))
+        let keys = MemoryRemoteKeyStore()
+        let outcome = try await Self.registry(fake, keys).pair(Self.host, timeout: .seconds(60))
+        #expect(outcome == .paired(RemoteInfo(driver: "androidtv", host: Self.host, model: "SHIELD Android TV", osVersion: "Android 11")))
+        #expect(keys.load(Self.host)?.driver == "androidtv")
+        #expect(fake.connections == 1)
+        #expect(fake.greetings == 1)
+        #expect(fake.publicKeys.count == 1)
+        #expect(fake.problems.isEmpty)
+    }
+
+    @Test("A probe, then a separate pairing or command within the wait: still the probe's connection")
+    func aLaterCallUsesTheProbesConnection() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.serves = 1
+        fake.dialog = .acceptAlways(after: .milliseconds(50))
+        let remotes = Self.registry(fake, Self.unpaired())
+        #expect(await remotes.detect(Self.host).map(\.id) == ["androidtv"])
+        guard case .paired = try await remotes.pair(Self.host, driver: "androidtv", timeout: .seconds(30)) else { Issue.record("not paired"); return }
+        #expect(fake.connections == 1 && fake.greetings == 1)
+
+        let known = try await FakeADB.start()
+        defer { known.stop() }
+        known.serves = 1
+        let paired = Self.registry(known, try Self.paired(known))
+        #expect(await paired.unreachableReason(Self.host) == nil)
+        try await paired.withRemote(Self.host) { try await $0.press(.ok) }
+        #expect(known.commands == ["input keyevent 23"])
+        #expect(known.connections == 1 && known.greetings == 1)
+    }
+
+    @Test("A probe nobody follows lets go of its connection after the wait; a later pairing opens a new one")
+    func anUnfollowedProbeLetsGo() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.dialog = .acceptAlways(after: .milliseconds(50))
+        let remote = Self.remote(fake, Self.unpaired(), waits: .milliseconds(200))
+        #expect(await remote.probe() == nil)
+        try await until { fake.hangUps == 1 }
+        #expect(fake.connections == 1)
+        #expect(try await remote.pair(code: nil, until: Self.deadline(.seconds(10))) == .paired(already: false))
+        #expect(fake.connections == 2)
+    }
+
+    @Test("A second probe while a connection waits opens none, and the first keeps waiting")
+    func aSecondProbeOpensNothing() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        let remotes = Self.registry(fake)
+        #expect(await remotes.detect(Self.host).map(\.id) == ["androidtv"])
+        #expect(await remotes.unreachableReason(Self.host, driver: "androidtv") == nil)
+        #expect(fake.connections == 1 && fake.greetings == 1)
+        #expect(fake.hangUps == 0)
+    }
+
+    @Test("A waiting connection the TV closed meanwhile: pairing signs in on a new one")
+    func aStaleWaitingConnection() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.dialog = .acceptAlways(after: .milliseconds(50))
+        let remote = Self.remote(fake, Self.unpaired())
+        #expect(await remote.probe() == nil)
+        fake.dropConnections()
+        #expect(try await remote.pair(code: nil, until: Self.deadline(.seconds(10))) == .paired(already: false))
+        #expect(fake.connections == 2)
+        #expect(fake.publicKeys.count == 1)
+    }
+
+    @Test("A TV that hangs up on its dialog on the probe's connection isn't asked again: one public key a call")
+    func aHangUpOnTheProbesConnection() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.dialog = .close
+        let remote = Self.remote(fake, Self.unpaired())
+        #expect(await remote.probe() == nil)
+        await #expect(throws: TVRemoteError.unreachable(host: Self.host, reason: "the TV closed the connection")) {
+            try await remote.pair(code: nil, until: Self.deadline(.seconds(10)))
+        }
+        #expect(fake.publicKeys.count == 1)
+        #expect(fake.connections == 1)
+    }
+
+    @Test("A TV without auth is signed in at once: a probe has nothing to keep waiting, and closes its connection")
+    func aNoAuthProbeKeepsNothing() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.profile = .noAuth
+        #expect(await Self.remote(fake, Self.unpaired()).probe() == nil)
+        try await until { fake.hangUps == 1 }
+    }
+
+    @Test("A port that takes the connection and closes it at once says so, from a status, a pairing and a save, whichever kind is named")
+    func aPortThatClosesAtOnce() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        fake.serves = 0
+        let closed = TVRemoteError.refused(
+            what: "the connection", text: "it accepts a connection on port \(fake.port) and closes it at once. On the TV turn Network "
+                + "debugging (Fire TV: ADB debugging) off and on, and check that no other computer's adb is connected to it")
+        #expect(await Self.remote(fake, Self.unpaired()).probe() == closed)
+        let remotes = Self.registry(fake)
+        #expect(await remotes.detect(Self.host).isEmpty)
+        #expect(await remotes.unreachableReason(Self.host, driver: "androidtv") == closed.localizedDescription)
+        #expect(await remotes.unreachableReason(Self.host) == closed.localizedDescription)
+        await #expect(throws: closed) { try await Self.registry(fake, Self.unpaired()).pair(Self.host, driver: "androidtv", timeout: .seconds(30)) }
+        await #expect(throws: closed) { try await remotes.pair(Self.host, timeout: .seconds(30)) }
+        await #expect(throws: closed) { try await remotes.save(Self.host) }
+        // A key the TV may still know stays.
+        let keys = try Self.paired(fake)
+        await #expect(throws: closed) { try await Self.remote(fake, keys).press(.ok) }
+        #expect(keys.load(Self.host) != nil)
+
+        let tools = try fake.tools(keys: MemoryRemoteKeyStore())
+        defer { tools.cleanUp() }
+        for tool in ["remote_status", "remote_pair"] {
+            let said = try await tools.call(tool, ["host": "127.0.0.1"]).text
+            #expect(said.contains("ADB debugging) off and on, and check that no other computer's adb is connected to it"), "\(said)")
+            #expect(!said.contains("nothing answers"), "\(said)")
+        }
     }
 
     // MARK: - The wire on old Android
@@ -1078,6 +1217,8 @@ final class FakeADB: Sendable {
         var publicKeys: [PublicKey] = []
         var problems: [String] = []
         var connections = 0
+        /// Connections it serves: every later one is closed at once, nothing sent.
+        var serves = Int.max
         /// Connections that ended without the fake closing them.
         var hangUps = 0
         var sentWrites = 0
@@ -1118,6 +1259,10 @@ final class FakeADB: Sendable {
         get { state.withLock { $0.dialog } }
         set { state.withLock { $0.dialog = newValue } }
     }
+    var serves: Int {
+        get { state.withLock { $0.serves } }
+        set { state.withLock { $0.serves = newValue } }
+    }
     func trust(_ modulus: Data) { state.withLock { $0.trusted.append(modulus) } }
     func untrustAll() { state.withLock { $0.trusted = [] } }
     func reply(_ command: String, _ reply: Reply) { state.withLock { $0.replies[command] = reply } }
@@ -1131,6 +1276,8 @@ final class FakeADB: Sendable {
     var echoes: Int { state.withLock { $0.echoes } }
 
     var packets: [Packet] { state.withLock { $0.packets } }
+    /// The CNXNs Beaver sent.
+    var greetings: Int { packets.filter { $0.command == ADBPacket.cnxn }.count }
     /// Without `exec:true`, Beaver's check of a kept connection: `noOps` counts those.
     var commands: [String] { state.withLock { $0.commands } }
     var noOps: Int { state.withLock { $0.noOps } }
@@ -1186,10 +1333,11 @@ final class FakeADB: Sendable {
     // MARK: Framing
 
     private func serve(_ c: NWConnection) {
-        let index = state.withLock { s in s.connections += 1; s.open.append(c); return s.connections }
+        let (index, served) = state.withLock { s in s.connections += 1; s.open.append(c); return (s.connections, s.connections <= s.serves) }
         let peer = Peer(c, index: index)
         c.stateUpdateHandler = { if case .failed = $0 { c.cancel() } }
         c.start(queue: queue)
+        guard served else { return c.cancel() }
         read(peer)
     }
 

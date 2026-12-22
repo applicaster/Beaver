@@ -19,6 +19,10 @@ actor AndroidRemote: RemoteConnection {
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases.filter { $0 != .exit }
 
     static let id = "androidtv"
+    // ponytail: 10 s. On a TV whose adbd stops serving after a dropped connection, a status call no pairing follows by then
+    // still drops one; raising it holds an unauthenticated connection open longer.
+    /// How long a connection a probe opened waits for the sign-in that follows, before it is closed.
+    static let waitsForSignIn = Duration.seconds(10)
     static let textLimit = 1 << 20, screenshotLimit = 32 << 20, clearCount = 200
 
     /// The label the TV lists the key under: `beaver@<this Mac's local host name>`. The local host name is already
@@ -39,6 +43,8 @@ actor AndroidRemote: RemoteConnection {
     private let textLimit: Int
     private let screenshotLimit: Int
     private let idleLimit: Duration
+    private let waitsForSignIn: Duration
+    private let room: ADBWaitingRoom
 
     private var link: ADBConnection?
     /// When `link` last answered: past `idleLimit` it is checked before a command goes out on it.
@@ -46,12 +52,13 @@ actor AndroidRemote: RemoteConnection {
     /// When getting ready must be done in the current hold (as `LGRemote`'s).
     private var holdReady: ContinuousClock.Instant?
 
-    /// `textLimit`, `screenshotLimit` and `idleLimit` (how long a kept connection may be idle before a command checks it)
-    /// are tests' seams.
+    /// `textLimit`, `screenshotLimit`, `idleLimit` (how long a kept connection may be idle before a command checks it) and
+    /// `waitsForSignIn` are tests' seams. `room`: the driver's, shared by the remotes it makes; a remote made alone has its own.
     init(host: String, keys: any RemoteKeyStore, port: UInt16 = 5555, timing: RemoteDriver.Timing,
          requestTimeout: Duration = .seconds(10), label: String = AndroidRemote.keyLabel,
          textLimit: Int = AndroidRemote.textLimit, screenshotLimit: Int = AndroidRemote.screenshotLimit,
-         idleLimit: Duration = .seconds(1)) {
+         idleLimit: Duration = .seconds(1), waitsForSignIn: Duration = AndroidRemote.waitsForSignIn,
+         room: ADBWaitingRoom = ADBWaitingRoom()) {
         self.host = host
         credentials = keys
         self.port = port
@@ -61,6 +68,8 @@ actor AndroidRemote: RemoteConnection {
         self.textLimit = textLimit
         self.screenshotLimit = screenshotLimit
         self.idleLimit = idleLimit
+        self.waitsForSignIn = waitsForSignIn
+        self.room = room
     }
 
     // MARK: - The pure parts
@@ -310,8 +319,9 @@ actor AndroidRemote: RemoteConnection {
 
     func beginHold() { holdReady = ContinuousClock.now.advanced(by: timing.ready) }
 
-    /// Signs in on a fresh connection with the stored key, or a new one; a TV that doesn't know it shows "Allow USB
-    /// debugging?" and is waited for until `deadline`. ADB pairs with a prompt: `code` never gets here.
+    /// Signs in with the stored key, or a new one, on the connection a probe left waiting or a new one (`open`). A TV that
+    /// doesn't know the key shows "Allow USB debugging?" and is waited for until `deadline`. ADB pairs with a prompt:
+    /// `code` never gets here.
     func pair(code: String?, until deadline: ContinuousClock.Instant) async throws -> PairStep {
         await closeLink()
         guard ContinuousClock.now < deadline else { throw TVRemoteError.pairingTimedOut(host: host, driver: Self.id) }
@@ -326,18 +336,27 @@ actor AndroidRemote: RemoteConnection {
     }
 
     /// Nil when adbd answers Beaver's CNXN (AUTH, or CNXN with no auth): the first exchange only, so nothing shows on the TV.
+    /// The connection then waits `waitsForSignIn` for the sign-in; while it does, another probe opens none.
     func probe() async -> TVRemoteError? {
+        guard await !room.has(address) else { return nil }
         let probe = ADBConnection(host: host, port: port)
         let deadline = readyDeadline()
         do {
             try await probe.connect(by: deadline)
-            _ = try await probe.hello(by: deadline)
-            await probe.close()
+            let greeting = try await probe.hello(by: deadline)
+            if greeting.command == ADBPacket.auth {
+                await room.keep(probe, greeting, at: address, for: waitsForSignIn)
+            } else {
+                // Signed in already: no sign-in to wait for, nor one that would notice the TV closed it meanwhile.
+                await probe.close()
+            }
             return nil
         } catch ADBConnection.Failure.tls {
             return Self.wirelessDebugging(host)
         } catch ADBConnection.Failure.unreachable(let why) {
             return .unreachable(host: host, reason: why)
+        } catch ADBConnection.Failure.hungUp {
+            return hungUpError
         } catch {
             // Refused, silent or not ADB: nothing there speaks it.
             return .noRemote(host: host, driver: Self.id)
@@ -360,6 +379,14 @@ actor AndroidRemote: RemoteConnection {
     }
 
     private var closedError: TVRemoteError { .unreachable(host: host, reason: "the TV closed the connection") }
+
+    private var hungUpError: TVRemoteError {
+        .refused(what: "the connection", text: "it accepts a connection on port \(port) and closes it at once. On the TV turn Network "
+            + "debugging (Fire TV: ADB debugging) off and on, and check that no other computer's adb is connected to it")
+    }
+
+    /// The TV's key in `room`.
+    private var address: String { "\(host):\(port)" }
 
     /// An app id that would go into a command passes `isAppId`, or nothing is sent.
     private func checkId(_ appId: String) throws {
@@ -450,15 +477,21 @@ actor AndroidRemote: RemoteConnection {
         }
     }
 
-    /// A signed-in connection, kept in `link`. True when the TV showed its dialog.
+    /// A signed-in connection, kept in `link`: the one a probe left waiting, else a new one. True when the TV showed its
+    /// dialog.
     private func open(_ key: ADBKey, by ready: ContinuousClock.Instant, pairUntil: ContinuousClock.Instant?) async throws -> Bool {
-        let link = ADBConnection(host: host, port: port)
+        let waiting = await room.take(address)
+        let link = waiting?.link ?? ADBConnection(host: host, port: port)
         do {
-            try await link.connect(by: ready)
-            let shown = try await link.signIn(key, label: label, by: ready, pairUntil: pairUntil)
+            if waiting == nil { try await link.connect(by: ready) }
+            let shown = try await link.signIn(key, label: label, greeting: waiting?.greeting, by: ready, pairUntil: pairUntil)
             self.link = link
             lastUsed = .now
             return shown
+        } catch ADBConnection.Failure.closed(sent: false) where waiting != nil && !Task.isCancelled {
+            // The TV closed it while it waited, and never saw the public key: a new connection may still work.
+            await link.close()
+            return try await open(key, by: ready, pairUntil: pairUntil)
         } catch {
             await link.close()
             throw failure(error, what: "Beaver's sign-in")
@@ -482,6 +515,7 @@ actor AndroidRemote: RemoteConnection {
         case .refused: return TVRemoteError.noRemote(host: host, driver: Self.id)
         case .unreachable(let why): return TVRemoteError.unreachable(host: host, reason: why)
         case .expired: return TVRemoteError.noAnswer(what: what)
+        case .hungUp: return hungUpError
         case .closed: return closedError
         case .malformed(let why): return TVRemoteError.refused(what: what, text: "the TV sent \(why), so Beaver closed the connection")
         case .tls: return Self.wirelessDebugging(host)
@@ -495,9 +529,11 @@ actor AndroidRemote: RemoteConnection {
 }
 
 extension RemoteDriver {
-    /// Android TV and Fire TV over ADB (design §5). `port` is tests' seam: a fake adbd's.
-    static func androidTV(port: UInt16 = 5555, requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
-        RemoteDriver(
+    /// Android TV and Fire TV over ADB (design §5). `port` (a fake adbd's) and `waitsForSignIn` are tests' seams.
+    static func androidTV(port: UInt16 = 5555, requestTimeout: Duration = .seconds(10),
+                          waitsForSignIn: Duration = AndroidRemote.waitsForSignIn) -> RemoteDriver {
+        let room = ADBWaitingRoom()
+        return RemoteDriver(
             id: AndroidRemote.id, name: "Android TV", platforms: ["android_tv", "amazon_fire_tv"], pairing: .prompt,
             capabilities: Set(RemoteCapability.allCases), keys: RemoteKey.allCases.filter { $0 != .exit },
             texts: Texts(noRemote: "nothing answers like Android's debug bridge on port 5555",
@@ -508,7 +544,8 @@ extension RemoteDriver {
                              + "(choosing Deny looks the same as not answering)",
                          pairingLine: "Accept “Allow USB debugging?” on the TV, with “Always allow” ticked…"),
             make: { host, keys, timing in
-                AndroidRemote(host: host, keys: keys, port: port, timing: timing, requestTimeout: requestTimeout)
+                AndroidRemote(host: host, keys: keys, port: port, timing: timing, requestTimeout: requestTimeout,
+                              waitsForSignIn: waitsForSignIn, room: room)
             })
     }
 }

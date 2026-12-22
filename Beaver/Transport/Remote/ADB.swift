@@ -167,7 +167,10 @@ actor ADBConnection {
         case unreachable(String)
         /// The deadline passed.
         case expired
-        /// The TV closed the connection; `sent`: after a command's OPEN went out, so the TV may have run it.
+        /// The TV took the connection and closed it before it answered Beaver's CNXN.
+        case hungUp
+        /// The TV closed the connection; `sent`: after a command's OPEN went out, so the TV may have run it, or after the
+        /// public key did, so the TV may have shown its dialog.
         case closed(sent: Bool)
         /// What the TV sent isn't ADB.
         case malformed(String)
@@ -246,10 +249,15 @@ actor ADBConnection {
 
     /// Beaver's CNXN and the TV's first answer: AUTH, CNXN (no auth) or STLS. Shows nothing on the TV.
     func hello(by deadline: ContinuousClock.Instant) async throws -> ADBPacket {
-        let answer = try await within(deadline) {
-            try await send(ADBPacket(command: ADBPacket.cnxn, arg0: Self.version, arg1: UInt32(ADBPacket.maxPayload),
-                                     payload: Data("host::\0".utf8)))
-            return try await read()
+        let answer: ADBPacket
+        do {
+            answer = try await within(deadline) {
+                try await send(ADBPacket(command: ADBPacket.cnxn, arg0: Self.version, arg1: UInt32(ADBPacket.maxPayload),
+                                         payload: Data("host::\0".utf8)))
+                return try await read()
+            }
+        } catch Failure.closed {
+            throw Failure.hungUp
         }
         switch answer.command {
         case ADBPacket.auth, ADBPacket.cnxn: return answer
@@ -262,9 +270,10 @@ actor ADBConnection {
     /// Signs in with `key`, getting ready by `ready`. A TV that doesn't know the key: with `pairUntil` nil it is
     /// `.unknownKey` and never sees the public key (so no dialog); else it gets the public key, shows its dialog, and
     /// the answer is waited for until `pairUntil`. True when the TV showed its dialog.
-    func signIn(_ key: ADBKey, label: String, by ready: ContinuousClock.Instant,
+    /// `greeting`: what `hello` returned on this connection already; no second CNXN goes out then.
+    func signIn(_ key: ADBKey, label: String, greeting: ADBPacket? = nil, by ready: ContinuousClock.Instant,
                 pairUntil: ContinuousClock.Instant?) async throws -> Bool {
-        var answer = try await hello(by: ready)
+        var answer = if let greeting { greeting } else { try await hello(by: ready) }
         var shown = false
         if answer.command == ADBPacket.auth {
             let signature = try key.sign(token: try token(in: answer))
@@ -290,6 +299,8 @@ actor ADBConnection {
                     }
                 } catch Failure.expired {
                     throw Failure.unanswered
+                } catch Failure.closed {
+                    throw Failure.closed(sent: true)
                 }
                 shown = true
             }
@@ -429,11 +440,44 @@ actor ADBConnection {
         switch error {
         case .posix(.ECONNREFUSED):
             return .refused
+        // A closed port refuses; a reset means the TV took the connection first.
+        case .posix(.ECONNRESET):
+            return .hungUp
         case .posix(.EHOSTUNREACH), .posix(.ENETUNREACH), .posix(.ENETDOWN):
             return .unreachable("no route to it — is it on this Mac's network, and may Beaver use the local network? "
                 + "System Settings → Privacy & Security → Local Network")
         default:
             return .unreachable(error.localizedDescription)
         }
+    }
+}
+
+/// Connections a probe opened and the TV answered with AUTH, each waiting for the sign-in that follows: one per TV. A
+/// Fire TV was seen to reset every connection after its first was dropped before sign-in (not proven to be why), so a
+/// probe doesn't drop its own. The driver owns one (`RemoteDriver.androidTV`): the registry lets go of a probe's remote as
+/// soon as the probe answers.
+actor ADBWaitingRoom {
+    private var waiting: [String: (link: ADBConnection, greeting: ADBPacket)] = [:]
+
+    func has(_ address: String) -> Bool { waiting[address] != nil }
+
+    /// Closed after `limit` if nobody takes it.
+    func keep(_ link: ADBConnection, _ greeting: ADBPacket, at address: String, for limit: Duration) async {
+        // Two probes ran at once: one connection waits.
+        guard waiting[address] == nil else { return await link.close() }
+        waiting[address] = (link, greeting)
+        Task { [weak link] in
+            try? await Task.sleep(for: limit)
+            if let link { await drop(link, at: address) }
+        }
+    }
+
+    func take(_ address: String) -> (link: ADBConnection, greeting: ADBPacket)? { waiting.removeValue(forKey: address) }
+
+    private func drop(_ link: ADBConnection, at address: String) async {
+        // Taken, or another one waits by now.
+        guard waiting[address]?.link === link else { return }
+        waiting[address] = nil
+        await link.close()
     }
 }

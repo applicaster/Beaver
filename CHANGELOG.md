@@ -36,7 +36,8 @@ does the same for a manual release.
   a text field has focus, launching an app. Pair it once from the strip's
   **Pair…**: the 4-digit code appears in the Simulator window. With several
   simulators booted, Beaver drives the one the app runs in. Nothing goes
-  over the network.
+  over the network. In the TV Remote window a paired simulator is on the
+  list too, and can be given a name.
 - **Agents:** a simulator's `host` is its UDID, which also works before the
   app connects (`remote_app(host: "<UDID>", action: "launch", appId: …)`);
   `beaver_status` shows it as the `host` of an app running in one.
@@ -55,11 +56,12 @@ does the same for a manual release.
     debugging on the TV (Fire TV: ADB debugging), then accept "Allow USB
     debugging?" with "Always allow from this computer" ticked. Keys, text
     (plain Latin letters, digits and punctuation), apps and a screenshot.
-    No `adb` on the Mac is needed.
+    No `adb` on the Mac is needed. A TV that accepts the connection and
+    closes it at once is reported as that, with what to do on the TV.
   - **Apple TV:** the TV shows a 4-digit code; type it into the strip.
     Arrows, OK, Back, Home, play keys and volume, text while a text field
     has focus, launching apps. No screenshot, and it can't close an app.
-    The tvOS simulator isn't supported.
+    A tvOS simulator on this Mac is driven the same way (above).
 - **Agents:** `remote_status` and `remote_pair` take and return `driver`
   (`lg`, `samsung`, `androidtv`, `appletv`) and list what each TV's remote
   can do (`capabilities`, `keys`). An Apple TV pairs in two calls:

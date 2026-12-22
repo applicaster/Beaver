@@ -117,6 +117,9 @@ enum RemoteTools {
                 unreachable = await ctx.remotes.unreachableReason(host, driver: target.driver?.id)
             } catch TVRemoteError.noneAnswers(_, let drivers) {
                 unreachable = TVRemoteError.noneAnswer(drivers)
+            } catch TVRemoteError.refused(_, let text) {
+                // No kind answers, and one's port takes a connection and closes it (`resolve`): that is why.
+                unreachable = text
             } catch let error as TVRemoteError {
                 throw toolError(error, host: host, retry: example("remote_status", host), target: target)
             }

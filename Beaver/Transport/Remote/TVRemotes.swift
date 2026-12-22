@@ -153,6 +153,11 @@ public actor TVRemotes {
         let host = try normalized(host), new = try normalized(newHost)
         guard let tv = tvs().first(where: { $0.host == host }) else { throw TVRemoteError.notOnList(host: host) }
         guard new != host else { return tv }
+        // D106: a simulator's key is for that simulator, and a TV's record under a UDID would be driven as an Apple TV.
+        guard RemoteHost.simulatorUDID(host) == nil, RemoteHost.simulatorUDID(new) == nil else {
+            throw TVRemoteError.unsupported(what: "A tvOS simulator goes by its UDID, which never changes: no address moves to or from one",
+                                            instead: "Pair the simulator by its own UDID")
+        }
         return try await holding(host, wait: true) {
             // Checked while the TV is held: nothing below waits until all of it is done.
             guard !tvs().contains(where: { $0.host == new }) else { throw TVRemoteError.addressTaken(host: new) }
@@ -229,20 +234,26 @@ public actor TVRemotes {
     }
 
     /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order.
-    /// A probe opens a connection and closes it: it never pairs, prompts or shows a code.
-    public func detect(_ host: String) async -> [RemoteDriver] {
-        guard let host = RemoteHost.normalize(host) else { return [] }
+    /// A probe never pairs, prompts or shows a code.
+    public func detect(_ host: String) async -> [RemoteDriver] { await probeAll(host).found }
+
+    /// `detect`, and what a TV that took a probe's connection and closed it says: when no kind answers, that is why. Only a
+    /// refused connection counts: another refusal (Samsung's, of a page too long) may come from something that is no TV.
+    private func probeAll(_ host: String) async -> (found: [RemoteDriver], refusal: TVRemoteError?) {
+        guard let host = RemoteHost.normalize(host) else { return ([], nil) }
         // A UDID is no network name: a driver that drives no simulator would look it up in DNS.
         let simulator = RemoteHost.simulatorUDID(host) != nil
-        let answered = await withTaskGroup(of: (Int, Bool).self) { group in
+        return await withTaskGroup(of: (Int, TVRemoteError?).self) { group in
             for (i, driver) in drivers.enumerated() where !simulator || driver.drivesSimulators {
-                group.addTask { (i, await self.probe(host, driver) == nil) }
+                group.addTask { (i, await self.probe(host, driver)) }
             }
-            var answered: Set<Int> = []
-            for await (i, ok) in group where ok { answered.insert(i) }
-            return answered
+            var answered: Set<Int> = [], refusal: TVRemoteError?
+            for await (i, problem) in group {
+                if problem == nil { answered.insert(i) }
+                if case .refused(what: "the connection", _)? = problem { refusal = problem }
+            }
+            return (drivers.indices.filter(answered.contains).map { drivers[$0] }, refusal)
         }
-        return drivers.indices.filter(answered.contains).map { drivers[$0] }
     }
 
     /// The driver `id` names; else the stored credential's, the only one registered, or the one probing finds.
@@ -250,10 +261,10 @@ public actor TVRemotes {
         if let id { return try registered(id, for: host) }
         if let driver = simulatorDriver(host) ?? credentialDriver(host) ?? savedDriver(host) { return driver }
         if drivers.count == 1 { return drivers[0] }
-        let found = await detect(host)
+        let (found, refusal) = await probeAll(host)
         switch found.count {
         case 1: return found[0]
-        case 0: throw TVRemoteError.noneAnswers(host: host, drivers: drivers.map(\.id))
+        case 0: throw refusal ?? TVRemoteError.noneAnswers(host: host, drivers: drivers.map(\.id))
         default: throw TVRemoteError.severalAnswer(host: host, drivers: found.map(\.id))
         }
     }
@@ -273,7 +284,8 @@ public actor TVRemotes {
         guard let id = driver ?? (simulatorDriver(host) ?? credentialDriver(host))?.id
                 ?? (drivers.count == 1 ? drivers[0].id : nil) else {
             // No kind of remote known for it: one that answers is reachable; which one is `resolve`'s to say.
-            return await detect(host).isEmpty ? TVRemoteError.noneAnswer(drivers.map(\.id)) : nil
+            let (found, refusal) = await probeAll(host)
+            return found.isEmpty ? refusal?.localizedDescription ?? TVRemoteError.noneAnswer(drivers.map(\.id)) : nil
         }
         let picked: RemoteDriver
         do { picked = try registered(id) } catch { return error.localizedDescription }

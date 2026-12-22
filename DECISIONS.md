@@ -3856,6 +3856,28 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     over 1920 px wide or 2 MB is scaled and re-encoded as JPEG.
   - Only `android_tv` and `amazon_fire_tv` sessions map to this driver: a
     phone's ADB would work by accident, untested.
+  - **A probe keeps its connection for the sign-in.** Asking a TV which
+    kind it is (`remote_status`, a pairing with no `driver`, Add TV)
+    opens a connection and reads adbd's AUTH. That connection waits up to
+    10 s (`AndroidRemote.waitsForSignIn`) and the pairing or command that
+    follows signs in on it; unclaimed, it is closed. Before, the probe
+    dropped it and the pairing opened a second one.
+    *Unconfirmed:* a Fire TV (2026-12-22) answered its first connection
+    after a restart with AUTH and reset every later one, once that first
+    one had been dropped before sign-in. That fits an adbd that stops
+    serving after one such drop; another computer's adb holding the port
+    would look the same, and the two weren't told apart.
+    *Cost if wrong:* one unauthenticated connection held for up to 10 s a
+    probe; nothing shows on the TV.
+    *Not covered:* a status that no pairing follows within 10 s still
+    drops one connection (an agent that asks the user before it pairs
+    takes longer; `remote_pair` alone is always one connection); a status
+    of a TV Beaver is already connected to opens a second one; two probes
+    of one TV at the same instant.
+  - **A port that takes the connection and closes it at once** says so,
+    with what to do (turn network debugging off and on, look for another
+    computer's adb), from a status, a pairing and Add TV. It read "nothing
+    answers" or "the TV closed the connection".
   - *Costs if wrong:* a TV that offers only Android 11's "Wireless
     debugging" (TLS, `adb pair`) isn't driven — the error says what to
     turn on; the Remote Service can be added later as a second driver.
@@ -3952,6 +3974,19 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   - LG 43UK6300PUE (webOS 4), for regressions: DOWN reached the app, a
     launch was confirmed by the foreground app, the screenshot works.
     Text wasn't tried.
+  - A Fire TV, not paired in the end, so no key, dialog or command was
+    checked on Fire OS. With ADB debugging on it accepted TCP on 5555 and
+    closed every connection at once, with nothing sent; Google's `adb`
+    failed the same way. After a restart the first connection got AUTH
+    and every later one was reset ("A probe keeps its connection" above).
+  - A Google TV, not reached: it offers only "Wireless debugging" (TLS on
+    a port of its own), 5555 is closed. Ports 6466 and 6467 are open
+    there, so the Android TV Remote Service would reach it: a second
+    driver, not built. `adb`'s own pairing with that TV, about eleven days
+    old, was refused (`CERTIFICATE_UNKNOWN`). Likely, not checked: Android
+    11's 7-day authorization timeout, which would expire Beaver's "Always
+    allow" key too (Developer options → Disable adb authorization
+    timeout turns it off).
 - **Still to check on a TV** (design §8 has the full list):
   - Samsung: all of it on a newer TV (Tizen 6.5 was the one meant: app
     calls on 8002, that text replaces); on any TV a token the TV forgot,
@@ -3960,9 +3995,12 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     two TVs; and whether Tizen 4 sends the keyboard events at all (adding
     without `replace` was refused and a text with no keyboard open went
     out, which fits a TV that sends none).
-  - Android TV: the dialog for Beaver's key and "Always allow" across a
-    reconnect, clearing a field, Android 12+'s `dumpsys`, Fire OS, a 4K
-    screenshot.
+  - Android TV: all of it, since no Android TV or Fire TV has been
+    driven yet. First an Android TV with Network debugging: the dialog
+    for Beaver's key and "Always allow" across a reconnect, clearing a
+    field, Android 12+'s `dumpsys`, a 4K screenshot. Then Fire OS, and
+    there whether one connection dropped before sign-in is what stops
+    its adbd; and whether an "Always allow" key outlives a week unused.
   - Apple TV, on a real one (the simulator above is all that was run):
     that pairing works on tvOS 26–27 hardware (pyatv issue #2837 reports
     no code shown, or the right code refused, for some), how long the TV
@@ -4044,9 +4082,9 @@ dropped click) and D104 (no new tool).
     Agents keep `remote_type`, which sends a text at once.
   - The window stays above other windows with its pin, doesn't open at
     launch, and nothing but the person opens it.
-- **Checked on a TV** (2026-12-22): typing and erasing from the window, on
-  an LG 32SQ780S-WY (webOS 7.0). Not from the window: Samsung, Android TV,
-  Apple TV, an older webOS.
+- **Checked on a TV** (2026-12-22): pairing, typing and erasing from the
+  window, on an LG 32SQ780S-WY (webOS 7.0). Not from the window: Samsung,
+  Android TV, Apple TV, an older webOS.
 - **Costs if wrong:** the list is per Mac. A key moved to a wrong address
   is shown to whatever answers there: over TLS the certificate rule (D101)
   stops it first; an old LG on plain `ws` and ADB have no such check (ADB
@@ -4063,7 +4101,7 @@ dropped click) and D104 (no new tool).
 
 **Status:** Accepted (2026-12-22). Amends D101 ("a device on this Mac has
 no remote") and D104 ("the simulator isn't supported"). D105 is the TV
-Remote window, on another branch.
+Remote window; the two ship together.
 
 - **Decision:** the six `remote_*` tools and the remote strip drive an app
   that runs in a tvOS simulator on this Mac, through the Apple TV driver
@@ -4140,8 +4178,13 @@ Remote window, on another branch.
     the Keychain under the UDID. `xcrun simctl erase` makes the simulator
     forget Beaver: the next call answers `notPaired`, as for a TV.
     *Cost:* a deleted simulator's credential stays in the Keychain and
-    in `remote_status()`'s list as not booted (D101 has no "forget";
-    D105 adds one).
+    on the list as not booted, until someone forgets it (D105).
+  - **On the list of TVs (D105) a simulator is one more TV**, by its UDID:
+    a paired one is there by itself, it takes a name (`host: "Sim"` then
+    means that simulator), and **Forget** deletes its key. Its kind is
+    always the Apple TV's: saving it as another kind is refused, and
+    nothing is probed. **Change Address…** to or from a UDID is refused:
+    a UDID never changes, and a simulator's key is for that simulator.
   - **What a simulator's remote can't do names `simctl` instead.** No
     screenshot (`xcrun simctl io <udid> screenshot`), no close (`xcrun
     simctl terminate <udid> <bundle id>`), and no app list: the simulator

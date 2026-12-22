@@ -164,14 +164,14 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 20. TV remote (Beaver 4.26.0 or later; an LG webOS TV on the Mac's network,
    no Developer Mode needed): connect an LG TV app, open its session's Log
    feed and check View → **TV Remote in Log Feed** is on (**TV Remote** before
-   4.29.0). A strip appears above the
+   4.28.0). A strip appears above the
    Player block: "LG TV at <IP> isn't paired" with **Pair…**. Click it and
    choose Accept on the TV; the strip shows the keys. Click the arrows, OK,
    Back, Home and the play keys: the TV reacts. Click the strip's "TV" label
    and use the arrow keys, Return (OK) and Esc (Back) on the Mac's keyboard.
    Type letters, there or in the text field: they appear one by one in a
    field whose on-screen keyboard is open on the TV, ⌫ erases them, and
-   Return or ⏎ presses its Enter (before 4.29.0: type in the text field,
+   Return or ⏎ presses its Enter (before 4.28.0: type in the text field,
    Return sends it, ⏎ is Enter). The camera
    button copies a screenshot ("Screenshot copied"). Turn the TV off and
    click a key: the strip says it can't reach it (showing the strip never
@@ -193,15 +193,18 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      options → ADB debugging). **Pair…**, then on the TV tick "Always allow
      from this computer" and choose Allow. Keys, text (plain Latin letters,
      digits and punctuation) and the camera work; there is no Exit key.
+     If Beaver says the TV accepts a connection and closes it at once, turn
+     that debugging setting off and on again on the TV, and check that no
+     other computer's `adb` is connected to it.
    - **Apple TV:** **Pair…** makes the TV show a 4-digit code; type it
      into the strip's field and click **Pair** (**Cancel** takes the code
      off the TV). Arrows, OK, Back, Home and the play keys; text while a
      text field has focus; no camera and no Enter.
-   - **tvOS simulator** (it needs Xcode; Beaver 4.29.0 or later): run a
+   - **tvOS simulator** (it needs Xcode; Beaver 4.28.0 or later): run a
      tvOS app in a simulator on this Mac and view its session. The strip is
      the Apple TV's, and the code appears in the Simulator window. With two
      simulators booted, the strip drives the one the app runs in.
-21. TV Remote window (Beaver 4.29.0 or later; no app connected): Window →
+21. TV Remote window (Beaver 4.28.0 or later; no app connected): Window →
    **TV Remote** (⌥⌘R). **Add TV…** takes the TV's IP address (in its
    network settings) and a name; Beaver asks the TV what kind it is, and
    nothing shows on its screen. **Pair…**, then as in 20. A TV paired
@@ -215,7 +218,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    Android TV, and a Samsung TV before that, drops it without a word.
    Choose another TV in the menu at the top: only
    that one reacts. A TV without a name is called by its model ("LG
-   32SQ780S-WY at <IP>") once it has paired in 4.29.0 or later. ⋯ → **Change Address…** keeps the pairing, **Forget…**
+   32SQ780S-WY at <IP>") once it has paired in 4.28.0 or later. ⋯ → **Change Address…** keeps the pairing, **Forget…**
    deletes it. The pin keeps the window above others. Agents: `remote_status`
    lists the same TVs by name, and `remote_press(host: "<name>", keys:
    ["OK"])` presses OK on that one.
@@ -495,7 +498,7 @@ later), and Samsung Tizen, Android TV / Fire TV and Apple TV (Beaver 4.28.0
 or later). The TV is found by `host` (its IP address, or its name on Beaver's
 list), or by `deviceId`: the address a TV app connects from. No app has to
 be connected. Nothing is installed on the TV. A tvOS simulator on this Mac
-is an Apple TV whose `host` is its UDID (Beaver 4.29.0 or later): step 10.
+is an Apple TV whose `host` is its UDID: step 10.
 
 Beaver picks the kind of remote (`driver`) from the connected app's
 platform, else from what that address was paired as, else by asking the
@@ -518,7 +521,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    whether each answers and is paired; one that doesn't answer has a
    `problem` (if it names Local Network, macOS keeps Beaver off the network:
    the user turns Beaver on in System Settings → Privacy & Security → Local
-   Network). `remote_status(deviceId: "<id>")` for one: once paired, its
+   Network; if it says an Android TV or Fire TV accepts a connection and
+   closes it at once, the user turns the TV's network debugging off and on
+   again, or disconnects another computer's `adb`).
+   `remote_status(deviceId: "<id>")` for one: once paired, its
    `driver`, model, `capabilities` and key names, and its foreground app on
    LG and Android TV.
 2. Not paired? Ask the user to be at the TV, then `remote_pair(host:
@@ -586,7 +592,7 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    `foregroundApp`, or `beaver_status()` for the app's session; on a
    Samsung TV or an Apple TV, what the app logged: `logs_query(since:
    "1m")`); repeating the call could press the key or type the text twice.
-8. Name the TVs (Beaver 4.29.0 or later): `remote_pair(host: "192.168.1.68",
+8. Name the TVs (Beaver 4.28.0 or later): `remote_pair(host: "192.168.1.68",
    name: "Living room")`, or `remote_tv(action: "save", host:
    "192.168.1.68", name: "Living room")` for one already paired. Then
    `remote_press(host: "Living room", keys: ["OK"])`, whatever its address.
@@ -600,7 +606,7 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    or a local build, not a TV; pass the TV's `host`. "Is iOS 18, which has
    no TV remote in Beaver": the device is no kind of TV Beaver drives; pass
    a TV's `host`.
-10. A tvOS app in a simulator on this Mac (Beaver 4.29.0 or later) is driven
+10. A tvOS app in a simulator on this Mac (Beaver 4.28.0 or later) is driven
     like an app on an Apple TV, and nothing goes over the network.
     `remote_status(deviceId: "<id>")` finds the simulator the app runs in,
     whichever others are booted; its `host` is the simulator's UDID, which
