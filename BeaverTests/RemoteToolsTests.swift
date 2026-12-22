@@ -8,13 +8,13 @@ import Synchronization
 struct RemoteToolsTests {
 
     /// The hosts the registry asked for SSAP URLs: which TV a call reached.
-    private final class Asked: Sendable {
+    final class Asked: Sendable {
         private let hosts = Mutex<[String]>([])
         func add(_ host: String) { hosts.withLock { $0.append(host) } }
         var all: [String] { hosts.withLock { $0 } }
     }
 
-    private struct Fixture {
+    struct Fixture {
         let store: LogStore
         let ui: FakeUI
         let device: FakeDevice
@@ -44,7 +44,7 @@ struct RemoteToolsTests {
     }
 
     /// Every TV address leads to `tv`; `paired` hosts have key K1.
-    private static func setUp(_ tv: FakeLGTV, paired: [String] = ["127.0.0.1"], busyWait: Duration = TVRemotes.busyWait,
+    static func setUp(_ tv: FakeLGTV, paired: [String] = ["127.0.0.1"], busyWait: Duration = TVRemotes.busyWait,
                               readyTimeout: Duration = LGRemote.readyTimeout, screenshots: URL? = nil) throws -> Fixture {
         let store = try LogStore(source: .inMemory)
         let ui = FakeUI()

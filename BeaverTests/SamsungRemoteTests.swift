@@ -948,6 +948,7 @@ final class FakeSamsungTV: Sendable {
         var sockets: [NWConnection] = []
         var connections: [NWConnection] = []
         var ended = 0
+        var echoes = 0
     }
     private let state = Mutex(State())
     private let listener: NWListener
@@ -975,6 +976,8 @@ final class FakeSamsungTV: Sendable {
         get { state.withLock { $0.script.echoTypedText } }
         set { state.withLock { $0.script.echoTypedText = newValue } }
     }
+    /// Texts answered with such an error.
+    var echoes: Int { state.withLock { $0.echoes } }
 
     static func appsReply(_ apps: [JSON]) -> Data {
         JSON.object(["event": "ed.installedApp.get", "from": "host", "data": ["data": .array(apps)]]).data()
@@ -1229,6 +1232,7 @@ final class FakeSamsungTV: Sendable {
         case ("ms.remote.control", "SendInputString"?):
             let text = params?["Cmd"]?.string.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
             if state.withLock({ $0.script.echoTypedText }) {
+                state.withLock { $0.echoes += 1 }
                 send(["event": "ms.error", "data": ["message": .string("unexpected input: \(text)")]], on: c)
                 let reason = Data("bad input \(text)".utf8.prefix(120))
                 return c.send(content: Self.frame(0x8, Data([0x03, 0xEF]) + reason), completion: .contentProcessed { _ in c.cancel() })

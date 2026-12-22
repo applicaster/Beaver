@@ -1068,6 +1068,7 @@ final class FakeADB: Sendable {
         var trusted: [Data] = []
         var replies: [String: Reply] = ["getprop ro.build.version.release": .text("11\n")]
         var echoTypedText = false
+        var echoes = 0
         var packets: [Packet] = []
         var commands: [String] = []
         var noOps = 0
@@ -1124,6 +1125,8 @@ final class FakeADB: Sendable {
         get { state.withLock { $0.echoTypedText } }
         set { state.withLock { $0.echoTypedText = newValue } }
     }
+    /// Commands answered with such an error.
+    var echoes: Int { state.withLock { $0.echoes } }
 
     var packets: [Packet] { state.withLock { $0.packets } }
     /// Without `exec:true`, Beaver's check of a kept connection: `noOps` counts those.
@@ -1330,7 +1333,10 @@ final class FakeADB: Sendable {
         let reply = state.withLock { s in
             guard command != "true" else { s.noOps += 1; return Reply.output(Data()) }
             s.commands.append(command)
-            if s.echoTypedText, command.contains("input text ") { return Self.echo(command) }
+            if s.echoTypedText, command.contains("input text ") {
+                s.echoes += 1
+                return Self.echo(command)
+            }
             return s.replies[command] ?? .output(Data())
         }
         peer.lastStream += 1
