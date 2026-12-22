@@ -333,9 +333,11 @@ actor AppleTVRemote: RemoteConnection {
                 return .paired(already: true)
             } catch let error as TVRemoteError {
                 switch error {
-                case .noRemote, .unreachable: throw error
-                // Any other: a TV that forgot Beaver may say so, or only fall silent or refuse the session. A new pairing
-                // gets past all of them, and replaces the stored one only when it succeeds.
+                // Nothing there to pair with. A TV that answered and then hung up is there.
+                case .noRemote: throw error
+                case .unreachable where error != closedError: throw error
+                // Any other: a TV that forgot Beaver may say so, or only fall silent, hang up or refuse the session. A new
+                // pairing gets past all of them, and replaces the stored one only when it succeeds.
                 default: break
                 }
             }
