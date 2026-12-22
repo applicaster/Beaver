@@ -9,18 +9,12 @@ import Foundation
 @Suite("WSServer control frames", .timeLimit(.minutes(1)))
 struct WSServerControlFrameTests {
 
-    /// Away from 9080 (a running Beaver), 19080 (the rebind suite) and
-    /// 19081/19084/19085 (the inbound suite): with several clients allowed
-    /// (D73), a client landing on another suite's server shows up there.
-    private static let port: UInt16 = 19_086
-
     @Test("Pings from the client are answered, not forwarded as messages")
     func pingIsNotForwarded() async throws {
-        let server = WSServer(port: Self.port)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
 
         let client = URLSession.shared.webSocketTask(
-            with: URL(string: "ws://127.0.0.1:\(Self.port)")!
+            with: URL(string: "ws://127.0.0.1:\(port)")!
         )
         client.resume()
 
