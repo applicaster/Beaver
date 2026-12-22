@@ -179,7 +179,8 @@ actor LGRemote: RemoteConnection {
         }
     }
 
-    // ponytail: `deleteCharacters` is aiowebostv's and bscpylgtv's, unverified on a TV.
+    // ponytail: `deleteCharacters` is aiowebostv's and bscpylgtv's; it worked on an LG 32SQ780S-WY (webOS 7.0,
+    // 2026-12-22), the only one tried. Check on an older webOS.
     func erase(_ count: Int) async throws {
         do {
             _ = try await request("ssap://com.webos.service.ime/deleteCharacters", ["count": JSON(count)], acts: "Backspace")

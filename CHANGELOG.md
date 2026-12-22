@@ -19,7 +19,8 @@ does the same for a manual release.
   has them.
   - It keeps a list of TVs with names. **Add TV…** needs the TV's IP
     address; TVs you paired before are on the list already. Only the TV
-    you choose gets the keys.
+    you choose gets the keys. A TV without a name is called by its model,
+    so two LGs can be told apart.
   - When a TV's IP address changes, ⋯ → **Change Address…** keeps it
     paired. **Forget…** deletes Beaver's key for it.
   - The Mac's keyboard works in the whole window as soon as it opens:

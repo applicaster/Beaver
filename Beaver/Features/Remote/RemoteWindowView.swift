@@ -131,7 +131,7 @@ struct RemoteWindowView: View {
     }
 
     private func subtitle(_ tv: SavedTV) -> String {
-        [RemoteDriver.named(tv.driver)?.name, tv.host, model?.state == .ready ? "Paired" : nil].compactMap { $0 }.joined(separator: " · ")
+        [tv.kind, tv.host, model?.state == .ready ? "Paired" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func load() async {

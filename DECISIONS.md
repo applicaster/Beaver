@@ -3996,10 +3996,16 @@ dropped click) and D104 (no new tool).
     the TV. Two models of one TV stay in step through
     `TVRemotes.changes()`: a pairing made in the window, in the strip or by
     an agent shows in all of them.
-  - **The list** is `TVRemotes`' (`SavedTV`: address, kind, name), kept in
+  - **The list** is `TVRemotes`' (`SavedTV`: address, kind, name, model), kept in
     `UserDefaults` (`savedTVs`); the keys stay in the Keychain by address
     (D101). A paired TV without a record is on the list too, so TVs paired
     before this version appear by themselves.
+  - **The model** is what the TV says of itself when it pairs or answers
+    `remote_status(host:)`. A TV without a name is called by it ("LG
+    32SQ780S-WY at 192.168.1.68"): with two LGs in one office, "LG TV at
+    <address>" had us drive the wrong one. A TV paired before this and not
+    asked since still reads "LG TV at …": opening the window asks no TV
+    anything. Paired anew, or as another kind, it drops the old model.
   - **Adding** takes an address; Beaver asks it which kind of TV it is
     (`detect`: no prompt on the TV), or the person says. Beaver doesn't
     look for TVs on the network.
@@ -4025,8 +4031,9 @@ dropped click) and D104 (no new tool).
     a time and always towards the newest text, so a slow TV gets whole
     words instead of a backlog of letters. Every driver got `erase`; text
     the field held before stays. Where Beaver can't see the field (a
-    Samsung password) or the TV can't erase (Apple TV), it sends the whole
-    text instead. Letters pressed
+    Samsung password, or a Samsung TV that reports no keyboard, as the 2018
+    one in D104 seems to) or the TV can't erase (Apple TV), it sends the
+    whole text instead, which replaces what the field held. Letters pressed
     while the keys have the keyboard type too, then ⌫ erases and Return is
     Enter. Return, or a remote key other than the volume's, ends the text at
     once, before the TV has answered: the next letters are for wherever it
@@ -4036,6 +4043,9 @@ dropped click) and D104 (no new tool).
     Agents keep `remote_type`, which sends a text at once.
   - The window stays above other windows with its pin, doesn't open at
     launch, and nothing but the person opens it.
+- **Checked on a TV** (2026-12-22): typing and erasing from the window, on
+  an LG 32SQ780S-WY (webOS 7.0). Not from the window: Samsung, Android TV,
+  Apple TV, an older webOS.
 - **Costs if wrong:** the list is per Mac. A key moved to a wrong address
   is shown to whatever answers there: over TLS the certificate rule (D101)
   stops it first; an old LG on plain `ws` and ADB have no such check (ADB

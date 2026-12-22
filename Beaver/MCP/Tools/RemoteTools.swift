@@ -41,7 +41,7 @@ enum RemoteTools {
     static let status: MCPTool = MCPTool(
         name: "remote_status",
         title: "TV remote status",
-        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and its key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names. It never asks the TV to pair: remote_pair does, once per TV.",
+        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and its key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names and models. It never asks the TV to pair: remote_pair does, once per TV.",
         kind: .read,
         inputSchema: ToolSchema.object([
             "apps": ToolSchema.boolean("Also list the installed apps (id, title), e.g. for remote_app's appId. Default false."),
@@ -79,6 +79,7 @@ enum RemoteTools {
                             RemoteCapability.allCases.filter(remote.capabilities.contains).map(\.rawValue), remote.keys.map(\.rawValue))
                 }
                 target.driver = RemoteDriver.known(info.driver) ?? target.driver
+                await ctx.remotes.keepModel(info)
                 let isSessionApp = target.session?.session.appPackage.map { $0 == foreground }
                 structured.merge([
                     "model": JSON(info.model), "osVersion": JSON(info.osVersion), "foregroundApp": JSON(foreground),
@@ -151,7 +152,7 @@ enum RemoteTools {
 
     /// No target: connected apps on a kind of TV Beaver drives, and paired TVs, probed in parallel. Nothing registers.
     private static func candidates(_ ctx: ToolContext, apps: Bool) async throws -> ToolResult {
-        struct Row { var host: String?; var session: Session?; var driver: RemoteDriver?; var name: String? }
+        struct Row { var host: String?; var session: Session?; var driver: RemoteDriver?; var tv: SavedTV? }
         let sessions = try await ctx.store.sessions()
         var rows: [Row] = []
         for id in await ctx.ui.snapshot().liveSessionIds {
@@ -159,10 +160,10 @@ enum RemoteTools {
                   RemoteDriver.forPlatform(session.platform, among: ctx.remotes.drivers) != nil else { continue }
             let host = await ctx.device.host(of: id).flatMap(RemoteHost.normalize)
             let driver = try await ctx.remotes.driver(for: host ?? "", platform: session.platform, explicit: nil)
-            rows.append(Row(host: host, session: session, driver: driver, name: await ctx.remotes.name(of: host ?? "")))
+            rows.append(Row(host: host, session: session, driver: driver, tv: await ctx.remotes.tv(at: host ?? "")))
         }
         for tv in await ctx.remotes.tvs() where !rows.contains(where: { $0.host == tv.host }) {
-            rows.append(Row(host: tv.host, driver: try await ctx.remotes.driver(for: tv.host, platform: nil, explicit: nil), name: tv.name))
+            rows.append(Row(host: tv.host, driver: try await ctx.remotes.driver(for: tv.host, platform: nil, explicit: nil), tv: tv))
         }
         // An app whose address is this Mac's has no TV: not probed.
         let probed = await withTaskGroup(of: (String, Bool, String?).self) { group in
@@ -190,7 +191,8 @@ enum RemoteTools {
         for row in rows {
             let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — no app connected"
             var o: [String: JSON] = ["host": JSON(row.host)]
-            if let name = row.name { o["name"] = .string(name) }
+            if let name = row.tv?.name { o["name"] = .string(name) }
+            if let model = row.tv?.model ?? row.session?.deviceModel { o["model"] = .string(model) }
             if let session = row.session { o["deviceId"] = .string(String(session.id)); o["app"] = JSON(session.appName) }
             guard let host = row.host else {
                 o["note"] = "Beaver doesn't know its network address: pass host"
@@ -212,7 +214,7 @@ enum RemoteTools {
                 problems.append((problem, RemoteDriver.texts(of: row.driver?.id ?? "").check))
             }
             json.append(.object(o))
-            tvs.append((row.name.map { "\($0) (\(host))" } ?? host) + "\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
+            tvs.append((row.tv.flatMap { $0.name == nil && $0.model == nil ? nil : described($0) } ?? host) + "\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
                 + (state.paired ? "paired" : "not paired"))
             if state.problem == nil { next.append(state.paired ? example("remote_status", host) : example("remote_pair", host)) }
         }
@@ -305,7 +307,7 @@ enum RemoteTools {
         }
         // The kind that paired, which a code with no driver named may not have known beforehand.
         target.driver = RemoteDriver.known(info.driver) ?? target.driver
-        if let name { target.name = try await ctx.remotes.save(host, name: name, driver: info.driver).name }
+        if let name { target.tv = try await ctx.remotes.save(host, name: name, driver: info.driver) }
         let label = target.named(info.label)
         return ToolResult(
             summary: already ? "Already paired with \(label)." : "Paired with \(label); Beaver keeps its key in the Keychain.",
@@ -711,12 +713,12 @@ enum RemoteTools {
     }
 
     private static func described(_ tv: SavedTV) -> String {
-        tv.name.map { "\($0) (\(RemoteDriver.known(tv.driver)?.name ?? "TV") at \(tv.host))" } ?? tv.title
+        tv.name.map { "\($0) (\(tv.kind) at \(tv.host))" } ?? tv.title
     }
 
     private static func listed(_ tv: SavedTV, paired: Bool, summary: String) -> ToolResult {
         ToolResult(summary: summary,
-                   structured: ["host": .string(tv.host), "name": JSON(tv.name), "driver": .string(tv.driver), "paired": .bool(paired)],
+                   structured: ["host": .string(tv.host), "name": JSON(tv.name), "model": JSON(tv.model), "driver": .string(tv.driver), "paired": .bool(paired)],
                    next: [paired ? example("remote_status", tv.host) : example("remote_pair", tv.host) + " while someone is at the TV"])
     }
 
@@ -732,12 +734,13 @@ enum RemoteTools {
         /// The target came from a device whose platform is known and is no kind of TV Beaver drives (design §4.2):
         /// what to say instead of "pair it", and an example call with `host`.
         var foreign: (text: String, example: String)?
-        /// Its name on Beaver's list (D105).
-        var name: String?
+        /// What Beaver's list says of it (D105).
+        var tv: SavedTV?
+        var name: String? { tv?.name }
 
         /// `OLED55C1 at 192.168.1.68 (Alpha 1.0, session #12)`.
         var label: String {
-            label(RemoteInfo(driver: driver?.id ?? "", host: host, model: session?.session.deviceModel, osVersion: nil))
+            label(RemoteInfo(driver: driver?.id ?? "", host: host, model: session?.session.deviceModel ?? tv?.model, osVersion: nil))
         }
 
         /// The driver's words, or words that fit any TV.
@@ -763,7 +766,7 @@ enum RemoteTools {
     private static func target(_ args: ToolArguments, _ ctx: ToolContext, tool: String, rest: String = "",
                                driver: String? = nil) async throws -> Target {
         var target = try await place(args, ctx, tool: tool, rest: rest)
-        target.name = await ctx.remotes.name(of: target.host)
+        target.tv = await ctx.remotes.tv(at: target.host)
         do {
             target.driver = try await ctx.remotes.driver(for: target.host, platform: target.session?.session.platform,
                                                          explicit: driver)

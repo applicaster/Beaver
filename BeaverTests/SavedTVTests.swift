@@ -131,6 +131,58 @@ struct SavedTVTests {
         #expect(await remotes.tvs().map(\.host) == [Self.a])
     }
 
+    @Test("A list saved before models were kept still loads, names and all")
+    func listWithoutModels() async throws {
+        let old = #"[{"driver":"lg","host":"192.168.1.10"},{"driver":"samsung","host":"192.168.1.11","name":"Lab"}]"#
+        let remotes = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [.lg(urls: { _ in [] }), .samsung()],
+                                storage: SavedTV.Storage(load: { Data(old.utf8) }, save: { _ in }))
+        let tvs = await remotes.tvs()
+        #expect(tvs.map(\.title) == ["Lab", "LG TV at 192.168.1.10"])
+        #expect(tvs.allSatisfy { $0.model == nil })
+    }
+
+    @Test("Without a name a TV is called by its model, so two of one kind differ; the model outlives a restart and a move")
+    func model() async throws {
+        let mac = Mac()
+        let remotes = mac.remotes()
+        for (host, model) in [(Self.a, "32SQ780S-WY"), (Self.b, "OLED55C1")] {
+            try await remotes.save(host, driver: "lg")
+            await remotes.keepModel(RemoteInfo(driver: "lg", host: host, model: model, osVersion: nil))
+        }
+        #expect(await mac.remotes().tvs().map(\.title) == ["LG 32SQ780S-WY at \(Self.a)", "LG OLED55C1 at \(Self.b)"])
+        #expect(try await remotes.move(Self.a, to: "192.168.1.12").title == "LG 32SQ780S-WY at 192.168.1.12")
+        let named = try await remotes.save(Self.b, name: "Lab")
+        #expect(named.title == "Lab")
+        #expect(named.kind == "LG OLED55C1")
+        // A silent TV takes nothing away, another kind of TV at the address does, and a TV off the list stays off.
+        await remotes.keepModel(RemoteInfo(driver: "lg", host: Self.b, model: nil, osVersion: nil))
+        #expect(await remotes.tv(at: Self.b)?.model == "OLED55C1")
+        #expect(try await remotes.save(Self.b, name: "", driver: "samsung").title == "Samsung TV at \(Self.b)")
+        await remotes.keepModel(RemoteInfo(driver: "lg", host: Self.a, model: "32SQ780S-WY", osVersion: nil))
+        #expect(await remotes.tv(at: Self.a) == nil)
+    }
+
+    @Test("Pairing keeps the model the TV gives; paired anew by a TV that says none, the old one isn't shown for it")
+    func modelFromPairing() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .prompts(thenKey: "K1")
+        tv.answer("ssap://system/getSystemInfo", ["modelName": "32SQ780S-WY"])
+        let keys = MemoryRemoteKeyStore()
+        let remotes = TVRemotes(keys: keys, urls: { _ in [tv.url] }, infoTimeout: .milliseconds(300))
+        _ = try await remotes.pair("127.0.0.1", timeout: .seconds(10))
+        #expect(await remotes.tvs().map(\.title) == ["LG 32SQ780S-WY at 127.0.0.1"])
+        keys.remove("127.0.0.1")
+        let log = FakeRemoteDriver.Log()
+        let other = TVRemotes(keys: keys, drivers: [FakeRemoteDriver.driver(id: "lg", name: "LG TV", log: log)],
+                              storage: SavedTV.Storage(load: { Data(#"[{"driver":"lg","host":"127.0.0.1","model":"32SQ780S-WY"}]"#.utf8) },
+                                                       save: { _ in }))
+        #expect(await other.tvs().first?.model == "32SQ780S-WY")
+        let outcome = try await other.pair("127.0.0.1", timeout: .seconds(5))
+        guard case .paired(let info) = outcome else { Issue.record("paired anew"); return }
+        #expect(await other.tvs().first?.model == info.model)
+    }
+
     @Test("Everyone watching hears of a save, a forget and a pairing")
     func changes() async throws {
         let tv = try await FakeLGTV.start()

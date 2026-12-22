@@ -14,10 +14,20 @@ public struct SavedTV: Codable, Sendable, Equatable, Identifiable {
     /// The kind of remote (`RemoteDriver.id`).
     public internal(set) var driver: String
     public internal(set) var name: String?
+    /// What the TV calls itself, from the last pairing or status; nil until then, and in a list saved before it was kept.
+    public internal(set) var model: String?
 
     public var id: String { host }
-    /// "Living room", else "LG TV at 192.168.1.68".
-    public var title: String { name ?? RemoteInfo(driver: driver, host: host, model: nil, osVersion: nil).label }
+    /// "Living room", else "LG 32SQ780S-WY at 192.168.1.68": what tells two TVs of one kind apart.
+    public var title: String { name ?? "\(kind) at \(host)" }
+
+    /// "LG 32SQ780S-WY", or "LG TV" while the model isn't known.
+    public var kind: String {
+        let kind = RemoteDriver.known(driver)?.name ?? "TV"
+        guard let model else { return kind }
+        let brand = kind.replacingOccurrences(of: " TV", with: "")
+        return model.localizedCaseInsensitiveContains(brand) ? model : "\(brand) \(model)"  // "AppleTV14,1" says it itself
+    }
 
     static let nameLimit = 60
 

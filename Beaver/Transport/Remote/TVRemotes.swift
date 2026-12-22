@@ -98,7 +98,18 @@ public actor TVRemotes {
         return saved.first { $0.name?.caseInsensitiveCompare(name) == .orderedSame }?.host
     }
 
-    public func name(of host: String) -> String? { record(RemoteHost.normalize(host) ?? "")?.name }
+    public func name(of host: String) -> String? { tv(at: host)?.name }
+
+    /// The TV's record on the list; nil for one that is only paired.
+    public func tv(at host: String) -> SavedTV? { record(RemoteHost.normalize(host) ?? "") }
+
+    /// Keeps the model the TV gave, for the list to say which TV it is. A TV off the list stays off.
+    public func keepModel(_ info: RemoteInfo) {
+        let model = info.model?.trimmingCharacters(in: .whitespaces)
+        guard let model, !model.isEmpty, var tv = record(info.host), tv.driver == info.driver, tv.model != model else { return }
+        tv.model = model
+        put(tv)
+    }
 
     /// The name as the list keeps it (nil: none). Throws when it can't be the name of the TV at `host`: a name means one
     /// TV, and no address.
@@ -129,7 +140,7 @@ public actor TVRemotes {
         // Again: the probe took a while, and another TV may have got the name meanwhile.
         let cleaned = try name.flatMap { try checkName($0, for: host) }
         var tv = record(host) ?? SavedTV(host: host, driver: picked.id)
-        tv.driver = picked.id
+        if tv.driver != picked.id { (tv.driver, tv.model) = (picked.id, nil) }
         if name != nil { tv.name = cleaned }
         put(tv)
         return tv
@@ -305,10 +316,11 @@ public actor TVRemotes {
             // A Keychain that failed to save says nothing, and a reconnect inside `info` drops a key the TV no longer
             // knows: "paired" only once the key can be read back, after both.
             guard keys.load(host)?.driver == picked.id else { throw TVRemoteError.keyNotKept(host: host) }
-            if var tv = record(host), tv.driver != picked.id {
-                tv.driver = picked.id
-                put(tv)
-            }
+            var tv = record(host) ?? SavedTV(host: host, driver: picked.id)
+            // Paired anew, it may be another TV than the one that was at this address.
+            if !alreadyPaired || tv.driver != picked.id { (tv.driver, tv.model) = (picked.id, nil) }
+            if record(host) != tv { put(tv) }
+            keepModel(info)
             return alreadyPaired ? .alreadyPaired(info) : .paired(info)
         }
     }

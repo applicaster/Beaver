@@ -87,7 +87,7 @@ struct RemoteToolsTests {
         #expect(status["structuredContent"]?["name"]?.string == "Living room", "\(Self.text(status))")
         #expect(status["structuredContent"]?["host"]?.string == "127.0.0.1")
         let all = try await f.call("remote_status")
-        #expect(Self.text(all).contains("Living room (127.0.0.1)"), "\(Self.text(all))")
+        #expect(Self.text(all).contains("Living room (LG TV at 127.0.0.1)"), "\(Self.text(all))")
         #expect(all["structuredContent"]?["tvs"]?.array?.first?["name"]?.string == "Living room")
 
         // Not on the list, and no address either.
@@ -154,6 +154,29 @@ struct RemoteToolsTests {
     }
 
     // MARK: - remote_status
+
+    @Test("remote_status's list says which TV each is: its name and the model a pairing or a status gave")
+    func statusListNamesModels() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer("ssap://system/getSystemInfo", ["modelName": "32SQ780S-WY"])
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.apptheapp"])
+        let f = try Self.setUp(tv)
+        let before = try await f.call("remote_status")
+        #expect(before["structuredContent"]?["tvs"]?.array?.first?["model"] == nil)
+        _ = try await f.call("remote_status", ["host": "127.0.0.1"])
+        let unnamed = try await f.call("remote_status")
+        #expect(unnamed["structuredContent"]?["tvs"]?.array?.first?["model"] == "32SQ780S-WY")
+        #expect(Self.text(unnamed).contains("LG 32SQ780S-WY at 127.0.0.1"), "\(Self.text(unnamed))")
+        _ = try await f.call("remote_tv", ["action": "save", "host": "127.0.0.1", "name": "Lab"])
+        let named = try await f.call("remote_status")
+        #expect(named["structuredContent"]?["tvs"]?.array?.first?["name"] == "Lab")
+        #expect(Self.text(named).contains("Lab (LG 32SQ780S-WY at 127.0.0.1)"), "\(Self.text(named))")
+        // The other tools say it too: a key sent to the wrong LG shows in the answer.
+        let pressed = try await f.call("remote_press", ["host": "Lab", "keys": ["up"]])
+        #expect(Self.text(pressed).contains("Lab, 32SQ780S-WY at 127.0.0.1"), "\(Self.text(pressed))")
+    }
 
     @Test("remote_status never pairs: an unpaired TV is reachable and not paired, and Next says pair")
     func statusNeverPairs() async throws {
