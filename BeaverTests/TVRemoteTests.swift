@@ -7,7 +7,7 @@ import Synchronization
 @testable import BeaverCore
 
 /// D101: Beaver drives an LG TV like its remote, over LG's network remote (SSAP).
-@Suite("TV remote (LG SSAP, D101)")
+@Suite("TV remote (LG SSAP, D101)", .timeLimit(.minutes(1)))
 struct TVRemoteTests {
 
     private static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
@@ -788,13 +788,9 @@ final class FakeLGTV: Sendable {
         let ws = try NWListener(using: params)
         let http = try NWListener(using: httpParams)
         let queue = DispatchQueue(label: "FakeLGTV.start")
-        for listener in [ws, http] {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                let once = Mutex(false)
-                listener.newConnectionHandler = { $0.cancel() }
-                listener.stateUpdateHandler = { if case .ready = $0, !once.withLock({ let was = $0; $0 = true; return was }) { done.resume() } }
-                listener.start(queue: queue)
-            }
+        for (listener, name) in [(ws, "The fake LG TV's socket listener"), (http, "The fake LG TV's HTTP listener")] {
+            listener.newConnectionHandler = { $0.cancel() }
+            try await listener.startListening(as: name, on: queue)
         }
         let tv = FakeLGTV(ws: ws, http: http)
         ws.newConnectionHandler = { [weak tv] in tv?.serveSocket($0) }

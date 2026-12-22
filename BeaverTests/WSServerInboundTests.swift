@@ -3,7 +3,7 @@ import Foundation
 import Network
 @testable import BeaverCore
 
-@Suite("WSServer inbound order")
+@Suite("WSServer inbound order", .timeLimit(.minutes(1)))
 struct WSServerInboundTests {
 
     /// The app opens the live session on `.connected` and stores frames
@@ -12,10 +12,7 @@ struct WSServerInboundTests {
     @Test("Frames sent the moment a client connects arrive after .connected")
     func framesAreBracketedByConnectAndDisconnect() async throws {
         let server = WSServer(port: 19_081)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
 
         // The race is narrow on loopback: with reading started before
         // `.connected` is yielded, only a few rounds in 200 reorder.
@@ -57,13 +54,9 @@ struct WSServerInboundTests {
     @Test("A client that ends its stream without a close frame is disconnected")
     func endOfStreamDisconnects() async throws {
         let server = WSServer(port: 19_087)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
 
-        let client = NWConnection(host: "127.0.0.1", port: 19_087, using: .tcp)
-        client.start(queue: .global())
+        let client = try await connect(toLocalPort: 19_087)
         let upgrade = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         client.send(content: Data(upgrade.utf8), completion: .idempotent)
@@ -95,10 +88,7 @@ struct WSServerInboundTests {
     @Test("Frames that arrive with the client's close are all kept, before .disconnected")
     func framesBeforeCloseAreKept() async throws {
         let server = WSServer(port: 19_506)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
         let upgrade = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         // Client frames are masked; a zero key leaves the payload as is.
@@ -108,13 +98,10 @@ struct WSServerInboundTests {
         let frames = frame(0x1, Array("first".utf8)) + frame(0x1, Array("second".utf8)) + frame(0x8, [0x03, 0xE8])
 
         for round in 0..<1_000 {
-            let client = NWConnection(host: "127.0.0.1", port: 19_506, using: .tcp)
-            client.start(queue: .global())
+            let client = try await connect(toLocalPort: 19_506)
             client.send(content: Data(upgrade.utf8), completion: .idempotent)
             // The 101: from here on the bytes are WebSocket frames.
-            await withCheckedContinuation { done in
-                client.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in done.resume() }
-            }
+            _ = try await client.read("round \(round): no 101 from the server")
             // Both frames, the close frame and the FIN in one go.
             client.send(content: Data(frames), contentContext: .finalMessage, isComplete: true, completion: .idempotent)
             @Sendable func drain() {
@@ -151,10 +138,7 @@ struct WSServerInboundTests {
     @Test("Two clients stay connected, frames say who sent them, commands reach the right one")
     func twoClients() async throws {
         let server = WSServer(port: 19_084)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
         func connect() async throws -> URLSessionWebSocketTask {
             let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19084")!)
             c.resume()
@@ -206,10 +190,7 @@ struct WSServerInboundTests {
     @Test("disconnect(_:) closes one client and leaves the other connected")
     func disconnectOne() async throws {
         let server = WSServer(port: 19_085)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
         func connect() async throws -> URLSessionWebSocketTask {
             let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19085")!)
             c.resume()

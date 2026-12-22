@@ -96,6 +96,11 @@ does the same for a manual release.
   repeating the call, which could type the text or press the key twice.
   They now say it may have gone through and to check the TV first. This was
   true of LG TVs since 4.26.0.
+- **A client that connects, sends and closes at once keeps its logs.** On a
+  busy Mac, Beaver could handle such a connection's failure before the
+  connection itself: the client showed up as "failed before the WebSocket
+  handshake" and what it had sent was lost. Beaver now handles a
+  connection's states in the order they arrive.
 
 ## [4.27.0] - 2026-12-12
 

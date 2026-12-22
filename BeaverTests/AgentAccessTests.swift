@@ -3,7 +3,7 @@ import Testing
 import Foundation
 @testable import BeaverCore
 
-@Suite("Agent Access", .serialized)
+@Suite("Agent Access", .serialized, .timeLimit(.minutes(1)))
 struct AgentAccessTests {
 
     private func post(_ port: UInt16, _ body: String) async throws -> JSON {
