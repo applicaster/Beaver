@@ -3908,7 +3908,8 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     so removing Beaver on one TV doesn't touch another.
   - A booted tvOS simulator advertises a Companion service at this Mac's
     addresses. Its app's session is refused like any device on this Mac
-    (D101), so the simulator isn't supported. It runs Apple's own
+    (D101), so the simulator isn't supported (D106 changed that: it goes
+    by its UDID). It runs Apple's own
     Companion service, so the driver was run against one (tvOS 27.0; its
     port read from the local process, nothing sent to the network):
     pairing with the code on its screen, a wrong code, pair-verify on a
@@ -3946,3 +3947,123 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   Android SDK, Python or Node — D94, D101); the tool-level text scrubber
   kept beside the drivers' (it can't tell a TV's words from Beaver's, so
   it mangles one of them).
+
+## D106. The Apple TV remote drives a tvOS simulator on this Mac
+
+**Status:** Accepted (2026-12-22). Amends D101 ("a device on this Mac has
+no remote") and D104 ("the simulator isn't supported"). D105 is the TV
+Remote window, on another branch.
+
+- **Decision:** the six `remote_*` tools and the remote strip drive an app
+  that runs in a tvOS simulator on this Mac, through the Apple TV driver
+  (D104). A simulator's address is its **UDID**: `host:
+  "<the simulator's UDID>"`, the same string `xcrun simctl` takes. A
+  session whose app runs in a tvOS simulator gets that UDID as its `host`
+  by itself, so `deviceId` and the strip work with nothing to pass. No new
+  tool, no new argument, no new driver.
+- **Why:** the team builds tvOS apps and runs them in the simulator, where
+  nothing could press a remote key for an agent: the simulator's own
+  remote is a window a person clicks. The driver already speaks to a
+  simulator (D104 ran against one); what was missing is telling Beaver
+  *which* simulator.
+- **How:**
+  - **Everything about a simulator is read from this Mac's process table**
+    (`Simulators`, `Beaver/Transport/Remote/Simulators.swift`), with the
+    calls `lsof` and `ps` are made of (`proc_pidinfo`, `proc_pidfdinfo`,
+    `sysctl`). Beaver runs no command for it, browses nothing and sends
+    nothing to the network. A booted simulator is a `launchd_sim` process
+    whose argument is a path inside the device's folder; the folder's name
+    is the UDID and its `device.plist` has the name and the runtime. Two
+    booted simulators measured 3 ms to list and 22 ms to search.
+    *Cost if wrong:* if a later Xcode starts simulators another way,
+    Beaver finds none: every session on this Mac reads "runs on this Mac"
+    again and a UDID reads "not booted". Nothing is driven by mistake, and
+    one function (`Simulators.booted`) is what to fix.
+  - **A session is tied to its simulator by its socket, not by what the
+    app says.** The app's connection reaches Beaver from a port on this
+    Mac. Beaver looks, among the processes started under each simulator's
+    `launchd_sim`, for the one that holds the TCP connection from that
+    port to Beaver's port; its simulator is the session's. Only a tvOS
+    runtime counts. `AppEnvironment.host(of:)` then answers the UDID where
+    it answered this Mac's address, so the tools, `beaver_status` and the
+    strip need no rule of their own.
+    The handshake can't do this: `deviceId` is an installation id, and
+    `model` and `deviceName` are the same for two simulators of one type.
+    `xcrun simctl list` says which simulators are booted, not which one
+    holds a connection.
+    *Cost if wrong:* an app that reaches Beaver through another process on
+    this Mac (a proxy) isn't tied, see the next point. A wrong tie would
+    need two connections to Beaver from the same port number at once,
+    which the kernel doesn't hand out.
+  - **When it can't be tied, Beaver doesn't guess**, not even with a
+    single tvOS simulator booted: other sessions and other people's work
+    boot simulators on the same Mac (a second one appeared while this was
+    being checked). The session keeps D101's "runs on this Mac", with one
+    more sentence: pass the simulator's UDID as `host`. The strip doesn't
+    show for it.
+    *Cost:* a proxied app needs `host` on every call and has no strip.
+  - **The Companion port comes from the simulator's own `rapportd`**, the
+    one started by that simulator's `launchd_sim`: the TCP port it listens
+    on. Beaver connects to it at `127.0.0.1`. No Bonjour, so no Local
+    Network permission and no query on the LAN (a Bonjour browse reaches
+    the LAN whatever interface it is given, D104). It must listen on
+    exactly one port; anything else is an error that says so.
+    *Cost if wrong:* a tvOS runtime whose `rapportd` listens on two ports
+    can't be driven until Beaver learns which is the Companion one.
+  - **An Apple TV remote at one of this Mac's own addresses is refused**
+    (`remote_pair(host: "127.0.0.1", driver: "appletv")`). D104's Bonjour
+    lookup finds a simulator there, the first that answers, and would put
+    a pairing code on a simulator that may belong to other work. The error
+    says to pass the UDID.
+    *Cost:* none known: a real Apple TV can't be reached through a tunnel
+    on this Mac anyway (its port comes from Bonjour, by its own address).
+  - **Which driver.** A `host` that is a UDID is the Apple TV driver's
+    (`RemoteDriver.drivesSimulators`), decided from the host alone, before
+    the session's platform, a stored credential or any probing. No other
+    driver is ever pointed at a UDID (it would look it up in DNS), and
+    naming another one (`driver: "lg"`) is refused.
+  - **Pairing is D104's, per simulator.** Two calls and a 4-digit code, on
+    the simulator's screen. A person reads it in the Simulator window; an
+    agent takes `xcrun simctl io <udid> screenshot <file>` and reads the
+    picture, and `remote_pair`'s result says so. The credential is kept in
+    the Keychain under the UDID. `xcrun simctl erase` makes the simulator
+    forget Beaver: the next call answers `notPaired`, as for a TV.
+    *Cost:* a deleted simulator's credential stays in the Keychain and
+    in `remote_status()`'s list as not booted (D101 has no "forget";
+    D105 adds one).
+  - **What a simulator's remote can't do names `simctl` instead.** No
+    screenshot (`xcrun simctl io <udid> screenshot`), no close (`xcrun
+    simctl terminate <udid> <bundle id>`), and no app list: the simulator
+    refuses it (error -6714), which Beaver reports as `unsupported` with
+    `xcrun simctl listapps <udid>`, so `remote_status(apps: true)` still
+    returns the status. Keys, text and a launch work as on a TV.
+- **Checked** (2026-12-22) on a tvOS 27.0 and a tvOS 18.2 simulator created
+  for it and deleted afterwards, never one that was already booted, through
+  the six tools with the shipped lookup and nothing on the network:
+  `remote_status(host: <UDID>)` found the remote in 4 ms; `remote_pair`
+  put the code on the screen a second or two after it returned, a
+  `simctl` screenshot read it and the second call paired (1.8 s); keys
+  moved the focus, text landed in a focused field (and was refused with
+  none), a launch opened the app; the app list, a screenshot and closing
+  an app answered `unsupported` with their `simctl` command; a simulator
+  shut down answered "isn't booted". The tie: a small program started
+  inside each simulator (`simctl spawn`) opened a connection to a
+  listener on this Mac, and the lookup named that simulator in 5 ms with
+  three simulators booted, one of them somebody else's; a connection from
+  the Mac itself was tied to none.
+- **Not checked:** tvOS 26 (its runtime is installed, the two around it
+  behave the same); an app built with quick-brick-xray in the simulator
+  and the Log feed's strip in the running app (the tie was checked with a
+  program that opens a socket the same way, not through Beaver's own
+  server); Xcode's cloned test simulators and SwiftUI previews.
+- **Alternatives:** asking the app (a `simulatorUDID` in the handshake:
+  an SDK release and app rebuilds, and the app's word instead of the
+  kernel's); "the only booted tvOS simulator" (wrong as soon as someone
+  else boots one); a pseudo address per session (`127.0.0.1` plus the
+  session: a remote belongs to an address so it can launch the app before
+  the app connects, D101); shelling out to `lsof` and `xcrun simctl list`
+  (hundreds of ms a call, output to parse, and D104 refused shelling out);
+  Beaver running `simctl` itself for the screenshot, the close and the app
+  list (a second way to reach the device with its own failures; an agent
+  on a Mac with a simulator has a shell, and the error hands it the
+  command).

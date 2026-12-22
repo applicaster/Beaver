@@ -199,8 +199,10 @@ extension AppEnvironment: DeviceLink {
     }
 
     nonisolated public func host(of sessionId: Int64) async -> String? {
-        guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }) else { return nil }
-        return await server.peerHost(connection)
+        guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }),
+              let peer = await server.peer(connection) else { return nil }
+        // D106: an app in a tvOS simulator on this Mac is driven at its simulator, which goes by its UDID.
+        return Simulators.host(ofPeer: peer.host, port: peer.port, server: server.listeningPort)
     }
 
     nonisolated public func connectTV(host: String, port: Int, name: String?) async throws -> Int64 {

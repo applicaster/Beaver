@@ -27,7 +27,7 @@ enum RemoteTools {
     static let maxPairMillis = 50_000
 
     private static let hostSchema = ToolSchema.string(
-        "The TV's IP address or host name, e.g. \"192.168.1.68\" (a URL or a port is stripped). Omit it for the TV of deviceId, the default device, or the only connected one.")
+        "The TV's IP address or host name, e.g. \"192.168.1.68\" (a URL or a port is stripped); a tvOS simulator on this Mac goes by its UDID. Omit it for the TV of deviceId, the default device, or the only connected one.")
 
     /// The kinds of TV Beaver drives, for descriptions: "LG TV".
     private static let kinds = RemoteDriver.names(RemoteDriver.all)
@@ -134,16 +134,18 @@ enum RemoteTools {
                 summary: TVRemoteError.unreachable(host: host, reason: unreachable).localizedDescription
                     + (paired ? "" : " It isn't paired yet either."),
                 structured: .object(structured),
-                next: [unreachableNext(unreachable, check: target.texts.check, then: example("remote_status", host))],
+                next: [unreachableNext(unreachable, host: host, check: target.texts.check, then: example("remote_status", host))],
                 sessionId: target.session?.id
             )
         }
         return ToolResult(
             summary: "\(target.label) answers but isn't paired. Pair it once (\(target.texts.pairHow)).",
             structured: .object(structured),
-            next: [example("remote_pair", host) + (target.driver?.pairing == .code
-                ? " — the TV shows a code; ask the user for it, then remote_pair again with code"
-                : " — ask the user to \(target.texts.accept)")],
+            next: [example("remote_pair", host) + (target.driver?.pairing != .code
+                ? " — ask the user to \(target.texts.accept)"
+                : RemoteHost.simulatorUDID(host) != nil
+                ? " — the simulator's screen shows a code: read it from a screenshot (`xcrun simctl io \(host) screenshot <file>`), then remote_pair again with code"
+                : " — the TV shows a code; ask the user for it, then remote_pair again with code")],
             sessionId: target.session?.id
         )
     }
@@ -185,7 +187,7 @@ enum RemoteTools {
         }
         // TVs (probed) and the rows that aren't one (no address, this Mac): only TVs are counted.
         var tvs: [String] = [], others: [String] = [], json: [JSON] = [], next: [String] = []
-        var problems: [(problem: String, check: String)] = []
+        var problems: [(problem: String, host: String, check: String)] = []
         for row in rows {
             let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — paired, no app connected"
             var o: [String: JSON] = ["host": JSON(row.host)]
@@ -199,15 +201,19 @@ enum RemoteTools {
                 continue
             }
             guard let state = probed[host] else {
-                o["note"] = "runs on this Mac: no TV remote"
+                // An app Beaver couldn't tie to its simulator (D106) still has one: say how to name it.
+                let simulator = row.driver?.drivesSimulators == true
+                let note = simulator ? "runs on this Mac, and Beaver can't tell in which simulator: pass the simulator's UDID as host"
+                                     : "runs on this Mac: no TV remote"
+                o["note"] = .string(note)
                 json.append(.object(o))
-                others.append("\(host)\(device): runs on this Mac, no TV remote")
+                others.append("\(host)\(device): " + (simulator ? note : "runs on this Mac, no TV remote"))
                 continue
             }
             o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil)
             if let problem = state.problem {
                 o["problem"] = .string(problem)
-                problems.append((problem, RemoteDriver.texts(of: row.driver?.id ?? "").check))
+                problems.append((problem, host, RemoteDriver.texts(of: row.driver?.id ?? "").check))
             }
             json.append(.object(o))
             tvs.append("\(host)\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
@@ -219,7 +225,9 @@ enum RemoteTools {
             let host = rows.lazy.compactMap(\.host).first { probed[$0] != nil } ?? "<its IP>"
             next.insert("apps needs one TV: pass its host, e.g. \(example("remote_status", host, "apps: true"))", at: 0)
         }
-        if let first = problems.first { next.append(unreachableNext(first.problem, check: first.check, then: "remote_status()")) }
+        if let first = problems.first {
+            next.append(unreachableNext(first.problem, host: first.host, check: first.check, then: "remote_status()"))
+        }
         let summary = (tvs.isEmpty ? "No TV to drive" : "\(tvs.count) TV(s) to drive: " + tvs.joined(separator: "; "))
             + (others.isEmpty ? "" : (tvs.isEmpty ? ": " : "; not a TV to drive: ") + others.joined(separator: "; "))
         return ToolResult(
@@ -231,9 +239,16 @@ enum RemoteTools {
     }
 
     /// What to do about a TV that doesn't answer; Beaver's own network access first when that is why.
-    /// `check`: what the driver says to check on the TV (its `Texts.check`), or nothing.
-    private static func unreachableNext(_ problem: String, check: String, then call: String) -> String {
-        problem.contains("Local Network")
+    /// `check`: what the driver says to check on the TV (its `Texts.check`), or nothing. A simulator (D106) is on no
+    /// network: it is booted, or its UDID is wrong.
+    private static func unreachableNext(_ problem: String, host: String, check: String, then call: String) -> String {
+        if RemoteHost.simulatorUDID(host) != nil {
+            return "boot the simulator (`xcrun simctl boot \(host)`) or check its UDID (`xcrun simctl list devices`), then \(call)"
+        }
+        if RemoteHost.isThisMac(host) {
+            return "for a tvOS simulator pass its UDID as host (`xcrun simctl list devices booted` lists them); for a real TV, its address"
+        }
+        return problem.contains("Local Network")
             ? "ask the user to turn Beaver on in System Settings → Privacy & Security → Local Network (macOS keeps it off "
                 + "the local network), then \(call)"
             : "ask the user whether the TV is on and on this Mac's network" + (check.isEmpty ? "" : " (\(check))") + ", then \(call)"
@@ -244,7 +259,7 @@ enum RemoteTools {
     static let pair: MCPTool = MCPTool(
         name: "remote_pair",
         title: "Pair with a TV",
-        description: "Use once per TV, before the other remote_* tools: Beaver asks the TV for its remote (\(kinds)) and keeps the TV's key in the Keychain. Most TVs show a prompt a person must accept; a TV that shows a code instead answers codeNeeded at once: ask the user for the code and call again with code. Ask the user to be at the TV. A TV already paired answers at once.",
+        description: "Use once per TV, before the other remote_* tools: Beaver asks the TV for its remote (\(kinds)) and keeps the TV's key in the Keychain. Most TVs show a prompt a person must accept; a TV that shows a code instead answers codeNeeded at once: ask the user for the code and call again with code. Ask the user to be at the TV. A tvOS simulator shows its code on the simulator's screen, where `xcrun simctl io <its UDID> screenshot <file>` reads it. A TV already paired answers at once.",
         kind: .change,
         idempotent: true,
         inputSchema: ToolSchema.object([
@@ -283,11 +298,17 @@ enum RemoteTools {
         case .alreadyPaired(let paired): (info, already) = (paired, true)
         case .paired(let paired): (info, already) = (paired, false)
         case .codeNeeded(let shown):
+            // A simulator's screen is a file away (D106); a TV's needs a person in front of it.
+            let simulator = RemoteHost.simulatorUDID(host) != nil
+            let read = "`xcrun simctl io \(host) screenshot <file>`, then read the picture"
             return ToolResult(
-                summary: "The \(shown.label) shows a code. Ask the user for it, then call remote_pair again with it.",
+                summary: "The \(shown.label) shows a code" + (simulator
+                    ? " on the simulator's screen, a second or two after this call. Read it from a screenshot (\(read)) or ask the user, then call remote_pair again with it."
+                    : ". Ask the user for it, then call remote_pair again with it."),
                 structured: ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
                              "timeoutMs": JSON(timeout)],
-                next: [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\"")
+                next: (simulator ? [read] : [])
+                    + [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\"")
                        + " — while the TV still shows it; it expires if the TV takes it off the screen"],
                 sessionId: target.session?.id
             )
@@ -730,6 +751,14 @@ enum RemoteTools {
         }
         guard !RemoteHost.isThisMac(host) else {
             if let foreign = target.foreign { throw ToolError("\(foreign.text) Example: \(foreign.example).") }
+            // D106: an app in a tvOS simulator gets the simulator's UDID as its host by itself. Here its connection
+            // isn't held by a simulator's process (a proxy?), and Beaver doesn't guess among the booted ones.
+            if RemoteDriver.forPlatform(session.session.platform, among: ctx.remotes.drivers)?.drivesSimulators == true {
+                throw ToolError("\(device) runs on this Mac, and Beaver can't tell in which simulator: its connection doesn't "
+                    + "come from a simulator's own process. Pass the simulator's UDID as host (`xcrun simctl list devices "
+                    + "booted` lists them); for a real TV, its address. "
+                    + "Example: \(example(tool, "<the simulator's UDID>", rest)).")
+            }
             throw ToolError("\(device) runs on this Mac, so it has no TV remote. "
                 + "For a TV, pass its address. Example: \(example(tool, "192.168.1.68", rest)).")
         }

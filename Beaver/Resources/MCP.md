@@ -190,17 +190,20 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      options → ADB debugging). **Pair…**, then on the TV tick "Always allow
      from this computer" and choose Allow. Keys, text (plain Latin letters,
      digits and punctuation) and the camera work; there is no Exit key.
-   - **Apple TV** (a real one; the tvOS simulator isn't supported): **Pair…**
-     makes the TV show a 4-digit code; type it into the strip's field and
-     click **Pair** (**Cancel** takes the code off the TV). Arrows, OK,
-     Back, Home and the play keys; text while a text field has focus; no
-     camera and no Enter.
+   - **Apple TV:** **Pair…** makes the TV show a 4-digit code; type it
+     into the strip's field and click **Pair** (**Cancel** takes the code
+     off the TV). Arrows, OK, Back, Home and the play keys; text while a
+     text field has focus; no camera and no Enter.
+   - **tvOS simulator** (it needs Xcode; Beaver 4.29.0 or later): run a
+     tvOS app in a simulator on this Mac and view its session. The strip is
+     the Apple TV's, and the code appears in the Simulator window. With two
+     simulators booted, the strip drives the one the app runs in.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `beaver_status` | Every connected device (its `id` is the `deviceId` other tools take; `host` is the address it connects from, an LG TV's for `remote_*`), live and viewed session, latest event id, where the device connects (every address), why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, how long old sessions are kept (`retentionDays`) and the store's size (`storeBytes`) |
+| `beaver_status` | Every connected device (its `id` is the `deviceId` other tools take; `host` is the address it connects from, a TV's for `remote_*`; for an app in a tvOS simulator on this Mac it is the simulator's UDID), live and viewed session, latest event id, where the device connects (every address), why Beaver can't accept devices if it can't, recent connections that failed before becoming a device, how long old sessions are kept (`retentionDays`) and the store's size (`storeBytes`) |
 | `sessions_list` | Stored sessions, newest first, with app, device and counts |
 | `sessions_import` | Open a Beaver / zapp-support JSON or a HAR file as a new session |
 | `sessions_export` | Write a session (or a filtered part) as JSON, or its requests as HAR |
@@ -241,8 +244,8 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `scheme_build` | Build a deep link into a Zapp app (Scheme Generator): open, present, web page, layout, X-Ray, native and plugin hosts, with the app's scheme from its storage; fill the form on screen, copy it, save its QR code |
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
-| `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Apple TV): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and paired TV. Never pairs |
-| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `timeoutMs` up to 50000 |
+| `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and paired TV. Never pairs |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV only launches); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
@@ -468,7 +471,9 @@ over the Chrome DevTools Protocol. The TV's developer mode must be on.
 Four kinds of TV under the same six tools: LG webOS (Beaver 4.26.0 or
 later), and Samsung Tizen, Android TV / Fire TV and Apple TV (Beaver 4.28.0
 or later). The TV is found by `host` (its IP address), or by `deviceId`: the
-address a TV app connects from. Nothing is installed on the TV.
+address a TV app connects from. Nothing is installed on the TV. A tvOS
+simulator on this Mac is an Apple TV whose `host` is its UDID (Beaver 4.29.0
+or later): step 9.
 
 Beaver picks the kind of remote (`driver`) from the connected app's
 platform, else from what that address was paired as, else by asking the
@@ -480,7 +485,7 @@ tell, or says several kinds answer.
 | LG webOS (`lg`) | nothing | Accept on the TV's prompt | — |
 | Samsung Tizen, 2018 or newer (`samsung`) | the TV on (not in standby), on the Mac's subnet | Allow on the TV's prompt | take a screenshot; say which app is in front; list apps (2020 and newer); add to a field's text it hasn't seen |
 | Android TV, Fire TV (`androidtv`) | Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging) | "Allow USB debugging?" with **Always allow from this computer** ticked | press EXIT; type anything but printable ASCII; give app titles (ids only) |
-| Apple TV (`appletv`) | a real Apple TV on the Mac's network (the tvOS simulator isn't supported) | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks |
+| Apple TV (`appletv`) | an Apple TV on the Mac's network, or a booted tvOS simulator on this Mac | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks; a simulator doesn't list its apps either |
 
 What a TV's remote can't do answers "unsupported" with what to use instead:
 don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
@@ -555,9 +560,27 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    Samsung TV or an Apple TV, what the app logged: `logs_query(since:
    "1m")`); repeating the call could press the key or type the text twice.
 8. "Busy": another call or a click in Beaver holds the TV — call again in a
-   moment. "Runs on this Mac": that device is a simulator or a local build,
-   not a TV; pass the TV's `host`. "Is iOS 18, which has no TV remote in
-   Beaver": the device is no kind of TV Beaver drives; pass a TV's `host`.
+   moment. "Runs on this Mac": that device is an iPhone simulator, a browser
+   or a local build, not a TV; pass the TV's `host`. "Is iOS 18, which has
+   no TV remote in Beaver": the device is no kind of TV Beaver drives; pass
+   a TV's `host`.
+9. A tvOS app in a simulator on this Mac (Beaver 4.29.0 or later) is driven
+   like an app on an Apple TV, and nothing goes over the network.
+   `remote_status(deviceId: "<id>")` finds the simulator the app runs in,
+   whichever others are booted; its `host` is the simulator's UDID, which
+   also works with no app connected: `remote_app(host: "<UDID>", action:
+   "launch", appId: "com.example.app")` (`xcrun simctl list devices booted`
+   lists the UDIDs). Pair once per simulator: `remote_pair(deviceId:
+   "<id>")` puts a 4-digit code on the simulator's screen a second or two
+   later; read it with `xcrun simctl io <UDID> screenshot /tmp/code.png`
+   (or ask the user, who sees it in the Simulator window), then
+   `remote_pair(deviceId: "<id>", code: "1234")`. `xcrun simctl erase` makes the simulator forget Beaver:
+   pair again. Keys, text and a launch work as on an Apple TV. A
+   screenshot, closing an app and the app list answer "unsupported" with
+   the `simctl` command that does it. "Can't tell in which simulator": the
+   app reaches Beaver through another process (a proxy), so pass the UDID
+   as `host`. "Can't reach the tvOS simulator": it isn't booted, or the
+   UDID is wrong.
 
 ### toolboxes — use what the app offers beyond commands
 

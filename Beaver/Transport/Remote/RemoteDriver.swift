@@ -47,6 +47,9 @@ public struct RemoteDriver: Sendable {
     public var knowsForegroundApp = true
     /// Whether `enter()` can work: `remote_type` refuses `submit` and the strip shows no Enter without it.
     public var hasEnter = true
+    /// Whether this kind of remote drives a simulator on this Mac, whose `host` is its UDID (D106). No other driver
+    /// is ever pointed at one.
+    public var drivesSimulators = false
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
