@@ -115,7 +115,8 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         case .pairingTimedOut(let host, let driver):
             "Nobody accepted the pairing prompt on the TV at \(host) in time. Pair again, then \(RemoteDriver.texts(of: driver).accept)."
         case .pairingDeclined(let host, let driver):
-            "The TV at \(host) declined the pairing. Pair again, and \(RemoteDriver.texts(of: driver).accept) this time."
+            "The TV at \(host) \(RemoteDriver.texts(of: driver).declined). "
+                + "Pair again, and \(RemoteDriver.texts(of: driver).accept) this time."
         case .certificateChanged(let host):
             "The TV at \(host) shows a different certificate than when it was paired, so Beaver sent it nothing. "
                 + "If the TV was reset or replaced, pair it again; otherwise check that this address is still your TV."

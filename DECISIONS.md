@@ -3804,8 +3804,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   always `Beaver`: the TV binds its token to the name) and the app calls
   (`POST` / `DELETE /api/v2/applications/<id>`).
   - The TV's first verdict decides: `ms.channel.connect` (store the token,
-    a string or a number; TVs renew it), `unauthorized` (a Deny: the
-    credential is dropped), `timeOut` (asleep or another subnet), silence.
+    a string or a number; TVs renew it), `unauthorized` (a Deny, or on a
+    2018 TV probably a prompt nobody answered — the error allows for both;
+    the credential is dropped), `timeOut` (asleep or another subnet),
+    silence.
     A stored token never asks for a prompt. A TV in standby or without
     `TokenAuthSupport` (2016–2017) is recognised as a Samsung TV and told
     why it can't be driven, before any waiting.
@@ -3816,8 +3818,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   - `SendInputString` carries the field's **whole** text, so the driver
     follows the TV's keyboard events: `replace: false` works only when it
     has seen the field's text on this connection and the field isn't a
-    password; otherwise `unsupported`, naming `replace: true`. With no
-    keyboard open the text is refused. The field's text stays in memory.
+    password; otherwise `unsupported`, naming `replace: true`. Once
+    Beaver has seen the keyboard close on a connection the text is
+    refused; until then it is sent, and a TV with no keyboard open takes
+    it silently. The field's text stays in memory.
   - No screenshot (the server has no such call; CDP's never answers on
     Tizen) and no foreground app (the API only answers "is app X
     visible"). The app list exists on 2019 and older firmware only.
@@ -3926,11 +3930,35 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   "…which has no TV remote in Beaver (it drives LG, Samsung, Android TV /
   Fire TV and Apple TV)"); results gain `driver`. The task-level
   certificate handler fixes a screenshot served over `https`.
-- **Not checked on a TV when this was written** (design §8 has the full
-  list; the PR says what the device check then confirmed):
-  - Samsung: app calls on 8002 from this Mac, a forgotten token, that text
-    replaces, `KEY_REWIND` / `KEY_BLUE` / `KEY_EXIT` / `KEY_MENU`, the
-    certificate across restarts.
+- **Checked on a TV** (2026-12-22, a build of this branch driven through
+  the `remote_*` tools; "seen" is a person watching the screen, "TV" the
+  TV's own REST API):
+  - Samsung UN40NU7100 (2018, Tizen 4). Pairing works. The first prompt
+    came back as `ms.channel.unauthorized` about 32 s after the call; the
+    second attempt showed the prompt again and paired. So an unanswered
+    prompt probably reads as `unauthorized` there, not `timeOut` (whether
+    Deny was pressed isn't known), and the error for it now says both.
+    The stored token drove the TV after Beaver restarted, with no pairing
+    call (the TV wasn't restarted). HOME, the arrows, VOLUMEUP and
+    VOLUMEDOWN: seen. MENU opened the TV's menu and EXIT closed it: seen;
+    EXIT also closed a sideloaded app in front (TV). REWIND reached that
+    app; which key code it arrived as wasn't read. The app list came
+    back, with two sideloaded builds as `<package>.<name>`; launch and
+    close of both: TV. `remote_type(replace: true)` typed into, replaced
+    and cleared a search field: seen; without `replace` it was refused as
+    designed. A text sent with no keyboard open succeeded and typed
+    nothing. `osVersion` is null on this model.
+  - LG 43UK6300PUE (webOS 4), for regressions: DOWN reached the app, a
+    launch was confirmed by the foreground app, the screenshot works.
+    Text wasn't tried.
+- **Still to check on a TV** (design §8 has the full list):
+  - Samsung: all of it on a newer TV (Tizen 6.5 was the one meant: app
+    calls on 8002, that text replaces); on any TV a token the TV forgot,
+    Access Notification set to "Every Time", `KEY_BLUE`, which key code
+    `KEY_REWIND` arrives as, the certificate after a TV restart and across
+    two TVs; and whether Tizen 4 sends the keyboard events at all (adding
+    without `replace` was refused and a text with no keyboard open went
+    out, which fits a TV that sends none).
   - Android TV: the dialog for Beaver's key and "Always allow" across a
     reconnect, clearing a field, Android 12+'s `dumpsys`, Fire OS, a 4K
     screenshot.

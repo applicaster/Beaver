@@ -244,7 +244,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Apple TV): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and paired TV. Never pairs |
 | `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key |
-| `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
+| `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV only launches); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
 | `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV; a Samsung TV and an Apple TV answer what to use instead |
 | `beaver_guide` | These recipes, by topic |
@@ -525,6 +525,9 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      OK), and text **replaces** what the field holds: send the whole text
      with `replace: true`. Without it Beaver adds to the field only when it
      has seen the field's text since connecting, and never to a password.
+     With no keyboard open Beaver refuses the text only if it saw the
+     keyboard close; otherwise the TV takes it silently (a 2018 TV did), so
+     check on the TV or in the app's logs.
    - Android TV / Fire TV: printable ASCII only (other text is refused
      before anything is sent: use the TV's on-screen keyboard through
      `remote_press`). `replace: true` clears up to 200 characters.

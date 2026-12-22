@@ -27,6 +27,9 @@ public struct RemoteDriver: Sendable {
         public var accept: String
         /// The strip's line while a pairing waits on the TV. LG: "Accept the prompt on the TV…"
         public var pairingLine: String
+        /// What the TV did, for pairingDeclined — after "The TV at <host> ". A kind whose TVs report something else the
+        /// same way says so here.
+        public var declined = "declined the pairing"
     }
 
     /// A remote's budgets (D101): getting ready per hold, the best-effort model and OS read, a probe.

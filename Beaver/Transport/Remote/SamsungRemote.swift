@@ -192,8 +192,8 @@ actor SamsungRemote: RemoteConnection {
         guard let sent, sent === channel else { throw TVRemoteError.unconfirmed(what: what) }
     }
 
-    // ponytail: design §8 Samsung 3 — `SendInputString` replacing the field, and the ime events, are seen on a 2021 TV
-    // only; check on Tizen 4.0 and 6.5 (type twice into one field), and what a string does with no keyboard open.
+    // ponytail: design §8 Samsung 3 — `SendInputString` replacing the field is seen on a 2021 TV and a 2018 one (Tizen 4,
+    // which took a string silently with no keyboard open: D104); the ime events on the 2021 TV only. Check Tizen 6.5.
     func type(_ text: String, replace: Bool) async throws {
         try await ensureConnected(by: readyDeadline())
         let whole: String
@@ -647,7 +647,9 @@ extension RemoteDriver {
                          pairHow: "a person chooses Allow on the TV",
                          accept: "choose Allow on the TV (a remembered Deny is under Settings → General → External Device "
                              + "Manager → Device Connection Manager → Device List)",
-                         pairingLine: "Choose Allow on the TV…"),
+                         pairingLine: "Choose Allow on the TV…",
+                         // A 2018 TV answered `unauthorized` some 30 s after a prompt that was probably never answered (D104).
+                         declined: "declined the pairing, or nobody answered its prompt (some Samsung TVs report both the same way)"),
             make: { host, keys, timing in
                 SamsungRemote(host: host, keys: keys, endpoints: endpoints, timing: timing, requestTimeout: requestTimeout,
                               keyGap: keyGap)

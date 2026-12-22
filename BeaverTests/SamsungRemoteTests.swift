@@ -146,7 +146,7 @@ struct SamsungRemoteTests {
         #expect(tv.upgrades.map(\.token) == [nil, "T1"])
     }
 
-    @Test("Deny on the TV is pairingDeclined; nothing is stored")
+    @Test("Deny on the TV is pairingDeclined, and says the prompt may have gone unanswered; nothing is stored")
     func pairDeclined() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
@@ -156,7 +156,11 @@ struct SamsungRemoteTests {
             try await Self.remote(tv, keys: keys).pair(code: nil, until: Self.soon())
         }
         #expect(keys.hosts().isEmpty)
-        #expect(TVRemoteError.pairingDeclined(host: Self.host, driver: "samsung").localizedDescription.contains("Device Connection Manager"))
+        let said = TVRemoteError.pairingDeclined(host: Self.host, driver: "samsung").localizedDescription
+        #expect(said.contains("Device Connection Manager"))
+        // A 2018 TV answered `unauthorized` to a prompt that was probably never answered (D104).
+        #expect(said.hasPrefix("The TV at \(Self.host) declined the pairing, or nobody answered its prompt (some Samsung TVs report both "
+                               + "the same way). Pair again, and choose Allow on the TV"))
     }
 
     @Test("Silence until the deadline, and the TV's own timeOut, are pairingTimedOut")
