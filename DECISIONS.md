@@ -3682,3 +3682,192 @@ D91 (Beaver #57) stays rejected.
 - **Alternatives:**
   - hiding the overlapping tools from `toolboxes_list`: loses the two cases where they're the right one;
   - instructions only: read once, forgotten by the time of the call.
+
+## D104. The TV remote drives Samsung, Android TV / Fire TV and Apple TV
+
+**Status:** Accepted (2026-12-12). Amends D101. Design:
+`plans/2026-12-12-tv-remote-drivers-design.md`; the three protocols, with
+their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
+
+- **Decision:** the six `remote_*` tools and the remote strip (D101) drive
+  four kinds of TV. No new tool and no per-platform argument: a registry
+  picks a driver per TV, and a driver that can't do something answers
+  `unsupported` with what to use instead.
+
+  | driver | session platforms | pairs with | keys | text | apps | screenshot |
+  |---|---|---|---|---|---|---|
+  | `lg` (D101) | `lg_tv` | a prompt | all | yes | launch, close, list, foreground | yes |
+  | `samsung` | `samsung_tv` | a prompt | all | replaces the field | launch, close; list on 2019 and older | no |
+  | `androidtv` | `android_tv`, `amazon_fire_tv` | a dialog | all but EXIT | ASCII | launch, close, list, foreground | yes |
+  | `appletv` | `tvos` | a code | 15 | yes, no Enter | launch, list | no |
+
+- **Why:** testers and agents reading a TV app's logs in Beaver had the
+  remote for LG only (D101); the other three platforms Zapp ships to still
+  meant the physical remote, `sdb`, `adb` or `atvremote` beside Beaver.
+- **How — the seam:**
+  - **A driver** (`RemoteDriver`, `Beaver/Transport/Remote/`) is a value:
+    id, name, the session platforms it serves, how it pairs (`.prompt` or
+    `.code`), its capabilities and keys, the phrases that differ per kind
+    of TV, and a factory for its remote. `RemoteDriver.all` is the list;
+    `TVRemotes`, the tools and the strip know a driver only through it.
+    Adding a kind of TV is one file and one element of `all`.
+  - **Which driver.** In order: the caller's `driver` argument
+    (`remote_pair`, `remote_status`); the connected session's platform; the
+    stored credential's driver; else every driver's port is probed (3 s,
+    enforced by the registry, so a driver that hangs can't hang the call)
+    and exactly one must answer. The argument comes first because it is
+    the only one a caller states on purpose and the only way out when a
+    platform hint is wrong. *Cost if wrong:* a wrong `driver` reads as
+    "nothing answers like that kind of TV"; dropping it fixes the call.
+  - **One credential per address, never shown to another driver.** A TV is
+    paired when a credential is stored for its address and names the
+    driver picked; anything else is `notPaired`, and each driver's remote
+    sees the Keychain through a view that holds only its own credential
+    (`DriverKeys`). *Cost:* two kinds of remote on one address can't both
+    stay paired. The Keychain item (D101) is unchanged; `clientKey` is each
+    driver's own secret.
+  - **Pairing with a code** takes two calls: `remote_pair(host, driver)`
+    makes the TV show its code and returns `codeNeeded`; `remote_pair(host,
+    code:, driver)` finishes on the connection the first call left open.
+    The half-done pairing lives in the driver's remote, kept like any
+    connected one; the TV isn't held between the calls. A code with nothing
+    waiting, a wrong code and a code for a prompt TV each have their own
+    error. The strip does both steps in place (a code field, **Pair**,
+    **Cancel**); Cancel and the strip going away call
+    `TVRemotes.cancelPairing`, which closes that connection so the TV takes
+    the code down.
+  - **Capabilities.** `RemoteCapability` keeps its four values;
+    `remote_status` reports the driver's set and keys. A missing capability
+    or part of one (`close` on Apple TV) is
+    `TVRemoteError.unsupported(what:instead:)`, which the tools end with an
+    example and never with "try again". `remote_press` refuses a whole
+    sequence that names a key the remote doesn't have, before the first
+    key. `Next:` lines suggest `remote_screenshot` and `foregroundApp` only
+    on a driver that has them, and `remote_status(apps: true)` on a TV that
+    can't list returns the status with the reason instead of failing.
+  - **The 45 s stop.** D101 refused a sequence planned past 45 s; a driver
+    whose key takes a second (ADB on Android ≤ 11) can run past a plan that
+    fits. `remote_press` now also stops a sequence that has run more than
+    45 s − `collectLogsMs` (+1 s) since its first key returned, naming the
+    keys sent. A sequence planned exactly at the limit still sends every
+    key, as in 4.26.0.
+  - **Typed text and pairing codes are never recorded — and one test says
+    so for every driver.** D101 scrubbed the typed text out of any
+    `refused` error inside `remote_type`. That garbled sentences a driver
+    words itself (typing "1" turned "over 1 MB" into "over … MB"), so the
+    hiding moved to where a TV's own words arrive: `LGRemote.type` and
+    `enter` scrub what the TV said (LG's output is identical); Samsung
+    quotes the TV's words only in the verdict at connect, before any text
+    is sent; ADB never quotes the output of the text command; the Apple TV
+    driver scrubs `_em`. So that a driver can't forget:
+    `RemoteSecretsTests` runs over `RemoteDriver.all` — each driver's fake
+    TV answers a type with an error that echoes the text, and the text must
+    be in no result, `structuredContent` or journal row; the same for the
+    code given to `remote_pair`. A driver added to `all` without its case
+    fails the test.
+  - **The certificate rule** (D101) moved to `RemoteTLS.swift`, shared by
+    LG and Samsung. It now also answers the challenge `URLSession` sends
+    to a task (`bytes(for:)` never asks the session-level handler): without
+    that every Samsung REST call failed, and an LG screenshot served over
+    `https` would have too.
+- **How — Samsung (Tizen).** Everything goes to `https://<host>:8002`
+  under one pinned certificate: the info document (`GET /api/v2/`), the
+  channel (`wss://…/api/v2/channels/samsung.remote.control`, client name
+  always `Beaver`: the TV binds its token to the name) and the app calls
+  (`POST` / `DELETE /api/v2/applications/<id>`).
+  - The TV's first verdict decides: `ms.channel.connect` (store the token,
+    a string or a number; TVs renew it), `unauthorized` (a Deny: the
+    credential is dropped), `timeOut` (asleep or another subnet), silence.
+    A stored token never asks for a prompt. A TV in standby or without
+    `TokenAuthSupport` (2016–2017) is recognised as a Samsung TV and told
+    why it can't be driven, before any waiting.
+  - Keys are `KEY_*` clicks, 120 ms apart; the TV acknowledges none, so
+    the pause after each send doubles as the check that the channel is
+    still up — a key sent into a dead channel is reported as not sent.
+  - `SendInputString` carries the field's **whole** text, so the driver
+    follows the TV's keyboard events: `replace: false` works only when it
+    has seen the field's text on this connection and the field isn't a
+    password; otherwise `unsupported`, naming `replace: true`. With no
+    keyboard open the text is refused. The field's text stays in memory.
+  - No screenshot (the server has no such call; CDP's never answers on
+    Tizen) and no foreground app (the API only answers "is app X
+    visible"). The app list exists on 2019 and older firmware only.
+  - *Costs if wrong:* a firmware that serves app calls only on 8001 can
+    press keys but not launch (fix: a second base URL); 2016–2017 TVs
+    aren't driven (they have no pairing at all); where `SendInputString`
+    inserts instead of replacing, `replace: false` doubles the text; the
+    certificate is probably shared by a firmware generation, so the pin
+    tells "another device or an interception at this address", not "this
+    very TV", and a firmware update can read as `certificateChanged`.
+- **How — Android TV and Fire TV: ADB on TCP 5555**, spoken by Beaver
+  itself over `NWConnection` (no `adb` binary, no adb server to collide
+  with a developer's). Chosen over the Android TV Remote Service because
+  it serves all six tools on both platforms (the service has no
+  screenshot, no app list, text only into an open keyboard, and doesn't
+  exist on Fire OS) and needs an RSA key instead of a hand-made X.509
+  client certificate and protobuf.
+  - The person turns on network debugging once and accepts "Allow USB
+    debugging?" with **Always allow** ticked; a Deny is silence, so it
+    reads as a timeout. Beaver's key is its own RSA-2048 key per TV, kept
+    only in the Keychain — not `~/.android/adbkey`, which would skip the
+    dialog but reads a private key from another tool's file.
+  - Beaver sends a fixed set of commands (`input keyevent`, `input text`,
+    `dumpsys`, `cmd package`, `monkey`, `am force-stop`, `screencap -p`,
+    `getprop`). A caller's app id must match Android's package rule (no
+    shell syntax fits it) and text goes inside single quotes; anything
+    else is refused before a byte is sent. Output is capped (1 MB text,
+    32 MB picture) and timed.
+  - Text is printable ASCII only: `input text` types nothing at all when
+    one character has no key, so other text is refused up front with the
+    count of such characters. App titles are package ids. A screenshot
+    over 1920 px wide or 2 MB is scaled and re-encoded as JPEG.
+  - Only `android_tv` and `amazon_fire_tv` sessions map to this driver: a
+    phone's ADB would work by accident, untested.
+  - *Costs if wrong:* a TV that offers only Android 11's "Wireless
+    debugging" (TLS, `adb pair`) isn't driven — the error says what to
+    turn on; the Remote Service can be added later as a second driver.
+    ADB is a shell on the TV for whoever holds the key, on a link with no
+    encryption: typed text crosses the LAN in the clear, as on LG's plain
+    `ws`.
+- **How — Apple TV: the Companion protocol**, what the iPhone's Remote
+  app speaks, ported from pyatv 0.18.0 (MIT) with its own outputs as test
+  vectors: OPACK, TLV8, SRP-6a (3072-bit, SHA-512) for the one-time
+  pair-setup with the TV's 4-digit code, X25519 + Ed25519 pair-verify on
+  every connection, ChaCha20-Poly1305 frames, and keyed-archive binary
+  plists for text. The big-number arithmetic is Beaver's own
+  (`Support/BigUInt.swift`): no dependency was added.
+  - The port differs per TV and changes, so the driver finds it over
+    Bonjour (`_companion-link._tcp`, `NSBonjourServices` in `Info.plist`)
+    on every connect. That lookup is the only discovery Beaver does.
+  - No close, no foreground app, no screenshot, no Enter (the protocol
+    has none); 15 keys. A new identity per TV, so removing Beaver on one
+    TV doesn't touch another. Unlike pyatv, the driver checks the TV's SRP
+    proof and its signature.
+  - The tvOS simulator has no Companion service (and a simulator's session
+    comes from this Mac's address, which has no remote).
+  - *Cost if wrong:* an agent can't restart the app under test through
+    `remote_app` (it uses the app's own toolbox or Xcode). Closing through
+    the app switcher was rejected: it closes whatever is focused there.
+- **What changed for an LG TV:** nothing on the wire, in timing or in its
+  tests. Sentences that said "LG" outside the driver now name the TV's
+  model or the driver ("is iOS 18; Beaver drives LG TVs only so far" →
+  "…which has no TV remote in Beaver (it drives LG, Samsung, Android TV /
+  Fire TV and Apple TV)"); results gain `driver`. The task-level
+  certificate handler fixes a screenshot served over `https`.
+- **Not checked on a TV when this was written** (design §8 has the full
+  list; the PR says what the device check then confirmed):
+  - Samsung: app calls on 8002 from this Mac, a forgotten token, that text
+    replaces, `KEY_REWIND` / `KEY_BLUE` / `KEY_EXIT` / `KEY_MENU`, the
+    certificate across restarts.
+  - Android TV: the dialog for Beaver's key and "Always allow" across a
+    reconnect, clearing a field, Android 12+'s `dumpsys`, Fire OS, a 4K
+    screenshot.
+  - Apple TV: that pairing works at all on tvOS 26–27 (pyatv issue #2837
+    reports no code shown, or the right code refused, for some), how long
+    the TV keeps a code up, `_mcc` 7 for skip, the text session.
+- **Alternatives:** per-platform tools (`samsung_*`, `adb_*`: four
+  vocabularies for agents; D101 already refused them); shelling out to
+  `adb`, `pyatv` or `samsungtvws` (testers run a built bundle with no
+  Android SDK, Python or Node — D94, D101); the tool-level text scrubber
+  kept beside the drivers' (it can't tell a TV's words from Beaver's, so
+  it mangles one of them).
