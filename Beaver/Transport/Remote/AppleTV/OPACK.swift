@@ -27,6 +27,11 @@ enum OPACK {
             guard case .dictionary(let pairs) = self else { return nil }
             return pairs.first { $0.key == .string(key) }?.value
         }
+
+        var string: String? { if case .string(let text) = self { text } else { nil } }
+        var int: Int64? { if case .int(let number) = self { number } else { nil } }
+        var data: Data? { if case .data(let bytes) = self { bytes } else { nil } }
+        var pairs: [Pair]? { if case .dictionary(let pairs) = self { pairs } else { nil } }
     }
 
     enum Failure: Error, Equatable {

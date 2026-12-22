@@ -50,7 +50,7 @@ public struct RemoteDriver: Sendable {
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
 
     /// Every kind of TV Beaver drives.
-    public static let all: [RemoteDriver] = [.lg(), .samsung(), .androidTV()]
+    public static let all: [RemoteDriver] = [.lg(), .samsung(), .androidTV(), .appleTV()]
 
     public static func named(_ id: String) -> RemoteDriver? { all.first { $0.id == id } }
 

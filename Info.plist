@@ -94,6 +94,12 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <!-- An Apple TV's remote (D104) is found over Bonjour on every
+         connect: its port changes. -->
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_companion-link._tcp</string>
+    </array>
     <!-- ── Imported types ───────────────────────────────────────── -->
     <!-- macOS declares no UTI for .har; without one, Export HAR's
          `UTType(filenameExtension:conformingTo:)` still works but the

@@ -56,12 +56,14 @@ struct SRPClient: Sendable {
     /// Throws for a B that is 0 mod N (srptools' check) or, stricter than srptools, not below N.
     mutating func process(salt: Data, serverPublicKey: Data) throws {
         let N = Self.prime
+        // Checked before `padded`, which traps on more than 384 bytes: the TV's value must not take Beaver down.
+        guard serverPublicKey.count <= 384 else { throw BadServerKey() }
         let B = BigUInt(bytes: serverPublicKey)
         guard !B.isZero, B < N else { throw BadServerKey() }
         let u = Self.scrambler(A, B)
         let x = BigUInt(bytes: Self.hash(salt, credentials))
         let kv = (Self.multiplier * Self.generator.power(x, modulus: N)) % N
-        // (B − k·v) mod N, kept non-negative for BigUInt.
+        // (B − k·v) mod N; B < N and kv < N, so the BigUInt subtraction can't go below zero (which would trap).
         let S = ((B + N - kv) % N).power(a + u * x, modulus: N)
         sessionKey = Self.hash(S.bytes)
         proof = Self.clientProof(username: username, salt: salt, A: A, B: B, K: sessionKey)

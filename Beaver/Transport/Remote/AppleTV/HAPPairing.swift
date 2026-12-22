@@ -63,6 +63,11 @@ enum HAPPairing {
     /// Method 0 (pair-setup), state 1. The TV shows its code when this arrives.
     static let setupM1 = TLV8.encode([(Tag.method, Data([0])), (Tag.state, Data([1]))])
 
+    /// The TV's answer to M1 before anyone reads the code: a TV still backing off answers with an error instead.
+    static func checkSetupM2(_ m2: Data) throws(Failure) {
+        _ = try items(of: m2, state: 2)
+    }
+
     /// M3 from the TV's salt and SRP key and the code; keep `srp` for M4 and M5.
     static func setupM3(answering m2: Data, code: String, srpKey: Data) throws(Failure) -> (message: Data, srp: SRPClient) {
         let items = try items(of: m2, state: 2)
@@ -134,8 +139,8 @@ enum HAPPairing {
         return (TLV8.encode([(Tag.state, Data([3])), (Tag.encryptedData, sealedM3)]), cipher)
     }
 
-    /// pyatv doesn't look at M4. A TV that no longer knows Beaver may answer it with an error.
-    // ponytail: how a real Apple TV refuses a removed client (an error here, a close, silence) is unverified (notes §5).
+    /// pyatv doesn't look at M4. A TV that no longer knows Beaver may answer it with an error, or hang up
+    /// (`AppleTVRemote.ensureConnected` reads both).
     static func checkVerifyM4(_ m4: Data) throws(Failure) {
         _ = try items(of: m4, state: 4)
     }

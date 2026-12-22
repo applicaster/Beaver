@@ -155,7 +155,8 @@ struct TVVerify {
 
 // MARK: - Tests
 
-@Suite("Companion codecs")
+// SRP is heavy in a debug build: one at a time leaves the other suites their CPU.
+@Suite("Companion codecs", .serialized)
 struct CompanionCodecTests {
     typealias Tag = HAPPairing.Tag
 
@@ -355,7 +356,9 @@ struct CompanionCodecTests {
     @Test
     func srpRefusesAZeroServerKey() {
         var srp = SRPClient(username: "Pair-Setup", password: "1111", privateKey: Data(repeating: 0x11, count: 32))
-        for b in [Data([0]), Data(count: 384), SRPClient.prime.bytes, (SRPClient.prime + BigUInt(1)).bytes] {
+        // The last two are longer than N: they would trap in `bytes(count: 384)` if they got that far.
+        for b in [Data(), Data([0]), Data(count: 384), SRPClient.prime.bytes, (SRPClient.prime + BigUInt(1)).bytes,
+                  Data(repeating: 0xFF, count: 385), Data(repeating: 0xFF, count: 60_000)] {
             #expect(throws: (any Error).self) { try srp.process(salt: Self.salt, serverPublicKey: b) }
         }
         #expect(!srp.verify(serverProof: Self.notesM2))
