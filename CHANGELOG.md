@@ -28,7 +28,7 @@ does the same for a manual release.
   - **Apple TV:** the TV shows a 4-digit code; type it into the strip.
     Arrows, OK, Back, Home, play keys and volume, text while a text field
     has focus, launching apps. No screenshot, and it can't close an app.
-    The tvOS simulator has no remote.
+    The tvOS simulator isn't supported.
 - **Agents:** `remote_status` and `remote_pair` take and return `driver`
   (`lg`, `samsung`, `androidtv`, `appletv`) and list what each TV's remote
   can do (`capabilities`, `keys`). An Apple TV pairs in two calls:
@@ -40,6 +40,8 @@ does the same for a manual release.
   TV's remote doesn't have refuses the whole sequence before anything is
   sent, and a sequence whose keys run slower than planned stops at 45 s,
   naming the keys already sent.
+- `remote_type` refuses text over 16 KB before anything is sent, and
+  `submit` on a TV whose remote has no Enter (an Apple TV).
 - Messages that said "LG" now name the TV's model or its kind.
 
 ### Fixed

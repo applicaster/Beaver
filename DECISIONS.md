@@ -3750,9 +3750,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     `TVRemoteError.unconfirmed(what:)`: the TV may have done it, or still
     be doing it (closing an ADB stream doesn't stop what it started). The
     tools then never say "nothing was sent" and never suggest the call
-    again, only how to check; no driver sends such a request twice. What
-    failed before it went out, and an error the TV answered, read as
-    before. Instead of resending, the ADB driver checks a connection idle
+    again, only how to check (a screenshot where the remote has one,
+    else that the TV still answers and what the app logged); no driver
+    sends such a request twice. What failed before it went out, and an
+    error the TV answered, read as before. Instead of resending, the ADB driver checks a connection idle
     for over 1 s with a command that does nothing, and reconnects if that
     fails.
   - **The 45 s stop.** D101 refused a sequence planned past 45 s; a driver
@@ -3864,15 +3865,45 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   every connection, ChaCha20-Poly1305 frames, and keyed-archive binary
   plists for text. The big-number arithmetic is Beaver's own
   (`Support/BigUInt.swift`): no dependency was added.
-  - The port differs per TV and changes, so the driver finds it over
-    Bonjour (`_companion-link._tcp`, `NSBonjourServices` in `Info.plist`)
-    on every connect. That lookup is the only discovery Beaver does.
+  - **Finding the TV.** The port differs per TV and changes, so the driver
+    looks it up over Bonjour (`_companion-link._tcp`, `NSBonjourServices`
+    in `Info.plist`) on every connect: it resolves each `AppleTV*` service
+    as it appears and takes the one at the address asked for, giving up
+    after 4 s. Only the port comes from the TV; the connection goes to the
+    address the caller named. That lookup is the only discovery Beaver
+    does. No automated test covers it (a test may not browse the network);
+    run by hand against a fake advertised on this Mac, it answered in
+    about a second.
+  - **Pairing.** `remote_pair` sends the first message and holds the
+    socket while the TV shows its code; the second call does the rest on
+    that socket. Beaver checks the TV's SRP proof before it sends its own
+    identity, and the TV's signature before it stores anything (pyatv
+    checks neither). A code passed as a number is padded back to 4
+    digits. A refusal at the start quotes the TV's words: no code exists
+    yet, and on tvOS 26–27 that refusal is the thing to diagnose.
+  - **Every connection** runs pair-verify against the stored key and
+    identifier, then the session bring-up in pyatv's order. The reader
+    switches to the cipher on the frame that ends pair-verify and drops
+    whatever arrived in the clear before it, so nothing planted on the
+    path can pass for a later reply; after that, a frame that isn't sealed
+    ends the connection.
+  - **Bounds on what the TV sends**, before it is read or decoded: 64 KB a
+    frame until the TV is verified and 1 MB after, 50,000 values in a
+    message, 4 MB of strings and data in a text plist (a shared object
+    counts every time it is referenced). The numbers a TV chooses for SRP
+    are checked before any arithmetic that could trap.
+  - **Keys** are a HID down and up under one deadline; a call cancelled
+    between the two still sends the up, so no key stays held. **Text** is
+    a text-input session whose events get no reply: as with Samsung's
+    keys, a short pause after the last event doubles as the check that
+    the link is still up.
   - No close, no foreground app, no screenshot, no Enter (the protocol
-    has none); 15 keys. A new identity per TV, so removing Beaver on one
-    TV doesn't touch another. Unlike pyatv, the driver checks the TV's SRP
-    proof and its signature.
-  - The tvOS simulator has no Companion service (and a simulator's session
-    comes from this Mac's address, which has no remote).
+    has none: `remote_type(submit: true)` is refused before anything is
+    typed, and the strip shows no Enter); 15 keys. A new identity per TV,
+    so removing Beaver on one TV doesn't touch another.
+  - A booted tvOS simulator advertises a Companion service at this Mac's
+    addresses. Its app's session is refused like any device on this Mac
+    (D101), so the simulator isn't supported.
   - *Cost if wrong:* an agent can't restart the app under test through
     `remote_app` (it uses the app's own toolbox or Xcode). Closing through
     the app switcher was rejected: it closes whatever is focused there.
@@ -3894,7 +3925,9 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     screenshot.
   - Apple TV: that pairing works at all on tvOS 26–27 (pyatv issue #2837
     reports no code shown, or the right code refused, for some), how long
-    the TV keeps a code up, `_mcc` 7 for skip, the text session.
+    the TV keeps a code up, `_mcc` 7 for skip, the text session, what a TV
+    that forgot Beaver answers (an error, or a hang-up), and the Bonjour
+    lookup on a Mac that never granted Local Network.
 - **Alternatives:** per-platform tools (`samsung_*`, `adb_*`: four
   vocabularies for agents; D101 already refused them); shelling out to
   `adb`, `pyatv` or `samsungtvws` (testers run a built bundle with no

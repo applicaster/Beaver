@@ -190,7 +190,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      options → ADB debugging). **Pair…**, then on the TV tick "Always allow
      from this computer" and choose Allow. Keys, text (plain Latin letters,
      digits and punctuation) and the camera work; there is no Exit key.
-   - **Apple TV** (a real one; the tvOS simulator has no remote): **Pair…**
+   - **Apple TV** (a real one; the tvOS simulator isn't supported): **Pair…**
      makes the TV show a 4-digit code; type it into the strip's field and
      click **Pair** (**Cancel** takes the code off the TV). Arrows, OK,
      Back, Home and the play keys; text while a text field has focus; no
@@ -480,7 +480,7 @@ tell, or says several kinds answer.
 | LG webOS (`lg`) | nothing | Accept on the TV's prompt | — |
 | Samsung Tizen, 2018 or newer (`samsung`) | the TV on (not in standby), on the Mac's subnet | Allow on the TV's prompt | take a screenshot; say which app is in front; list apps (2020 and newer); add to a field's text it hasn't seen |
 | Android TV, Fire TV (`androidtv`) | Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging) | "Allow USB debugging?" with **Always allow from this computer** ticked | press EXIT; type anything but printable ASCII; give app titles (ids only) |
-| Apple TV (`appletv`) | a real Apple TV on the Mac's network (the tvOS simulator has no remote) | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks |
+| Apple TV (`appletv`) | a real Apple TV on the Mac's network (the tvOS simulator isn't supported) | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks |
 
 What a TV's remote can't do answers "unsupported" with what to use instead:
 don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
@@ -529,8 +529,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      before anything is sent: use the TV's on-screen keyboard through
      `remote_press`). `replace: true` clears up to 200 characters.
    - Apple TV: only while a text field has focus (otherwise the call says
-     so). No Enter: leave out `submit` and move to the keyboard's Done key
-     with `remote_press`.
+     so). No Enter: `submit: true` is refused before anything is typed, so
+     leave it out and move to the keyboard's Done key with `remote_press`.
 5. `remote_screenshot(host: "192.168.1.68")` — the screen as an image (a
    1920×1080 JPEG in 3–4 s on a webOS 4.0 TV; a PNG from Android), also
    saved under Beaver's caches folder (`path`). Unprotected video is
@@ -551,8 +551,9 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    app's own `app` toolbox restarts it.
 7. "It may have gone through": the request went out and the TV's answer
    never came. Look first (`remote_screenshot`, `remote_status`'s
-   `foregroundApp`, or `beaver_status()` for the app's session); repeating
-   the call could press the key or type the text twice.
+   `foregroundApp`, or `beaver_status()` for the app's session; on a
+   Samsung TV or an Apple TV, what the app logged: `logs_query(since:
+   "1m")`); repeating the call could press the key or type the text twice.
 8. "Busy": another call or a click in Beaver holds the TV — call again in a
    moment. "Runs on this Mac": that device is a simulator or a local build,
    not a TV; pass the TV's `host`. "Is iOS 18, which has no TV remote in

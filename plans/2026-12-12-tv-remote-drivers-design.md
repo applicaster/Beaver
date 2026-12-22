@@ -616,8 +616,10 @@ TXT `rpFl & 0x4` means the TV allows no new remote (its Settings →
 AirPlay and HomeKit → Allow Access): pairing fails up front with what to
 change on the TV ⚠.
 
-The tvOS simulator has no Companion service, and a simulator's session
-comes from this Mac's address anyway ("runs on this Mac"). Docs say so.
+A simulator's session comes from this Mac's address and is refused
+("runs on this Mac"), so the tvOS simulator isn't supported; docs say so.
+(Written before the driver: "the simulator has no Companion service".
+Wrong: a booted one advertises it at this Mac's addresses.)
 
 ### 6.3 The wire
 
