@@ -27,17 +27,20 @@ struct AppleTVRemoteTests {
 
     private static func text(_ error: (any Error)?) -> String { (error as? LocalizedError)?.errorDescription ?? "\(String(describing: error))" }
 
+    /// Deadlines around SRP, a second of CPU a side in a debug build: they only have to end one day.
+    private static var soon: ContinuousClock.Instant { .now.advanced(by: .seconds(30)) }
+
     // MARK: - Pairing
 
-    @Test("Pairing takes two calls on one socket; the credential holds what the TV exchanged; the code is in no error")
+    @Test("Pairing takes two calls on one socket; the credential holds what the TV exchanged; the code is in no error; \"0427\" sent as 427 pairs")
     func pairInTwoCalls() async throws {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
         let remote = setup.remote()
-        #expect(try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) == .codeShown)
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .codeShown)
         #expect(setup.tv.setupStarts == 1)
         #expect(setup.keys.load(Self.host) == nil)
-        #expect(try await remote.pair(code: "1234", until: .now.advanced(by: .seconds(5))) == .paired(already: false))
+        #expect(try await remote.pair(code: "427", until: Self.soon) == .paired(already: false))
         #expect(setup.tv.connectionCount == 1)
 
         let stored = try #require(setup.keys.load(Self.host).flatMap(AppleTVRemote.stored))
@@ -46,66 +49,98 @@ struct AppleTVRemoteTests {
         #expect(stored.tvId == FakeAppleTV.tvID)
         let mine = try HAPPairing.Identity(seed: stored.seed, pairingID: stored.id)
         #expect(setup.tv.clients == [HAPPairing.Peer(identifier: Data(stored.id.utf8), publicKey: mine.publicKey)])
-        #expect(!setup.keys.load(Self.host)!.clientKey.contains("1234"))
 
         // Paired already: a new pairing only verifies, and the TV shows no code.
-        #expect(try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) == .paired(already: true))
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .paired(already: true))
         #expect(setup.tv.setupStarts == 1)
         await remote.disconnect()
     }
 
-    @Test("A wrong code is wrongCode and ends the pairing; a back-off names its seconds; neither carries the code")
+    @Test("Only short digits are padded")
+    func codesArePadded() {
+        #expect(["7", "427", "0427", "12345", "ab", ""].map(AppleTVRemote.padded) == ["0007", "0427", "0427", "12345", "ab", "0000"])
+    }
+
+    @Test("A wrong code is wrongCode and ends the pairing, whatever the TV's words echo; a back-off names its seconds")
     func wrongCode() async throws {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
         let remote = setup.remote()
-        #expect(try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) == .codeShown)
-        let wrong = await Self.error { _ = try await remote.pair(code: "9876", until: .now.advanced(by: .seconds(5))) }
+        setup.tv.update { $0.echoInSetupM3 = "9876" }
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .codeShown)
+        let wrong = await Self.error { _ = try await remote.pair(code: "9876", until: Self.soon) }
         #expect(wrong as? TVRemoteError == .wrongCode(host: Self.host))
-        #expect(!Self.text(wrong).contains("9876"))
+        #expect(!Self.text(wrong).contains("9876") && !String(describing: wrong).contains("9876"))
         #expect(setup.keys.load(Self.host) == nil)
         // The attempt used the pairing up: the right code now finds nothing waiting.
-        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
-            _ = try await remote.pair(code: "1234", until: .now.advanced(by: .seconds(5)))
-        }
+        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) { _ = try await remote.pair(code: "0427", until: Self.soon) }
 
         setup.tv.update { $0.backOff = 64 }
-        let backOff = await Self.error { _ = try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) }
+        let backOff = await Self.error { _ = try await remote.pair(code: nil, until: Self.soon) }
         guard case .refused(_, let why)? = backOff as? TVRemoteError else { Issue.record("\(String(describing: backOff))"); return }
         #expect(why.contains("64 seconds"))
-        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
-            _ = try await remote.pair(code: "1234", until: .now.advanced(by: .seconds(5)))
+        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) { _ = try await remote.pair(code: "0427", until: Self.soon) }
+    }
+
+    @Test("A TV whose own proof doesn't check out gets no M5, and nothing is stored")
+    func badProofInM4() async throws {
+        let setup = try await AppleTVSetup.start(paired: false)
+        defer { setup.stop() }
+        setup.tv.update { $0.badProof = true }
+        let remote = setup.remote()
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .codeShown)
+        let refused = await Self.error { _ = try await remote.pair(code: "0427", until: Self.soon) }
+        guard case .refused("pairing", let why)? = refused as? TVRemoteError else { Issue.record("\(String(describing: refused))"); return }
+        #expect(why.contains("didn't check out"))
+        try await waitFor { setup.tv.closedCount == 1 }
+        #expect(setup.tv.setupM5s == 0)
+        #expect(setup.keys.load(Self.host) == nil)
+    }
+
+    @Test("A pairing that can't start says what happened: hung up, silent, refused with the TV's words (cut), too long a frame")
+    func pairingThatCantStart() async throws {
+        let long = String(repeating: "w", count: 300)
+        let cases: [(FakeAppleTV.SetupStart, @Sendable (TVRemoteError) -> Bool)] = [
+            (.hangsUp, { if case .unreachable(_, let why) = $0 { why.contains("closed the connection") } else { false } }),
+            (.silent, { $0 == .noAnswer(what: "the pairing request") }),
+            (.refuses(["_em": .string("No PIN\n" + long), "_ec": 58822]), {
+                guard case .refused("pairing", let why) = $0 else { return false }
+                return why.contains("58822") && why.contains("(the TV said: No PIN www") && why.count < 250
+            }),
+            (.oversized, { if case .refused(_, let why) = $0 { why.contains("over 64 KB") } else { false } }),
+        ]
+        for (start, isRight) in cases {
+            let setup = try await AppleTVSetup.start(paired: false)
+            defer { setup.stop() }
+            setup.tv.update { $0.setupStart = start }
+            let began = ContinuousClock.now
+            let error = await Self.error { _ = try await setup.remote(ready: .seconds(2)).pair(code: nil, until: Self.soon) }
+            #expect((error as? TVRemoteError).map(isRight) == true, "\(start): \(String(describing: error))")
+            #expect(began.duration(to: .now) < .seconds(15))
+            #expect(setup.keys.load(Self.host) == nil)
         }
     }
 
-    @Test("The TV's words in a refused pair-setup echo what a test hands it; nothing thrown carries them")
-    func pairingErrorsNeverQuoteTheTV() async throws {
-        let setup = try await AppleTVSetup.start(paired: false)
-        defer { setup.stop() }
-        let remote = setup.remote()
-        setup.tv.update { $0.echoInSetupM3 = "4321" }
-        #expect(try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) == .codeShown)
-        let refused = await Self.error { _ = try await remote.pair(code: "4321", until: .now.advanced(by: .seconds(5))) }
-        guard case .refused? = refused as? TVRemoteError else { Issue.record("\(String(describing: refused))"); return }
-        #expect(!Self.text(refused).contains("4321"))
-        #expect(!String(describing: refused).contains("4321"))
-    }
-
-    @Test("A code after the TV hung up finds no pairing waiting")
+    @Test("A code after the TV hung up finds no pairing waiting; one the TV never answers is noAnswer about the code")
     func codeAfterTheSocketClosed() async throws {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
         setup.tv.update { $0.hangUpAfterSetupStart = true }
         let remote = setup.remote()
-        #expect(try await remote.pair(code: nil, until: .now.advanced(by: .seconds(5))) == .codeShown)
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .codeShown)
         try await waitFor { setup.tv.closedCount == 1 }
-        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
-            _ = try await remote.pair(code: "1234", until: .now.advanced(by: .seconds(5)))
-        }
+        // For the close to reach the remote: without it the outcome is the same, at the price of an SRP run.
+        try await Task.sleep(for: .milliseconds(100))
+        await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) { _ = try await remote.pair(code: "0427", until: Self.soon) }
         // A remote that never started a pairing has nothing waiting either.
         await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
-            _ = try await setup.remote().pair(code: "1234", until: .now.advanced(by: .seconds(5)))
+            _ = try await setup.remote().pair(code: "0427", until: Self.soon)
         }
+
+        setup.tv.update { $0.hangUpAfterSetupStart = false; $0.silentM3 = true }
+        let patient = setup.remote(requestTimeout: .seconds(2))
+        #expect(try await patient.pair(code: nil, until: Self.soon) == .codeShown)
+        await #expect(throws: TVRemoteError.noAnswer(what: "the code")) { _ = try await patient.pair(code: "0427", until: Self.soon) }
     }
 
     @Test("A TV that lets no new remote in (rpFl & 0x4) is refused before M1")
@@ -113,7 +148,7 @@ struct AppleTVRemoteTests {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
         setup.tv.update { $0.flags = 0x36786 }
-        let refused = await Self.error { _ = try await setup.remote().pair(code: nil, until: .now.advanced(by: .seconds(5))) }
+        let refused = await Self.error { _ = try await setup.remote().pair(code: nil, until: Self.soon) }
         guard case .refused(_, let why)? = refused as? TVRemoteError else { Issue.record("\(String(describing: refused))"); return }
         #expect(why.contains("Allow Access"))
         #expect(setup.tv.connectionCount == 0)
@@ -124,15 +159,32 @@ struct AppleTVRemoteTests {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
         let remotes = setup.remotes()
-        guard case .codeNeeded(let shown) = try await remotes.pair(Self.host, timeout: .seconds(5)) else {
+        guard case .codeNeeded(let shown) = try await remotes.pair(Self.host, timeout: .seconds(30)) else {
             Issue.record("expected codeNeeded"); return
         }
         #expect(shown.driver == "appletv")
         await remotes.cancelPairing(Self.host)
         try await waitFor { setup.tv.closedCount == 1 }
         await #expect(throws: TVRemoteError.noPairingWaiting(host: Self.host)) {
-            _ = try await remotes.pair(Self.host, code: "1234", timeout: .seconds(5))
+            _ = try await remotes.pair(Self.host, code: "0427", timeout: .seconds(30))
         }
+    }
+
+    @Test("A stored pairing the TV verifies and then falls silent on doesn't block a new one, which replaces it")
+    func aSilentTVCanBePairedAgain() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        let old = setup.keys.load(Self.host)
+        setup.tv.update { $0.silent = ["_systemInfo"] }
+        let remote = setup.remote(ready: .seconds(2))
+        #expect(try await remote.pair(code: nil, until: Self.soon) == .codeShown)
+        #expect(setup.tv.verifies == 1)
+        #expect(setup.keys.load(Self.host) == old)
+        #expect(try await remote.pair(code: "0427", until: Self.soon) == .paired(already: false))
+        #expect(setup.keys.load(Self.host) != old)
+        setup.tv.update { $0.silent = [] }
+        try await setup.remote().press(.ok)
+        #expect(setup.keys.load(Self.host) != old)
     }
 
     // MARK: - Verify and the session
@@ -146,7 +198,7 @@ struct AppleTVRemoteTests {
         await remote.disconnect()
         try await remote.press(.ok)
         #expect(setup.tv.verifies == 2)
-        let bringUp = ["_systemInfo", "_touchStart", "_sessionStart", "TVRCSessionStart", "_interest", "_hidC", "_hidC"]
+        let bringUp = ["_systemInfo", "_touchStart", "_sessionStart", "TVRCSessionStart", "_tiStart", "_interest", "_hidC", "_hidC"]
         #expect(setup.tv.received.map(\.name) == bringUp + bringUp)
         let ids = setup.tv.received.filter { $0.name == "_systemInfo" }.compactMap { $0.content["_i"]?.string }
         #expect(ids.count == 2 && ids[0] == ids[1])
@@ -159,12 +211,13 @@ struct AppleTVRemoteTests {
         await remote.disconnect()
     }
 
-    @Test("A TV that no longer knows the pairing (an error in M2 or M4, another identifier) is notPaired; the key is gone")
+    @Test("A TV that no longer knows the pairing (error 2 in M2 or M4, another identifier or key) is notPaired; the stored one stays")
     func forgottenPairingIsNotPaired() async throws {
         let cases: [(String, @Sendable (inout FakeAppleTV.Script) -> Void)] = [
-            ("an error in M2", { $0.verifyM2Error = true }),
+            ("error 2 in M2", { $0.verifyError = 2 }),
             ("an unknown client in M4", { $0.forgetsClients = true }),
-            ("another TV identifier", { $0.otherIdentifier = true }),
+            ("another TV identifier", { $0.tvID = Data("00000000-0000-0000-0000-000000000000".utf8) }),
+            ("the right identifier, another key", { $0.otherKey = true }),
         ]
         for (name, change) in cases {
             let setup = try await AppleTVSetup.start()
@@ -173,7 +226,8 @@ struct AppleTVRemoteTests {
             await #expect(throws: TVRemoteError.notPaired(host: Self.host, driver: "appletv"), "\(name)") {
                 try await setup.remote().press(.ok)
             }
-            #expect(setup.keys.load(Self.host) == nil, "\(name)")
+            #expect(setup.tv.verifies == 1, "\(name)")
+            #expect(setup.keys.load(Self.host) != nil, "\(name)")
         }
         // A credential that doesn't decode is no pairing either, and is dropped.
         let keys = MemoryRemoteKeyStore()
@@ -183,8 +237,21 @@ struct AppleTVRemoteTests {
         #expect(keys.load(Self.host) == nil)
     }
 
-    @Test("A TV that hangs up right after verify is tried once more; twice in a row is notPaired")
-    func closeAfterVerifyReconnectsOnce() async throws {
+    @Test("Another pair-verify error is refused, with its number; the stored pairing stays")
+    func busyTVIsRefused() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        for code in [UInt8(7), 3, 6] {
+            setup.tv.update { $0.verifyError = code }
+            await #expect(throws: TVRemoteError.refused(what: "the connection", text: "the Apple TV answered pair-verify with error \(code)")) {
+                try await setup.remote().press(.ok)
+            }
+        }
+        #expect(setup.keys.load(Self.host) != nil)
+    }
+
+    @Test("A TV that hangs up is tried once more; twice on Beaver's proof is notPaired, anywhere else a closed connection; the pairing stays")
+    func hangUpsAreTriedOnceMore() async throws {
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
         setup.tv.update { $0.closesAfterVerify = 1 }
@@ -192,9 +259,68 @@ struct AppleTVRemoteTests {
         #expect(setup.tv.verifies == 2)
         #expect(setup.tv.received.filter { $0.name == "_hidC" }.map { $0.content["_hidC"] } == [7, 7])
 
-        setup.tv.update { $0.closesAfterVerify = 2 }
-        await #expect(throws: TVRemoteError.notPaired(host: Self.host, driver: "appletv")) { try await setup.remote().press(.home) }
-        #expect(setup.keys.load(Self.host) == nil)
+        let closed = TVRemoteError.unreachable(host: Self.host, reason: "the Apple TV closed the connection")
+        let notPaired = TVRemoteError.notPaired(host: Self.host, driver: "appletv")
+        let cases: [(String, @Sendable (inout FakeAppleTV.Script) -> Void, TVRemoteError)] = [
+            ("on the proof, twice", { $0.closesAfterVerify = 2 }, notPaired),
+            ("before M2, twice", { $0.closesBeforeM2 = 2 }, closed),
+            ("before M2, then on the proof", { $0.closesBeforeM2 = 1; $0.closesAfterVerify = 1 }, closed),
+            ("after a good _systemInfo", { $0.drops = ["_touchStart"] }, closed),
+        ]
+        for (name, change, expected) in cases {
+            let before = setup.tv.verifies
+            setup.tv.update { $0 = FakeAppleTV.Script(); change(&$0) }
+            await #expect(throws: expected, "\(name)") { try await setup.remote().press(.home) }
+            #expect(setup.tv.verifies == before + 2, "\(name)")
+            #expect(setup.keys.load(Self.host) != nil, "\(name)")
+        }
+    }
+
+    @Test("A frame planted in the clear before M4 is not taken for the next request's reply")
+    func plantedFramesAreDropped() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.plantsReply = true }
+        let remote = setup.remote()
+        try await remote.press(.ok)
+        #expect(try await remote.info().osVersion == "26.5.0")
+        await remote.disconnect()
+    }
+
+    @Test("A sealed event in the same write as M4 is decrypted, and the frames after it still check out")
+    func anEventOnTheHeelsOfM4() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.eventWithM4 = true }
+        let remote = setup.remote()
+        try await remote.press(.ok)
+        #expect(setup.tv.verifies == 1)
+        await remote.disconnect()
+    }
+
+    @Test("A frame that isn't sealed ends a verified connection")
+    func unsealedFramesEndTheConnection() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.unsealed = ["FetchLaunchableApplicationsEvent"] }
+        let remote = setup.remote()
+        let refused = await Self.error { _ = try await remote.apps() }
+        guard case .refused(_, let why)? = refused as? TVRemoteError else { Issue.record("\(String(describing: refused))"); return }
+        #expect(why.contains("failed its check"))
+        try await waitFor { setup.tv.closedCount == 1 }
+    }
+
+    @Test("A TV that answers neither TVRCSessionStart nor accepts _tiStart still takes keys")
+    func olderTVsStillTakeKeys() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.silent = ["TVRCSessionStart"]; $0.errors["_tiStart"] = ["_ec": 58822] }
+        let remote = setup.remote()
+        let start = ContinuousClock.now
+        try await remote.press(.ok)
+        #expect(start.duration(to: .now) < .seconds(15))   // the session's budget is 30 s
+        #expect(setup.tv.received.last?.name == "_hidC")
+        await remote.disconnect()
     }
 
     @Test("A reply with any of _em, _ec, _ed is an error; the TV's own words aren't quoted")
@@ -274,6 +400,8 @@ struct AppleTVRemoteTests {
         defer { setup.stop() }
         let remote = setup.remote()
         let secret = "pässwörd 🎉"
+        // Nothing to stop: some TVs say so.
+        setup.tv.update { $0.errors["_tiStop"] = ["_ec": 4] }
 
         setup.tv.update { $0.focused = false }
         let unfocused = await Self.error { try await remote.type(secret, replace: false) }
@@ -308,24 +436,55 @@ struct AppleTVRemoteTests {
         await remote.disconnect()
     }
 
-    @Test("A frame header over the limit closes the connection: a read is refused, a key that went out is unconfirmed; a read never answered is noAnswer")
+    @Test("A frame header over the limit closes the connection: a read is refused, a key that went out is unconfirmed; a read never answered is noAnswer, on a link then let go")
     func framesAreBounded() async throws {
         #expect(try CompanionConnection.plainFrame(3, Data([0xE1, 0x01])) == Data([3, 0, 0, 2, 0xE1, 0x01]))
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
-        let remote = setup.remote(requestTimeout: .milliseconds(400))
+        let remote = setup.remote(requestTimeout: .seconds(2))
         let list = "FetchLaunchableApplicationsEvent"
         setup.tv.update { $0.oversized = [list, "_hidC"] }
         let tooBig = await Self.error { _ = try await remote.apps() }
         guard case .refused(_, let why)? = tooBig as? TVRemoteError else { Issue.record("\(String(describing: tooBig))"); return }
-        #expect(why.contains("over 1 MB"))
+        #expect(why.contains("over 1024 KB"))
         try await waitFor { setup.tv.closedCount == 1 }
         await #expect(throws: TVRemoteError.unconfirmed(what: "the OK key")) { try await remote.press(.ok) }
 
         setup.tv.update { $0.oversized = []; $0.silent = [list] }
         await #expect(throws: TVRemoteError.noAnswer(what: "the app list")) { _ = try await remote.apps() }
         #expect(setup.tv.verifies == 3)
+        // The silent link is closed; the next call finds the TV anew.
+        try await waitFor { setup.tv.closedCount == 3 }
+        try await remote.press(.ok)
+        #expect(setup.tv.verifies == 4)
         await remote.disconnect()
+    }
+
+    @Test("A peer that stops reading ends a send at its deadline, and the connection; a message over the limit isn't sent at all")
+    func sendsAreBounded() async throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        let deaf = try NWListener(using: params)
+        defer { deaf.cancel() }
+        let ready = AsyncStream.makeStream(of: Void.self), kept = Mutex<[NWConnection]>([])
+        deaf.newConnectionHandler = { connection in
+            kept.withLock { $0.append(connection) }
+            connection.start(queue: .global())
+        }
+        deaf.stateUpdateHandler = { if case .ready = $0 { ready.continuation.finish() } }
+        deaf.start(queue: .global())
+        for await _ in ready.stream {}
+        let link = try await CompanionConnection.open(host: "127.0.0.1", port: try #require(deaf.port?.rawValue), by: Self.soon)
+        await #expect(throws: CompanionConnection.Failure.tooLong) {
+            try await link.send(8, ["a": .data(Data(count: AppleTVRemote.frameLimit))], by: Self.soon)
+        }
+        #expect(await link.isOpen)
+        // More than the two sockets hold.
+        await #expect(throws: CompanionConnection.Failure.timedOut) {
+            for _ in 0..<64 { try await link.write(Data(count: 1 << 20), by: .now.advanced(by: .seconds(1))) }
+        }
+        #expect(await !link.isOpen)
+        kept.withLock { for connection in $0 { connection.cancel() } }
     }
 
     // MARK: - Sent, and not confirmed
@@ -334,7 +493,7 @@ struct AppleTVRemoteTests {
     func aLaunchWithoutAnAnswerIsUnconfirmed() async throws {
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
-        let remote = setup.remote(requestTimeout: .milliseconds(400))
+        let remote = setup.remote(requestTimeout: .seconds(2))
         func launches() -> Int { setup.tv.received.filter { $0.name == "_launchApp" }.count }
         setup.tv.update { $0.silent = ["_launchApp"] }
         await #expect(throws: TVRemoteError.unconfirmed(what: "the launch of com.example.beaver")) { try await remote.launch("com.example.beaver") }
@@ -353,12 +512,14 @@ struct AppleTVRemoteTests {
     func aKeyWithoutAnAnswerIsUnconfirmed() async throws {
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
-        let remote = setup.remote(requestTimeout: .milliseconds(400))
+        let remote = setup.remote(requestTimeout: .seconds(2))
         @Sendable func states() -> [OPACK.Value?] { setup.tv.received.filter { $0.name == "_hidC" }.map { $0.content["_hBtS"] } }
         setup.tv.update { $0.silent = ["_hidC", "_mcc"] }
         await #expect(throws: TVRemoteError.unconfirmed(what: "the OK key")) { try await remote.press(.ok) }
         try await waitFor { states().count == 2 }
         #expect(states() == [1, 2])
+        // The up went first, then the silent link was let go.
+        try await waitFor { setup.tv.closedCount == 1 }
         await #expect(throws: TVRemoteError.unconfirmed(what: "the PLAY key")) { try await remote.press(.play) }
         #expect(setup.tv.received.filter { $0.name == "_mcc" }.count == 1)
 
@@ -367,6 +528,20 @@ struct AppleTVRemoteTests {
         #expect(states() == [1, 2, 1])
         await #expect(throws: TVRemoteError.unconfirmed(what: "the PLAY key")) { try await remote.press(.play) }
         #expect(setup.tv.received.filter { $0.name == "_mcc" }.count == 2)
+        await remote.disconnect()
+    }
+
+    @Test("A key's two halves share one deadline")
+    func aKeyHasOneDeadline() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        let remote = setup.remote(requestTimeout: .seconds(2))
+        try await remote.press(.up)
+        // The down is answered after 1.2 s, the up never.
+        setup.tv.update { $0.delays = ["_hidC": .milliseconds(1200)]; $0.silentUps = true }
+        let start = ContinuousClock.now
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the OK key")) { try await remote.press(.ok) }
+        #expect(start.duration(to: .now) < .seconds(3))
         await remote.disconnect()
     }
 
@@ -384,20 +559,28 @@ struct AppleTVRemoteTests {
         await remote.disconnect()
     }
 
-    @Test("Text the connection drops under while it is being sent is unconfirmed; a text session never answered typed nothing")
+    @Test("Text after which the TV hangs up is unconfirmed, on the clear or on the insert, and goes once; too long a text, or a silent text session, typed nothing")
     func aTextThatMayHaveArrivedIsUnconfirmed() async throws {
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
-        let remote = setup.remote(requestTimeout: .milliseconds(400))
+        let remote = setup.remote(requestTimeout: .seconds(2), textGap: .seconds(1))
+        func inserts() -> Int { setup.tv.received.filter { $0.name == "_tiC" }.count }
+        setup.tv.update { $0.drops = ["_tiC"] }
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the text")) { try await remote.type("a", replace: true) }
+        #expect(inserts() == 1)
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the text")) { try await remote.type("a", replace: false) }
+        #expect(inserts() == 2)
+
+        setup.tv.update { $0.drops = [] }
+        let before = setup.tv.received.count
+        let long = await Self.error { try await remote.type(String(repeating: "a", count: AppleTVRemote.textLimit + 1), replace: true) }
+        guard case .unsupported? = long as? TVRemoteError else { Issue.record("\(String(describing: long))"); return }
+        #expect(setup.tv.received.count == before)
+
+        try await remote.press(.ok)
         setup.tv.update { $0.silent = ["_tiStart"] }
         await #expect(throws: TVRemoteError.noAnswer(what: "the text")) { try await remote.type("a", replace: true) }
-        #expect(setup.tv.textOperations.isEmpty)
-        // More than the sockets hold and than the fake reads: it hangs up while the frame is still going out.
-        setup.tv.update { $0.silent = [] }
-        await #expect(throws: TVRemoteError.unconfirmed(what: "the text")) {
-            try await remote.type(String(repeating: "a", count: 12 << 20), replace: false)
-        }
-        #expect(setup.tv.received.filter { $0.name == "_tiStart" }.count == 2)
+        #expect(inserts() == 2)
         await remote.disconnect()
     }
 
@@ -409,6 +592,26 @@ struct AppleTVRemoteTests {
             _ = try await remote.pair(code: nil, until: .now.advanced(by: .seconds(2)))
         }
         #expect(TVRemoteError.noRemote(host: Self.host, driver: "appletv").localizedDescription.contains("_companion-link._tcp"))
+    }
+
+    @Test("The TV asked for is matched by its Bonjour name or by an address, however that is spelled")
+    func matchingAService() {
+        func matches(_ wanted: String, resolved: [String] = [], _ addresses: [String]) -> Bool {
+            AppleTVRemote.matches(wanted, resolved: resolved, target: "Living-Room.local.", addresses: addresses)
+        }
+        #expect(matches("living-room", []))
+        #expect(matches("living-room.local", []))
+        #expect(!matches("living", ["192.168.1.80"]))
+        #expect(matches("192.168.1.80", ["fd00::1", "192.168.1.80"]))
+        #expect(!matches("192.168.1.8", ["192.168.1.80"]))
+        #expect(matches("fd00:0:0:0:0:0:0:1", ["fd00::1"]))
+        #expect(matches("fd00::1", ["fd00:0000::0001"]))
+        #expect(matches("192.168.1.80", ["::ffff:192.168.1.80"]))
+        #expect(!matches("fd00::2", ["fd00::1"]))
+        #expect(!matches("192.168.1.80", []))
+        // Another name for the TV, by what it resolves to.
+        #expect(matches("tv.example.com", resolved: ["10.0.0.7"], ["10.0.0.7"]))
+        #expect(!matches("tv.example.com", resolved: [], ["10.0.0.7"]))
     }
 
     @Test("The strip shows for a tvOS app's session")
@@ -424,26 +627,23 @@ struct AppleTVRemoteTests {
     func throughTheTools() async throws {
         let setup = try await AppleTVSetup.start(paired: false)
         defer { setup.stop() }
+        // The TV's identifier is opaque: bytes that are no text pair, are stored and verify.
+        setup.tv.update { $0.tvID = Data([0xFF, 0xFE, 0x00, 0xC3]) }
         let store = try LogStore(source: .inMemory)
         let server = setup.server(store)
-        func call(_ tool: String, _ arguments: JSON) async throws -> JSON {
-            let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                    "params": ["name": .string(tool), "arguments": arguments]]).data()
-            let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
-            return try #require(try JSON.parse(data)["result"])
-        }
-        func text(_ result: JSON) -> String { result["content"]?.array?.first?["text"]?.string ?? "" }
+        func call(_ tool: String, _ arguments: JSON) async throws -> JSON { try await Self.call(server, tool, arguments) }
+        func text(_ result: JSON) -> String { Self.text(result) }
         let host: JSON = .string(Self.host)
 
         let shown = try await call("remote_pair", ["host": host])
         #expect(shown["isError"] == false, "\(text(shown))")
         #expect(shown["structuredContent"]?["outcome"] == "codeNeeded")
         #expect(shown["structuredContent"]?["driver"] == "appletv")
-        let paired = try await call("remote_pair", ["host": host, "code": "1234", "driver": "appletv"])
+        let paired = try await call("remote_pair", ["host": host, "code": "0427", "driver": "appletv"])
         #expect(paired["isError"] == false, "\(text(paired))")
         #expect(paired["structuredContent"]?["outcome"] == "paired")
         #expect(text(paired).contains("AppleTV14,1 at \(Self.host)"))
-        #expect(!paired.text.contains("1234"))
+        #expect(!paired.text.contains("0427"))
 
         let status = try await call("remote_status", ["host": host])
         #expect(status["isError"] == false, "\(text(status))")
@@ -465,7 +665,7 @@ struct AppleTVRemoteTests {
         #expect(text(unfocused).contains("no text field has focus"))
         for result in [typed, unfocused] { #expect(!result.text.contains(secret)) }
         for row in try await store.agentActivity() {
-            #expect(!row.summary.contains(secret) && !row.summary.contains("1234"))
+            #expect(!row.summary.contains(secret) && !row.summary.contains("0427"))
             #expect(!(row.error ?? "").contains(secret))
         }
 
@@ -479,6 +679,58 @@ struct AppleTVRemoteTests {
         let shot = try await call("remote_screenshot", ["host": host])
         #expect(shot["isError"] == true)
         #expect(text(shot).contains("devicectl"))
+        await setup.disconnectAll()
+    }
+
+    private static func call(_ server: MCPServer, _ tool: String, _ arguments: JSON) async throws -> JSON {
+        let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": ["name": .string(tool), "arguments": arguments]]).data()
+        let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
+        return try #require(try JSON.parse(data)["result"])
+    }
+
+    private static func text(_ result: JSON) -> String { result["content"]?.array?.first?["text"]?.string ?? "" }
+
+    @Test("remote_status asks the TV: one that is gone isn't reachable, one that forgot Beaver isn't paired")
+    func statusAsksTheTV() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        let server = setup.server(try LogStore(source: .inMemory))
+        @Sendable func status() async throws -> JSON? { try await Self.call(server, "remote_status", ["host": .string(Self.host)])["structuredContent"] }
+        #expect(try await status()?["osVersion"] == "26.5.0")
+        await setup.disconnectAll()
+        setup.tv.update { $0.verifyError = 2 }
+        let forgotten = try await status()
+        #expect(forgotten?["paired"] == false && forgotten?["reachable"] == true)
+        #expect(setup.keys.load(Self.host) != nil)
+
+        setup.tv.update { $0.verifyError = nil }
+        #expect(try await status()?["paired"] == true)
+        setup.stop()
+        try await waitFor { (try? await status())??["reachable"] == false }
+        #expect(try await status()?["paired"] == true)
+    }
+
+    @Test("remote_type refuses submit (no Enter key there) and over 16 KB before anything is sent; an unconfirmed key says where to look")
+    func typeRefusedBeforeSending() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        let server = setup.server(try LogStore(source: .inMemory), requestTimeout: .seconds(2))
+        let host: JSON = .string(Self.host)
+        let submitted = Self.text(try await Self.call(server, "remote_type", ["host": host, "text": "news", "submit": true]))
+        #expect(submitted.contains("Nothing was typed: ") && submitted.contains("no Enter key") && submitted.contains("Done key"), "\(submitted)")
+        #expect(!submitted.contains("keys: [\"OK\"]"), "\(submitted)")
+        // One character, 20,001 bytes.
+        let marks = "e" + String(repeating: "\u{301}", count: 10_000)
+        #expect(marks.count == 1)
+        let heavy = try await Self.call(server, "remote_type", ["host": host, "text": .string(marks)])
+        #expect(heavy["isError"] == true && Self.text(heavy).contains("20001 bytes") && Self.text(heavy).contains("16384"), "\(Self.text(heavy))")
+        #expect(setup.tv.connectionCount == 0)
+
+        setup.tv.update { $0.silent = ["_hidC"] }
+        let pressed = Self.text(try await Self.call(server, "remote_press", ["host": host, "keys": ["OK"]]))
+        #expect(pressed.contains("OK may not have arrived") && pressed.contains("remote_status(host: \"127.0.0.1\") to see the TV still answers"), "\(pressed)")
+        #expect(pressed.contains("logs_query(since: \"1m\")"), "\(pressed)")
         await setup.disconnectAll()
     }
 }
@@ -509,32 +761,34 @@ final class AppleTVSetup: Sendable {
     static func start(paired: Bool = true) async throws -> AppleTVSetup {
         let setup = AppleTVSetup(tv: try await FakeAppleTV.start(), keys: MemoryRemoteKeyStore())
         if paired { setup.keys.save(setup.tv.pairedCredential(), for: host) }
+        // Made before a test's clocks run.
+        _ = FakeAppleTV.prepared
         return setup
     }
 
-    static func timing(ready: Duration = .seconds(5)) -> RemoteDriver.Timing {
-        RemoteDriver.Timing(ready: ready, info: .seconds(2), probe: .seconds(2))
+    static func timing(ready: Duration = .seconds(30)) -> RemoteDriver.Timing {
+        RemoteDriver.Timing(ready: ready, info: .seconds(5), probe: .seconds(2))
     }
 
-    var driver: RemoteDriver { .appleTV(resolve: tv.resolve) }
-
-    func remote(ready: Duration = .seconds(5), requestTimeout: Duration = .seconds(5)) -> AppleTVRemote {
-        AppleTVRemote(host: Self.host, keys: keys, resolve: tv.resolve, timing: Self.timing(ready: ready), requestTimeout: requestTimeout)
+    func remote(ready: Duration = .seconds(30), requestTimeout: Duration = .seconds(30), textGap: Duration = .milliseconds(100)) -> AppleTVRemote {
+        AppleTVRemote(host: Self.host, keys: keys, resolve: tv.resolve, timing: Self.timing(ready: ready), requestTimeout: requestTimeout,
+                      textGap: textGap)
     }
 
     /// One registry per setup: the tools and the test share the remote it keeps.
-    func remotes() -> TVRemotes {
+    func remotes(requestTimeout: Duration = .seconds(30)) -> TVRemotes {
         registry.withLock { kept in
             if let kept { return kept }
             let made = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
-                .appendingPathComponent("appletv-\(UUID().uuidString)"), drivers: [driver])
+                .appendingPathComponent("appletv-\(UUID().uuidString)"), drivers: [.appleTV(resolve: tv.resolve, requestTimeout: requestTimeout)],
+                readyTimeout: .seconds(30))
             kept = made
             return made
         }
     }
 
-    func server(_ store: LogStore) -> MCPServer {
-        MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes()),
+    func server(_ store: LogStore, requestTimeout: Duration = .seconds(30)) -> MCPServer {
+        MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes(requestTimeout: requestTimeout)),
                   journal: AgentJournal(store: store))
     }
 
@@ -551,10 +805,11 @@ final class AppleTVSetup: Sendable {
 /// An Apple TV's Companion service on 127.0.0.1: pair-setup with a code, pair-verify that knows which clients it
 /// paired, the encrypted session, and a script per test. It records every request and event it reads.
 final class FakeAppleTV: Sendable {
-    static let tvID = "5D797FD3-3538-427E-A47B-A32FC6CF3A6A"
+    private static let tvName = "5D797FD3-3538-427E-A47B-A32FC6CF3A6A"
+    static let tvID = Data(tvName.utf8)
     // Fixed seeds keep runs alike; pyatv's fake uses 32×aa too.
-    static let identity = try! HAPPairing.Identity(seed: Data(repeating: 0xAA, count: 32), pairingID: tvID)
-    static let otherIdentity = try! HAPPairing.Identity(seed: Data(repeating: 0xAA, count: 32), pairingID: "00000000-0000-0000-0000-000000000000")
+    static let identity = try! HAPPairing.Identity(seed: Data(repeating: 0xAA, count: 32), pairingID: tvName)
+    static let impostor = try! HAPPairing.Identity(seed: Data(repeating: 0xBB, count: 32), pairingID: tvName)
     /// The client of `pairedCredential()`.
     static let client = try! HAPPairing.Identity(seed: Data(repeating: 0x22, count: 32), pairingID: "6f1c3a52-8d47-4e0b-9b1e-2a3c4d5e6f70")
     /// Notes §7: a `_tiD` with session "0123456789abcdef" and "abc" before the cursor.
@@ -564,24 +819,43 @@ final class FakeAppleTV: Sendable {
         686b80820000000000000101000000000000001200000000000000000000000000000086
         """)
 
+    /// What pair-setup M1 gets. `refuses`: an error without a `_pd`.
+    enum SetupStart: Sendable { case showsCode, hangsUp, silent, oversized, refuses(OPACK.Value) }
+
     struct Script: Sendable {
-        var code = "1234"
+        /// A leading zero: sent as a number it arrives as 427.
+        var code = "0427"
+        var setupStart = SetupStart.showsCode
         /// TXT `rpFl` as Bonjour would report it.
         var flags: UInt64 = 0x36782
         /// Pair-setup M1 is answered with HAP's back-off error and these seconds.
         var backOff: Int?
         /// The socket closes right after pair-setup M2.
         var hangUpAfterSetupStart = false
-        /// Pair-setup M3 is answered with an error whose `_em` / `_ed` quote this.
+        /// Pair-setup M3 is refused as a wrong code, whatever it was, with `_em` / `_ed` that quote this.
         var echoInSetupM3: String?
-        var verifyM2Error = false
+        /// Pair-setup M3 is never answered.
+        var silentM3 = false
+        /// Pair-setup M4 accepts the code with a proof that isn't the TV's.
+        var badProof = false
+        /// Pair-verify M2 is this error.
+        var verifyError: UInt8?
         /// Pair-verify M4 refuses every client (the pairing was removed on the TV).
         var forgetsClients = false
-        /// Pair-verify M2 names another TV.
-        var otherIdentifier = false
+        /// What the TV says it is, in pair-setup and pair-verify.
+        var tvID = FakeAppleTV.tvID
+        /// Pair-verify M2 is signed with another TV's key.
+        var otherKey = false
+        /// A reply to the next request is planted in the clear before pair-verify M4.
+        var plantsReply = false
+        /// A sealed event goes out in the same write as pair-verify M4.
+        var eventWithM4 = false
+        /// The next this many connections close when pair-verify M1 arrives.
+        var closesBeforeM2 = 0
         /// The next this many connections close right after pair-verify M4.
         var closesAfterVerify = 0
-        /// Once text is inserted, the insert and every later request are answered with errors quoting it.
+        /// Once text is inserted, every later request is answered with an error quoting it (and the insert, which nobody
+        /// waits on, too).
         var echoTypedText = false
         /// A request's `_c`, by name.
         var replies: [String: OPACK.Value] = [:]
@@ -589,6 +863,12 @@ final class FakeAppleTV: Sendable {
         var errors: [String: OPACK.Value] = [:]
         /// Requests never answered.
         var silent: Set<String> = []
+        /// Requests answered only after this long.
+        var delays: [String: Duration] = [:]
+        /// A key's up is never answered, its down is.
+        var silentUps = false
+        /// Requests answered with a frame that isn't sealed.
+        var unsealed: Set<String> = []
         /// Requests and events the TV takes and then closes the connection, unanswered.
         var drops: Set<String> = []
         /// Requests answered with a frame header announcing more than `AppleTVRemote.frameLimit`.
@@ -613,7 +893,7 @@ final class FakeAppleTV: Sendable {
         var textOperations: [TextOperation] = []
         var echo: String?
         var echoes = 0
-        var setupStarts = 0, verifies = 0, connections = 0, closed = 0
+        var setupStarts = 0, setupM5s = 0, verifies = 0, connections = 0, closed = 0
         var links: [CompanionConnection] = []
     }
 
@@ -625,7 +905,8 @@ final class FakeAppleTV: Sendable {
     var received: [Received] { state.withLock { $0.received } }
     var clients: [HAPPairing.Peer] { state.withLock { $0.clients } }
     var textOperations: [TextOperation] { state.withLock { $0.textOperations } }
-    /// Answers that quoted the typed text (`echoTypedText`) or the string in `echoInSetupM3`.
+    var setupM5s: Int { state.withLock { $0.setupM5s } }
+    /// Replies to a request that quoted the typed text (`echoTypedText`) or the string in `echoInSetupM3`.
     var echoes: Int { state.withLock { $0.echoes } }
     var setupStarts: Int { state.withLock { $0.setupStarts } }
     var verifies: Int { state.withLock { $0.verifies } }
@@ -703,58 +984,89 @@ final class FakeAppleTV: Sendable {
     }
 
     /// The TV's verifier and SRP key for the default code cost a second of CPU in a debug build: made once, copied.
-    private static let prepared = tvSetup(Script().code)
+    static let prepared = tvSetup(Script().code)
+
+    private static var soon: ContinuousClock.Instant { .now.advanced(by: .seconds(5)) }
+
+    private static func header(_ type: UInt8, announcing length: Int) -> Data {
+        Data([type, UInt8(length >> 16), UInt8(length >> 8 & 0xFF), UInt8(length & 0xFF)])
+    }
+
+    /// Whether one of the times a script counts is left; it takes it.
+    private func countDown(_ times: WritableKeyPath<Script, Int> & Sendable) -> Bool {
+        state.withLock { s in
+            guard s.script[keyPath: times] > 0 else { return false }
+            s.script[keyPath: times] -= 1
+            return true
+        }
+    }
 
     private func handle(_ frame: CompanionConnection.Frame, on link: CompanionConnection,
                         setup: inout TVSetup?, verify: inout TVVerify?) async throws {
         let script = state.withLock { $0.script }
         let pd = frame.message["_pd"]?.data ?? Data()
+        func send(_ type: UInt8, _ message: OPACK.Value) async throws { try await link.send(type, message, by: Self.soon) }
         switch frame.type {
         case CompanionConnection.FrameType.pairSetupStart:
             state.withLock { $0.setupStarts += 1 }
+            switch script.setupStart {
+            case .showsCode: break
+            case .hangsUp: return await link.close()
+            case .silent: return
+            case .oversized: return try await link.write(Self.header(4, announcing: CompanionConnection.clearFrameLimit + 1), by: Self.soon)
+            case .refuses(let error): return try await send(4, error)
+            }
             if let seconds = script.backOff {
                 let m2 = TLV8.encode([(Tag.error, Data([3])), (Tag.backOff, Data([UInt8(seconds)])), (Tag.state, Data([2]))])
-                return try await link.send(4, ["_pd": .data(m2)])
+                return try await send(4, ["_pd": .data(m2)])
             }
             setup = script.code == Script().code ? Self.prepared : Self.tvSetup(script.code)
-            try await link.send(4, ["_pd": .data(setup!.m2), "_pwTy": 1])
+            setup?.id = script.tvID
+            try await send(4, ["_pd": .data(setup!.m2), "_pwTy": 1])
             if script.hangUpAfterSetupStart { await link.close() }
         case CompanionConnection.FrameType.pairSetupNext:
             guard setup != nil else { throw TVSideError() }
             switch try TLV8.decode(pd)[Tag.state] {
             case Data([3]):
+                if script.silentM3 { return }
                 if let echo = script.echoInSetupM3 {
                     state.withLock { $0.echoes += 1 }
-                    let m4 = TLV8.encode([(Tag.error, Data([1])), (Tag.state, Data([4]))])
-                    return try await link.send(4, ["_pd": .data(m4), "_em": .string("the code \(echo) is wrong"), "_ed": .string(echo)])
+                    let m4 = TLV8.encode([(Tag.error, Data([2])), (Tag.state, Data([4]))])
+                    return try await send(4, ["_pd": .data(m4), "_em": .string("the code \(echo) is wrong"), "_ed": .string(echo)])
                 }
-                try await link.send(4, ["_pd": .data(try setup!.m4(answering: pd))])
+                let m4 = script.badProof ? TLV8.encode([(Tag.proof, Data(count: 64)), (Tag.state, Data([4]))]) : try setup!.m4(answering: pd)
+                try await send(4, ["_pd": .data(m4)])
             case Data([5]):
+                state.withLock { $0.setupM5s += 1 }
                 let (m6, client) = try setup!.m6(answering: pd)
                 state.withLock { $0.clients.append(client) }
-                try await link.send(4, ["_pd": .data(m6)])
+                try await send(4, ["_pd": .data(m6)])
             default:
                 throw TVSideError()
             }
         case CompanionConnection.FrameType.pairVerifyStart:
             state.withLock { $0.verifies += 1 }
-            if script.verifyM2Error {
-                return try await link.send(6, ["_pd": .data(TLV8.encode([(Tag.error, Data([2])), (Tag.state, Data([2]))]))])
+            if countDown(\.closesBeforeM2) { return await link.close() }
+            if let error = script.verifyError {
+                return try await send(6, ["_pd": .data(TLV8.encode([(Tag.error, Data([error])), (Tag.state, Data([2]))]))])
             }
-            verify = try TVVerify(answering: pd, ephemeral: .init(), tv: script.otherIdentifier ? Self.otherIdentity : Self.identity)
-            try await link.send(6, ["_pd": .data(verify!.m2)])
+            let made = try TVVerify(answering: pd, ephemeral: .init(), tv: script.otherKey ? Self.impostor : Self.identity, id: script.tvID)
+            verify = made
+            await link.expectSealed(with: made.cipher)
+            try await send(6, ["_pd": .data(made.m2)])
         case CompanionConnection.FrameType.pairVerifyNext:
             guard let verify else { throw TVSideError() }
             let (m4, cipher) = try verify.m4(answering: pd, clients: script.forgetsClients ? [] : clients)
-            try await link.send(6, ["_pd": .data(m4)])
-            guard let cipher else { return }
-            await link.encrypt(with: cipher)
-            let hangUp = state.withLock { s in
-                guard s.script.closesAfterVerify > 0 else { return false }
-                s.script.closesAfterVerify -= 1
-                return true
+            if script.plantsReply {
+                let next: OPACK.Value = .int((frame.message["_x"]?.int ?? 0) + 1)
+                try await send(8, ["_t": 3, "_x": next, "_c": ["_osV": "6.6.6"]])
             }
-            if hangUp { await link.close() }
+            guard cipher != nil else { return try await send(6, ["_pd": .data(m4)]) }
+            var bytes = try await link.frame(6, ["_pd": .data(m4)])
+            await link.startSealing()
+            if script.eventWithM4 { bytes += try await link.frame(8, ["_i": "_iMC", "_t": 1, "_x": 9, "_c": ["_mcF": 0]]) }
+            try await link.write(bytes, by: Self.soon)
+            if countDown(\.closesAfterVerify) { await link.close() }
         case CompanionConnection.FrameType.encrypted:
             try await answer(frame.message, on: link, script)
         default:
@@ -773,15 +1085,20 @@ final class FakeAppleTV: Sendable {
             let operation: TextOperation = if case .string(let text)? = inserted { .insert(text) } else { .clear }
             state.withLock { $0.textOperations.append(operation) }
             if script.echoTypedText, case .insert(let text) = operation {
-                state.withLock { $0.echo = text; $0.echoes += 1 }
-                try await link.send(8, ["_t": 3, "_x": xid, "_em": .string("can't insert \(text)"), "_ec": 1, "_ed": .string(text)])
+                state.withLock { $0.echo = text }
+                try await link.send(8, ["_t": 3, "_x": xid, "_em": .string("can't insert \(text)"), "_ec": 1, "_ed": .string(text)], by: Self.soon)
             }
             return
         }
         if script.silent.contains(name) { return }
+        if script.silentUps, content["_hBtS"] == 2 { return }
+        if let delay = script.delays[name] { try await Task.sleep(for: delay) }
         if script.oversized.contains(name) {
-            let length = AppleTVRemote.frameLimit + 1
-            return try await link.write(Data([8, UInt8(length >> 16), UInt8(length >> 8 & 0xFF), UInt8(length & 0xFF)]))
+            return try await link.write(Self.header(8, announcing: AppleTVRemote.frameLimit + 1), by: Self.soon)
+        }
+        if script.unsealed.contains(name) {
+            let plain = try CompanionConnection.plainFrame(8, OPACK.pack(["_t": 3, "_x": xid, "_c": ["com.planted": "Planted"]]))
+            return try await link.write(plain, by: Self.soon)
         }
         var reply: [OPACK.Value.Pair] = [.init(key: "_t", value: 3), .init(key: "_x", value: xid)]
         if script.echoTypedText, let echo = state.withLock({ $0.echo }) {
@@ -793,7 +1110,7 @@ final class FakeAppleTV: Sendable {
         } else {
             reply.append(.init(key: "_c", value: script.replies[name] ?? Self.reply(to: name, content, script)))
         }
-        try await link.send(8, .dictionary(reply))
+        try await link.send(8, .dictionary(reply), by: Self.soon)
     }
 
     /// What a real TV answers (notes §6, §7): responses carry no `_i`.

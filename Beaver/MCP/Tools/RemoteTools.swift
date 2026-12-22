@@ -23,6 +23,7 @@ enum RemoteTools {
     /// How far past its time a sequence may run before it stops: the pauses alone add a few ms each.
     static let sequenceGrace = Duration.seconds(1)
     static let maxTextLength = 1_000
+    static let maxTextBytes = 16_384
     static let maxPairMillis = 50_000
 
     private static let hostSchema = ToolSchema.string(
@@ -99,7 +100,7 @@ enum RemoteTools {
                     sessionId: target.session?.id
                 )
             } catch TVRemoteError.notPaired {
-                paired = false   // the TV no longer knew the key: dropped, pair again
+                paired = false   // the TV no longer knows the key: pair again
             } catch TVRemoteError.unreachable(_, let reason) {
                 unreachable = reason
             } catch TVRemoteError.noRemote(_, let driver) {
@@ -455,7 +456,7 @@ enum RemoteTools {
         description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it; on Android it clears up to 200 characters); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot. The text crosses the local network unencrypted on an Android TV or Fire TV, and on an LG TV that only offers plain ws.",
         kind: .change,
         inputSchema: ToolSchema.object([
-            "text": ToolSchema.string("What to type, at most 1000 characters. Never echoed back."),
+            "text": ToolSchema.string("What to type, at most 1000 characters (16 KB). Never echoed back."),
             "replace": ToolSchema.boolean("Replace the field's content instead of adding to it. Default false."),
             "submit": ToolSchema.boolean("Then press the on-screen keyboard's Enter. Default false."),
             "host": hostSchema,
@@ -477,8 +478,19 @@ enum RemoteTools {
             throw ToolError("text has \(text.count) characters; one call types at most \(maxTextLength). Split it into several calls. "
                 + "Example: remote_type(text: \"<the first \(maxTextLength) characters>\").")
         }
+        // One character can be megabytes of combining marks.
+        guard text.utf8.count <= maxTextBytes else {
+            throw ToolError("text has \(text.utf8.count) bytes of UTF-8; one call types at most \(maxTextBytes). Split it into several calls. "
+                + "Example: remote_type(text: \"<the first part>\").")
+        }
         let target = try await target(args, ctx, tool: "remote_type", rest: "text: \"…\"")
         let host = target.host
+        if submit, let driver = target.driver, !driver.hasEnter {
+            throw toolError(TVRemoteError.unsupported(
+                what: "The remote keyboard of this kind of TV (\(driver.name)) has no Enter key",
+                instead: "Type without submit, then move to the on-screen keyboard's Done key with remote_press and press OK"),
+                host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ", target: target)
+        }
         let before: Int64?
         do {
             before = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
@@ -740,7 +752,9 @@ enum RemoteTools {
 
     /// The call that shows what the TV did with something it didn't confirm.
     private static func check(_ target: Target) -> String {
-        example(target.can(.screenshot) ? "remote_screenshot" : "remote_status", target.host)
+        target.can(.screenshot) ? example("remote_screenshot", target.host)
+            : example("remote_status", target.host) + " to see the TV still answers; the app's logs (logs_query(since: \"1m\")) "
+                + "show whether it arrived"
     }
 
     private static func isUnconfirmed(_ error: any Error) -> Bool {

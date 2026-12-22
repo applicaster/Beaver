@@ -231,7 +231,7 @@ struct RemoteStripView: View {
             }
             .help("Return types this into the field the TV's on-screen keyboard is open for")
             .accessibilityLabel("Text to type on the TV")
-        button("return", "Enter on the TV's keyboard", model.sending) { model.enter() }
+        if model.driver.hasEnter { button("return", "Enter on the TV's keyboard", model.sending) { model.enter() } }
     }
 
     /// A key the driver's remote lacks isn't shown.

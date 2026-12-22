@@ -141,7 +141,7 @@ final class RemoteStripModel {
             } catch TVRemoteError.busy {
                 // An agent's sequence holds the TV: the click is dropped.
             } catch TVRemoteError.notPaired {
-                // The TV no longer knew the key, and it was dropped.
+                // The TV no longer knows the key: pairing again gets past it.
                 state = .unpaired
             } catch {
                 if !Task.isCancelled { state = Self.failed(error) }

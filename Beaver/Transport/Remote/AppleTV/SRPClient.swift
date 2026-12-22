@@ -70,8 +70,10 @@ struct SRPClient: Sendable {
         serverProof = Self.serverProof(A: A, clientProof: proof, K: sessionKey)
     }
 
-    /// The TV's M2 = H(A ‖ M1 ‖ K); pyatv never checks it.
-    func verify(serverProof: Data) -> Bool { !proof.isEmpty && serverProof == self.serverProof }
+    /// The TV's M2 = H(A ‖ M1 ‖ K); pyatv never checks it. `SymmetricKey` compares in constant time.
+    func verify(serverProof: Data) -> Bool {
+        !proof.isEmpty && SymmetricKey(data: serverProof) == SymmetricKey(data: self.serverProof)
+    }
 
     // MARK: Shared with the TV's side (the fake Apple TV in tests)
 

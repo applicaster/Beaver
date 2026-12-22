@@ -8,9 +8,10 @@
 //  shows, and verified on every connection. The wire is
 //  plans/2026-12-12-tv-remote-wire-companion.md.
 //
-//  The TV's own words (`_em`, `_ed`) are never quoted in an error: a TV may
-//  echo what it was sent, and that can be typed text or what a person read
-//  off the screen. Errors say what Beaver did and the TV's error number.
+//  The TV's own words (`_em`, `_ed`) are quoted in one error only, a pairing
+//  the TV refused to start: a TV may echo what it was sent, and from then on
+//  that can be typed text or the code a person read off the screen. Errors
+//  say what Beaver did and the TV's error number.
 //
 
 import CryptoKit
@@ -38,6 +39,8 @@ actor AppleTVRemote: RemoteConnection {
     static let frameLimit = 1 << 20
     /// Apps listed at most: the TV's list is untrusted.
     static let appsLimit = 500
+    /// UTF-16 units one `type` takes: its archive then fits `frameLimit` whatever the text is.
+    static let textLimit = frameLimit / 4
     /// What the TV lists Beaver as under Settings → Remotes and Devices.
     static let clientName = "Beaver"
 
@@ -48,6 +51,8 @@ actor AppleTVRemote: RemoteConnection {
     private let resolve: Resolve
     private let timing: RemoteDriver.Timing
     private let requestTimeout: Duration
+    /// After typing: how long the link must stay up for the text to count as sent.
+    private let textGap: Duration
 
     /// The verified session, once brought up.
     private var link: CompanionConnection?
@@ -66,16 +71,18 @@ actor AppleTVRemote: RemoteConnection {
         var seed: Data
         var id: String
         var tvKey: Data
-        var tvId: String
+        /// Opaque bytes (wire notes §4), not text.
+        var tvId: Data
     }
 
     init(host: String, keys: any RemoteKeyStore, resolve: @escaping Resolve = AppleTVRemote.bonjour,
-         timing: RemoteDriver.Timing, requestTimeout: Duration = .seconds(10)) {
+         timing: RemoteDriver.Timing, requestTimeout: Duration = .seconds(10), textGap: Duration = .milliseconds(200)) {
         self.host = host
         credentials = keys
         self.resolve = resolve
         self.timing = timing
         self.requestTimeout = requestTimeout
+        self.textGap = textGap
     }
 
     // MARK: - The pure parts
@@ -125,6 +132,18 @@ actor AppleTVRemote: RemoteConnection {
         }
     }
 
+    /// " (the TV said: …)" with a refusal's own words, for the one step where nothing secret was sent yet.
+    static func words(in reply: OPACK.Value) -> String {
+        let said = [reply["_em"], reply["_ed"]].compactMap { $0?.string }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return said.isEmpty ? "" : " (the TV said: \(TVText.clean(said).prefix(120)))"
+    }
+
+    /// The TV shows four digits; one sent as a number (`code: 427`) lost its zeros.
+    static func padded(_ code: String) -> String {
+        guard code.count < 4, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return code }
+        return String(repeating: "0", count: 4 - code.count) + code
+    }
+
     static func stored(_ credential: RemoteCredential) -> Stored? {
         try? JSONDecoder().decode(Stored.self, from: Data(credential.clientKey.utf8))
     }
@@ -149,28 +168,38 @@ actor AppleTVRemote: RemoteConnection {
             throw TVRemoteError.unsupported(what: "An Apple TV's remote has no \(key.rawValue) key",
                                             instead: "its keys are " + keys.map(\.rawValue).joined(separator: " "))
         }
+        let link = try await liveLink()
+        // Both halves of the key.
+        let deadline = ContinuousClock.now.advanced(by: requestTimeout)
         let up: OPACK.Value = ["_hBtS": 2, "_hidC": .int(code)]
         do {
-            try await request("_hidC", ["_hBtS": 1, "_hidC": .int(code)], what: what, acts: true)
+            try await exchange(link, "_hidC", ["_hBtS": 1, "_hidC": .int(code)], what: what, by: deadline)
+        } catch let refused as TVRemoteError {
+            throw refused
         } catch {
-            if case .refused? = error as? TVRemoteError { throw error }
-            // The down may have arrived (a call cancelled meanwhile included): without its up the TV holds the key.
-            try? await link?.send(CompanionConnection.FrameType.encrypted, message("_hidC", type: 2, up))
-            throw error
+            // The down may have arrived (a call cancelled meanwhile included): without its up the TV holds the key. The
+            // deadline may have passed, so the up gets a moment of its own.
+            try? await link.send(CompanionConnection.FrameType.encrypted, message("_hidC", type: 2, up),
+                                 by: max(deadline, .now.advanced(by: .seconds(1))))
+            throw await gaveUp(error, what: what, acts: true)
         }
         do {
-            try await request("_hidC", up, what: what, acts: true)
-        } catch is TVRemoteError {
+            try await exchange(link, "_hidC", up, what: what, by: deadline)
+        } catch {
             // The down went through, so whatever became of the up, "refused" or "not sent" would be wrong.
-            throw TVRemoteError.unconfirmed(what: what)
+            let error = await gaveUp(error, what: what, acts: true)
+            throw error is TVRemoteError ? TVRemoteError.unconfirmed(what: what) : error
         }
     }
 
     // ponytail: design §8 Apple TV 5 — the text session (`_tiStart`'s archive, `_tiC` clear then insert) on tvOS 26/27.
     func type(_ text: String, replace: Bool) async throws {
+        guard text.utf16.count <= Self.textLimit else {
+            throw TVRemoteError.unsupported(what: "The text is too long for an Apple TV's remote", instead: "Type it in parts")
+        }
         try await ensureConnected(by: readyDeadline())
-        // Restarted, so the session in the archive is the field focused now.
-        try await request("_tiStop", what: "the text")
+        // Restarted, so the session in the archive is the field focused now; a TV with none to stop may say so.
+        do { try await request("_tiStop", what: "the text") } catch TVRemoteError.refused {}
         let start = try await request("_tiStart", what: "the text")
         guard let archive = start["_tiD"]?.data else {
             throw TVRemoteError.refused(what: "the text", text: "no text field has focus on the Apple TV: focus one first")
@@ -178,13 +207,24 @@ actor AppleTVRemote: RemoteConnection {
         guard let session = try? RTIPayload.sessionUUID(inStart: archive) else {
             throw TVRemoteError.refused(what: "the text", text: "the Apple TV's text session can't be read")
         }
-        if replace { try await event("_tiC", ["_tiV": 1, "_tiD": .data(RTIPayload.clear(session: session))]) }
-        guard !text.isEmpty else { return }
-        do {
-            try await event("_tiC", ["_tiV": 1, "_tiD": .data(RTIPayload.insert(text, session: session))])
-        } catch {
-            // The clear went: the field may be empty now.
-            throw replace ? TVRemoteError.unconfirmed(what: "the text") : error
+        let link = try await liveLink()
+        let unconfirmed = TVRemoteError.unconfirmed(what: "the text")
+        // Events: the TV answers none of them, so this is "sent", never "typed".
+        for payload in (replace ? [RTIPayload.clear(session: session)] : []) + (text.isEmpty ? [] : [RTIPayload.insert(text, session: session)]) {
+            do {
+                try await link.send(CompanionConnection.FrameType.encrypted, message("_tiC", type: 1, ["_tiV": 1, "_tiD": .data(payload)]),
+                                    by: .now.advanced(by: requestTimeout))
+            } catch {
+                self.link = nil
+                throw unconfirmed
+            }
+        }
+        // A socket the TV has closed takes a write all the same; the close shows a moment later. A call cancelled by now
+        // only waits less: the text is out, and a cancellation would read as "nothing was typed".
+        try? await Task.sleep(for: textGap)
+        guard await link.isOpen else {
+            self.link = nil
+            throw unconfirmed
         }
     }
 
@@ -223,11 +263,18 @@ actor AppleTVRemote: RemoteConnection {
                                             + "in the app, X-Ray's `ui` toolbox reads the screen (`toolboxes_list`)")
     }
 
-    /// The model from Bonjour; the OS version when the last session's `_systemInfo` reply had one.
+    /// The model from Bonjour, the OS version from the session. Bonjour's answer outlives the TV, so only a session says
+    /// it is there and still knows Beaver; one too slow for the budget leaves Bonjour's model.
     func info() async throws -> RemoteInfo {
-        if service == nil { service = await resolve(host, timing.info) }
-        guard let service else { throw TVRemoteError.noRemote(host: host, driver: Self.id) }
-        return RemoteInfo(driver: Self.id, host: host, model: service.model.map(TVText.clean), osVersion: osVersion)
+        do {
+            try await ensureConnected(by: .now.advanced(by: timing.info))
+        } catch let error as TVRemoteError {
+            switch error {
+            case .notPaired, .noRemote, .unreachable: throw error
+            default: break
+            }
+        }
+        return RemoteInfo(driver: Self.id, host: host, model: service?.model.map(TVText.clean), osVersion: osVersion)
     }
 
     func disconnect() async {
@@ -258,35 +305,43 @@ actor AppleTVRemote: RemoteConnection {
         }
         // One attempt per code: whatever happens, the TV shows a new one next time.
         pairing = nil
+        func step(_ message: Data) async throws -> Data {
+            try Self.tlv(in: try await pairStep(waiting.connection, FrameTypes.setupNext, message,
+                                                by: min(deadline, .now.advanced(by: requestTimeout))), what: "pairing")
+        }
         do {
-            let step = min(deadline, .now.advanced(by: requestTimeout))
-            let (m3, srp) = try HAPPairing.setupM3(answering: waiting.m2, code: code, srpKey: Self.randomKey())
-            try HAPPairing.checkSetupM4(try await pairStep(waiting.connection, FrameTypes.setupNext, m3, by: step), srp: srp)
+            let (m3, srp) = try HAPPairing.setupM3(answering: waiting.m2, code: Self.padded(code), srpKey: Self.randomKey())
+            try HAPPairing.checkSetupM4(try await step(m3), srp: srp)
             let identity = try HAPPairing.Identity(seed: Self.randomKey(), pairingID: UUID().uuidString.lowercased())
-            let m5 = try HAPPairing.setupM5(sessionKey: srp.sessionKey, identity: identity, name: Self.clientName)
-            let m6 = try await pairStep(waiting.connection, FrameTypes.setupNext, m5, by: min(deadline, .now.advanced(by: requestTimeout)))
+            let m6 = try await step(try HAPPairing.setupM5(sessionKey: srp.sessionKey, identity: identity, name: Self.clientName))
             let peer = try HAPPairing.setupPeer(answering: m6, sessionKey: srp.sessionKey)
             credentials.save(Self.credential(Stored(seed: identity.seed, id: identity.pairingID, tvKey: peer.publicKey,
-                                                    tvId: String(decoding: peer.identifier, as: UTF8.self))), for: host)
+                                                    tvId: peer.identifier)), for: host)
             await waiting.connection.close()
             return .paired(already: false)
         } catch {
             await waiting.connection.close()
-            throw pairingError(error)
+            throw pairingError(error, codeSent: true)
         }
     }
 
     private func startPairing(until deadline: ContinuousClock.Instant) async throws -> PairStep {
         await disconnectPairing()
-        let ready = min(readyDeadline(), deadline)
         if credentials.load(host) != nil {
             do {
-                try await ensureConnected(by: ready)
+                try await ensureConnected(by: min(readyDeadline(), deadline))
                 return .paired(already: true)
-            } catch TVRemoteError.notPaired {
-                // The TV forgot Beaver; the credential is gone: pair anew.
+            } catch let error as TVRemoteError {
+                switch error {
+                case .noRemote, .unreachable: throw error
+                // Any other: a TV that forgot Beaver may say so, or only fall silent or refuse the session. A new pairing
+                // gets past all of them, and replaces the stored one only when it succeeds.
+                default: break
+                }
             }
         }
+        // Its own budget: the attempt above may have spent the hold's.
+        let ready = min(deadline, .now.advanced(by: timing.ready))
         let found = try await lookUp(by: ready)
         // ponytail: design §8 Apple TV 3 — `rpFl & 0x4` as "Allow Access lets no new remote in" is pyatv's guess from
         // scans; check on a TV with Allow Access set to Only People Sharing This Home.
@@ -295,14 +350,18 @@ actor AppleTVRemote: RemoteConnection {
                                         + "Settings → AirPlay and HomeKit → Allow Access to Everyone on the Same Network")
         }
         let connection = try await connect(found, by: ready)
+        var said = ""
         do {
-            let m2 = try await pairStep(connection, FrameTypes.setupStart, HAPPairing.setupM1, by: ready)
+            let reply = try await pairStep(connection, FrameTypes.setupStart, HAPPairing.setupM1, by: ready)
+            // No code exists yet, so the TV's words can't carry one.
+            said = Self.words(in: reply)
+            let m2 = try Self.tlv(in: reply, what: "pairing", said: said)
             try HAPPairing.checkSetupM2(m2)
             pairing = (connection, m2)
             return .codeShown
         } catch {
             await connection.close()
-            throw pairingError(error)
+            throw pairingError(error, codeSent: false, said: said)
         }
     }
 
@@ -312,8 +371,8 @@ actor AppleTVRemote: RemoteConnection {
         await waiting?.connection.close()
     }
 
-    /// What a pairing step's failure tells the caller. Nothing here carries the code or the TV's words.
-    private func pairingError(_ error: any Error) -> any Error {
+    /// What a pairing step's failure tells the caller. `said`: the TV's words, before a code was sent only.
+    private func pairingError(_ error: any Error, codeSent: Bool, said: String = "") -> any Error {
         switch error {
         case HAPPairing.Failure.wrongCode:
             TVRemoteError.wrongCode(host: host)
@@ -321,12 +380,13 @@ actor AppleTVRemote: RemoteConnection {
             TVRemoteError.refused(what: "pairing", text: "after wrong codes the Apple TV takes no new pairing for \(seconds) "
                                   + "seconds; wait that long, then pair again")
         case HAPPairing.Failure.refused(let code):
-            TVRemoteError.refused(what: "pairing", text: "the Apple TV answered with pairing error \(code); pair again")
+            TVRemoteError.refused(what: "pairing", text: "the Apple TV answered with pairing error \(code)\(said); pair again")
         case is HAPPairing.Failure:
             TVRemoteError.refused(what: "pairing", text: "the Apple TV's answer didn't check out, so Beaver kept nothing; pair again")
         case CompanionConnection.Failure.timedOut:
-            TVRemoteError.pairingTimedOut(host: host, driver: Self.id)
-        case CompanionConnection.Failure.closed:
+            TVRemoteError.noAnswer(what: codeSent ? "the code" : "the pairing request")
+        // Without a code sent, "pair again without one" would be the call just made.
+        case CompanionConnection.Failure.closed where codeSent:
             TVRemoteError.noPairingWaiting(host: host)
         case let failure as CompanionConnection.Failure:
             lost(failure, what: "pairing")
@@ -348,6 +408,10 @@ actor AppleTVRemote: RemoteConnection {
     private func readyDeadline() -> ContinuousClock.Instant { holdReady ?? ContinuousClock.now.advanced(by: timing.ready) }
 
     /// A verified session with the session brought up (wire notes §5, §6), by `deadline`.
+    ///
+    /// Nothing here removes the stored pairing, but for one that can't be read: until pair-verify is over, whoever
+    /// answers at the address hasn't proven it is the TV, and the real one hangs up for no reason now and then (notes
+    /// §8). Neither may cost a person a new code; a new pairing replaces the old one.
     private func ensureConnected(by deadline: ContinuousClock.Instant) async throws {
         if let link, await link.isOpen { return }
         link = nil
@@ -357,39 +421,41 @@ actor AppleTVRemote: RemoteConnection {
             credentials.remove(host)
             throw notPaired
         }
-        let peer = HAPPairing.Peer(identifier: Data(stored.tvId.utf8), publicKey: stored.tvKey)
-        // ponytail: design §6.3 / §8 Apple TV 4 — a TV that forgot Beaver may hang up after verify instead of answering
-        // an error; twice in a row is read as that. Check on a TV after Settings → Remotes and Devices → remove Beaver.
-        for attempt in 1...2 {
+        let peer = HAPPairing.Peer(identifier: stored.tvId, publicKey: stored.tvKey)
+        // ponytail: design §6.3 / §8 Apple TV 4 — a TV that forgot Beaver may hang up on Beaver's proof instead of
+        // answering error 2; twice in a row is read as that. Check on a TV after Settings → Remotes and Devices → remove
+        // Beaver.
+        var hangUpsOnProof = 0
+        for _ in 1...2 {
             guard ContinuousClock.now < deadline else { throw closedError }
             let connection = try await connect(try await lookUp(by: deadline), by: deadline)
+            // Beaver's proof (M3) went out, and nothing the TV sealed came back yet.
+            var proving = false
             do {
-                try await verify(connection, identity: identity, peer: peer, by: deadline)
-                try await bringUp(connection, identity: identity, by: deadline)
+                try await verify(connection, identity: identity, peer: peer, proving: &proving, by: deadline)
+                try await bringUp(connection, identity: identity, proving: &proving, by: deadline)
                 link = connection
                 return
-            } catch CompanionConnection.Failure.closed where attempt == 1 {
-                continue
-            } catch CompanionConnection.Failure.closed {
-                credentials.remove(host)
-                throw notPaired
-            } catch HAPPairing.Failure.malformed {
-                await connection.close()
-                throw TVRemoteError.refused(what: "the connection", text: "the Apple TV's pair-verify answer is malformed")
-            } catch is HAPPairing.Failure {
-                // An error in M2 or M4, another TV identifier, a bad signature: this TV doesn't know this pairing.
-                await connection.close()
-                credentials.remove(host)
-                throw notPaired
-            } catch let failure as CompanionConnection.Failure {
-                await connection.close()
-                throw lost(failure, what: "the connection")
             } catch {
                 await connection.close()
-                throw error
+                switch error {
+                case CompanionConnection.Failure.closed: if proving { hangUpsOnProof += 1 }
+                case let failure as CompanionConnection.Failure: throw lost(failure, what: "the connection")
+                // This TV doesn't know this pairing, or isn't the TV it was made with.
+                case HAPPairing.Failure.refused(code: 2), HAPPairing.Failure.otherTV, HAPPairing.Failure.notAuthentic: throw notPaired
+                case HAPPairing.Failure.refused(let code): throw verifyRefused(code)
+                case HAPPairing.Failure.backOff: throw verifyRefused(3)
+                case is HAPPairing.Failure:
+                    throw TVRemoteError.refused(what: "the connection", text: "the Apple TV's pair-verify answer is malformed")
+                default: throw error
+                }
             }
         }
-        throw closedError
+        throw hangUpsOnProof == 2 ? notPaired : closedError
+    }
+
+    private func verifyRefused(_ code: Int) -> TVRemoteError {
+        .refused(what: "the connection", text: "the Apple TV answered pair-verify with error \(code)")
     }
 
     private func lookUp(by deadline: ContinuousClock.Instant) async throws -> Service {
@@ -411,29 +477,39 @@ actor AppleTVRemote: RemoteConnection {
     }
 
     private func verify(_ connection: CompanionConnection, identity: HAPPairing.Identity, peer: HAPPairing.Peer,
-                        by deadline: ContinuousClock.Instant) async throws {
+                        proving: inout Bool, by deadline: ContinuousClock.Instant) async throws {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
-        let m2 = try await pairStep(connection, FrameTypes.verifyStart, HAPPairing.verifyM1(ephemeral: ephemeral), by: deadline)
+        let m2 = try Self.tlv(in: try await pairStep(connection, FrameTypes.verifyStart, HAPPairing.verifyM1(ephemeral: ephemeral),
+                                                     by: deadline), what: "the connection")
         let (m3, cipher) = try HAPPairing.verifyM3(answering: m2, ephemeral: ephemeral, identity: identity, peer: peer)
-        try HAPPairing.checkVerifyM4(try await pairStep(connection, FrameTypes.verifyNext, m3, by: deadline))
-        await connection.encrypt(with: cipher)
+        await connection.expectSealed(with: cipher)
+        proving = true
+        let m4 = try await pairStep(connection, FrameTypes.verifyNext, m3, by: deadline)
+        try HAPPairing.checkVerifyM4(try Self.tlv(in: m4, what: "the connection"))
+        await connection.startSealing()
     }
 
     /// pyatv's order (`api` 135-159). Its `_systemInfo` values but `_i`, `_idsID` and `name`: the ones known to work.
-    private func bringUp(_ connection: CompanionConnection, identity: HAPPairing.Identity, by deadline: ContinuousClock.Instant) async throws {
+    private func bringUp(_ connection: CompanionConnection, identity: HAPPairing.Identity, proving: inout Bool,
+                         by deadline: ContinuousClock.Instant) async throws {
         let system = try await exchange(connection, "_systemInfo", [
             "_bf": 0, "_cf": 512, "_clFl": 128, "_i": .string(Self.clientID(identity)),
             "_idsID": .data(Data(identity.pairingID.utf8)), "_pubID": "FF:70:79:61:74:76", "_sf": 256, "_sv": "170.18",
             "model": "iPhone10,6", "name": .string(Self.clientName),
         ], by: deadline)
+        proving = false
         // A version is digits and dots; anything else the TV says there isn't shown.
         osVersion = system["_osV"]?.string.flatMap { $0.count <= 20 && $0.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) ? $0 : nil }
         try await exchange(connection, "_touchStart", ["_height": 1000.0, "_tFl": 0, "_width": 1000.0], by: deadline)
         try await exchange(connection, "_sessionStart", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(.random(in: 1..<(1 << 31)))],
                            by: deadline)
-        // Older TVs answer it with an error; tvOS 26 lists no apps without it.
-        do { try await exchange(connection, "TVRCSessionStart", ["ProtocolVersionKey": "1.2"], by: deadline) } catch is TVRemoteError {}
-        try await connection.send(CompanionConnection.FrameType.encrypted, message("_interest", type: 1, ["_regEvents": ["_iMC"]]))
+        // Older TVs answer it with an error or not at all, as in pyatv; tvOS 26 lists no apps without it.
+        do {
+            try await exchange(connection, "TVRCSessionStart", ["ProtocolVersionKey": "1.2"], by: min(deadline, .now.advanced(by: .seconds(2))))
+        } catch is TVRemoteError {} catch CompanionConnection.Failure.timedOut {}
+        // Only typing needs it, and `type` starts its own: a TV that refuses it here still takes keys.
+        do { try await exchange(connection, "_tiStart", by: deadline) } catch is TVRemoteError {}
+        try await connection.send(CompanionConnection.FrameType.encrypted, message("_interest", type: 1, ["_regEvents": ["_iMC"]]), by: deadline)
     }
 
     // MARK: - Messages
@@ -443,9 +519,9 @@ actor AppleTVRemote: RemoteConnection {
         return ["_i": .string(name), "_t": .int(type), "_c": content, "_x": .int(lastXID)]
     }
 
-    /// A pairing frame's `_pd`, and the TV's answer's, matched by frame type as pyatv does.
+    /// A pairing frame and the TV's answer to it, matched by frame type as pyatv does: one with a `_pd`, or an error.
     private func pairStep(_ connection: CompanionConnection, _ type: UInt8, _ tlv: Data,
-                          by deadline: ContinuousClock.Instant) async throws -> Data {
+                          by deadline: ContinuousClock.Instant) async throws -> OPACK.Value {
         lastXID = lastXID >= 0x7FFF_FFFF ? 1 : lastXID + 1
         var pairs: [OPACK.Value.Pair] = [.init(key: "_pd", value: .data(tlv))]
         switch type {
@@ -454,21 +530,31 @@ actor AppleTVRemote: RemoteConnection {
         default: break
         }
         pairs.append(.init(key: "_x", value: .int(lastXID)))
-        try await connection.send(type, .dictionary(pairs))
+        try await connection.send(type, .dictionary(pairs), by: deadline)
         let reply = type == FrameTypes.setupStart || type == FrameTypes.setupNext ? FrameTypes.setupNext : FrameTypes.verifyNext
-        let frame = try await connection.next(by: deadline) { $0.type == reply && $0.message["_pd"]?.data != nil }
-        return frame.message["_pd"]?.data ?? Data()
+        return try await connection.next(by: deadline) {
+            $0.type == reply && ($0.message["_pd"]?.data != nil || Self.problem(in: $0.message) != nil)
+        }.message
     }
 
-    /// A request and its reply's `_c`. Throws `CompanionConnection.Failure` as is (the caller decides what a hang-up
-    /// means), and `.refused` for an error reply.
+    /// The `_pd` of a pairing answer; one with only an error is a refusal.
+    private static func tlv(in reply: OPACK.Value, what: String, said: String = "") throws -> Data {
+        guard let tlv = reply["_pd"]?.data else {
+            throw TVRemoteError.refused(what: what, text: "the Apple TV answered with \(problem(in: reply) ?? "nothing")\(said)")
+        }
+        return tlv
+    }
+
+    /// A request and its reply's `_c`, within `requestTimeout`. Throws `CompanionConnection.Failure` as is (the caller
+    /// decides what a hang-up means), and `.refused` for an error reply.
     @discardableResult
     private func exchange(_ connection: CompanionConnection, _ name: String, _ content: OPACK.Value = [:], what: String? = nil,
                           by deadline: ContinuousClock.Instant) async throws -> OPACK.Value {
+        let deadline = min(deadline, .now.advanced(by: requestTimeout))
         let sent = message(name, type: 2, content)
         let xid = sent["_x"]?.int
-        try await connection.send(CompanionConnection.FrameType.encrypted, sent)
-        let reply = try await connection.next(by: min(deadline, .now.advanced(by: requestTimeout))) {
+        try await connection.send(CompanionConnection.FrameType.encrypted, sent, by: deadline)
+        let reply = try await connection.next(by: deadline) {
             $0.type == CompanionConnection.FrameType.encrypted && $0.message["_x"]?.int == xid && $0.message["_t"]?.int == 3
         }
         if let problem = Self.problem(in: reply.message) { throw TVRemoteError.refused(what: what ?? name, text: problem) }
@@ -482,21 +568,20 @@ actor AppleTVRemote: RemoteConnection {
         let link = try await liveLink()
         do {
             return try await exchange(link, name, content, what: what, by: .now.advanced(by: requestTimeout))
-        } catch let failure as CompanionConnection.Failure {
-            if failure != .timedOut { self.link = nil }
-            throw acts ? TVRemoteError.unconfirmed(what: what) : lost(failure, what: what)
+        } catch {
+            throw await gaveUp(error, what: what, acts: acts)
         }
     }
 
-    /// Text, handed to a live connection: the TV replies to no event, so this is "sent", never "typed".
-    private func event(_ name: String, _ content: OPACK.Value) async throws {
-        let link = try await liveLink()
-        do {
-            try await link.send(CompanionConnection.FrameType.encrypted, message(name, type: 1, content))
-        } catch {
-            self.link = nil
-            throw TVRemoteError.unconfirmed(what: "the text")
-        }
+    /// What a failed exchange on the link tells the caller. A link that failed or fell silent is let go: a TV that lost
+    /// power answers nothing on it ever, and comes back on another port.
+    private func gaveUp(_ error: any Error, what: String, acts: Bool) async -> any Error {
+        guard let failure = error as? CompanionConnection.Failure else { return error }
+        if failure == .tooLong { return lost(failure, what: what) }
+        let dead = link
+        link = nil
+        await dead?.close()
+        return acts ? TVRemoteError.unconfirmed(what: what) : lost(failure, what: what)
     }
 
     /// The session, or the error for one that dropped before anything of this request went out.
@@ -511,7 +596,8 @@ actor AppleTVRemote: RemoteConnection {
     private func lost(_ failure: CompanionConnection.Failure, what: String) -> TVRemoteError {
         switch failure {
         case .timedOut: .noAnswer(what: what)
-        case .tooLarge: .refused(what: what, text: "the Apple TV sent a message over \(Self.frameLimit >> 20) MB, so Beaver closed the connection")
+        case .tooLarge(let limit): .refused(what: what, text: "the Apple TV sent a message over \(limit >> 10) KB, so Beaver closed the connection")
+        case .tooLong: .unsupported(what: "The message for \(what) is over \(Self.frameLimit >> 10) KB, so nothing was sent", instead: "Send less at once")
         case .notAuthentic: .refused(what: what, text: "a message from the Apple TV failed its check, so Beaver closed the connection")
         case .closed: closedError
         case .unreachable(let reason): .unreachable(host: host, reason: reason)
@@ -522,45 +608,86 @@ actor AppleTVRemote: RemoteConnection {
 
     // MARK: - Bonjour
 
-    /// The Apple TV at `host` (an IP address or a host name) among the `_companion-link._tcp` services: browse for up to
-    /// 2 s, keep the `AppleTV*` models, resolve each and take the one at that address.
+    /// How long a lookup lasts at most: a TV that is there answers in milliseconds.
+    static let lookupLimit = Duration.seconds(4)
+
+    /// The Apple TV at `host` (an IP address or a host name) among the `_companion-link._tcp` services: each `AppleTV*`
+    /// is resolved as it appears, and the first at that address ends the lookup. A booted tvOS simulator
+    /// is one too, at this Mac's addresses.
     // ponytail: design §8 Apple TV 3 — whether a non-sandboxed Beaver needs `NSBonjourServices` to browse; check on a Mac
     // that never granted Local Network.
     static func bonjour(_ host: String, _ within: Duration) async -> Service? {
+        enum Event { case seen(Set<NWBrowser.Result>), found(Service) }
         guard let wanted = RemoteHost.normalize(host) else { return nil }
-        let deadline = ContinuousClock.now.advanced(by: within)
-        let found = await browse(for: min(.seconds(2), within / 2))
-        return await withTaskGroup(of: Service?.self) { group in
-            for (endpoint, txt) in found {
-                guard let model = txt["rpmd"], model.hasPrefix("AppleTV"),
-                      case .service(let name, let type, let domain, let interface) = endpoint else { continue }
-                group.addTask {
-                    guard let target = await resolveService(name: name, type: type, domain: domain,
-                                                            interface: UInt32(interface?.index ?? 0), by: deadline),
-                          await isAt(target.host, wanted, interface: UInt32(interface?.index ?? 0), by: deadline) else { return nil }
-                    return Service(port: target.port, model: model, name: name,
-                                   flags: txt["rpfl"].flatMap { UInt64($0.lowercased().replacingOccurrences(of: "0x", with: ""), radix: 16) })
+        let deadline = ContinuousClock.now.advanced(by: min(within, lookupLimit))
+        // Not a child task: `getaddrinfo` can't be stopped, and a TV found by name needn't wait for it.
+        let resolving = Task { address(wanted) == nil ? await addresses(of: wanted, by: deadline) : [] }
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_companion-link._tcp", domain: nil), using: .tcp)
+        let (events, out) = AsyncStream.makeStream(of: Event.self)
+        browser.browseResultsChangedHandler = { results, _ in out.yield(.seen(results)) }
+        browser.start(queue: DispatchQueue(label: "AppleTVRemote.browse"))
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            out.finish()
+        }
+        defer {
+            browser.cancel()
+            timer.cancel()
+        }
+        return await withTaskGroup(of: Void.self) { group in
+            defer { group.cancelAll() }
+            var asked: Set<NWEndpoint> = []
+            for await event in events {
+                switch event {
+                case .found(let service): return service
+                case .seen(let results):
+                    for result in results {
+                        guard case .bonjour(let record) = result.metadata, case .service = result.endpoint else { continue }
+                        // Bonjour's keys ignore case.
+                        let txt = Dictionary(record.dictionary.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+                        guard let model = txt["rpmd"], model.hasPrefix("AppleTV"), asked.insert(result.endpoint).inserted else { continue }
+                        group.addTask {
+                            guard let service = await service(result.endpoint, model: model, flags: txt["rpfl"], at: wanted,
+                                                              resolving, by: deadline) else { return }
+                            out.yield(.found(service))
+                        }
+                    }
                 }
-            }
-            for await service in group where service != nil {
-                group.cancelAll()
-                return service
             }
             return nil
         }
     }
 
-    /// Services seen in `window`, each with its TXT keys lowercased (Bonjour's keys ignore case).
-    private static func browse(for window: Duration) async -> [(NWEndpoint, [String: String])] {
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_companion-link._tcp", domain: nil), using: .tcp)
-        browser.start(queue: DispatchQueue(label: "AppleTVRemote.browse"))
-        try? await Task.sleep(for: window)
-        let results = browser.browseResults
-        browser.cancel()
-        return results.compactMap { result in
-            guard case .bonjour(let txt) = result.metadata else { return nil }
-            return (result.endpoint, Dictionary(txt.dictionary.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first }))
+    /// Whether a service on `target` (the host name Bonjour gave), which has `addresses`, is the TV asked for: by name,
+    /// or by address. `resolved`: the addresses of `wanted` when it is a name.
+    // ponytail: a link-local IPv6 stays unsupported: `RemoteHost.normalize` drops its interface, without which nothing
+    // can connect to it; keep the zone there if a tester ever has no other address.
+    static func matches(_ wanted: String, resolved: [String] = [], target: String, addresses: [String]) -> Bool {
+        let name = target.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if name == wanted || name == wanted + ".local" { return true }
+        let mine = Set(([wanted] + resolved).compactMap(address))
+        return addresses.contains { address($0).map(mine.contains) ?? false }
+    }
+
+    /// An address's bytes, however it is spelled; an IPv4 one mapped into IPv6 is the IPv4 one. Nil for a name.
+    private static func address(_ text: String) -> Data? {
+        if let v4 = IPv4Address(text) { return v4.rawValue }
+        guard let v6 = IPv6Address(text) else { return nil }
+        return v6.asIPv4?.rawValue ?? v6.rawValue
+    }
+
+    /// The service at `endpoint` when it is the TV at `wanted`.
+    private static func service(_ endpoint: NWEndpoint, model: String, flags: String?, at wanted: String,
+                                _ resolving: Task<[String], Never>, by deadline: ContinuousClock.Instant) async -> Service? {
+        guard case .service(let name, let type, let domain, let interface) = endpoint else { return nil }
+        let index = UInt32(interface?.index ?? 0)
+        guard let target = await resolveService(name: name, type: type, domain: domain, interface: index, by: deadline) else { return nil }
+        if !matches(wanted, target: target.host, addresses: []) {
+            let resolved = await resolving.value
+            guard await isAt(target.host, wanted, resolved, interface: index, by: deadline) else { return nil }
         }
+        return Service(port: target.port, model: model, name: name,
+                       flags: flags.flatMap { UInt64($0.lowercased().replacingOccurrences(of: "0x", with: ""), radix: 16) })
     }
 
     /// A service's host name and port (DNS-SD resolve), by `deadline`.
@@ -575,23 +702,45 @@ actor AppleTVRemote: RemoteConnection {
         }
     }
 
-    /// Whether `target` (a host name Bonjour gave) is `wanted`: by name, or by one of its addresses.
-    private static func isAt(_ target: String, _ wanted: String, interface: UInt32, by deadline: ContinuousClock.Instant) async -> Bool {
-        let name = target.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        if name == wanted || name == wanted + ".local" { return true }
+    /// Whether one of `target`'s addresses is `wanted`'s.
+    private static func isAt(_ target: String, _ wanted: String, _ resolved: [String], interface: UInt32,
+                             by deadline: ContinuousClock.Instant) async -> Bool {
         let protocols = DNSServiceProtocol(kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6)
-        return await Lookup<String>.run(by: deadline, wanted: wanted) { lookup, context in
+        return await Lookup<Bool>.run(by: deadline, isWanted: { matches(wanted, resolved: resolved, target: "", addresses: [$0]) }) { lookup, context in
             DNSServiceGetAddrInfo(&lookup.ref, 0, interface, protocols, target, { _, _, _, error, _, address, _, context in
-                let lookup = Unmanaged<Lookup<String>>.fromOpaque(context!).takeUnretainedValue()
-                guard error == kDNSServiceErr_NoError, let address else { return }
-                var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                let length = socklen_t(address.pointee.sa_family == AF_INET6 ? MemoryLayout<sockaddr_in6>.size : MemoryLayout<sockaddr_in>.size)
-                guard getnameinfo(address, length, &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0,
-                      RemoteHost.normalize(String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
-                        == lookup.wanted else { return }
-                lookup.finish(lookup.wanted)
+                let lookup = Unmanaged<Lookup<Bool>>.fromOpaque(context!).takeUnretainedValue()
+                guard error == kDNSServiceErr_NoError, let address, let text = AppleTVRemote.numeric(address), lookup.isWanted(text) else { return }
+                lookup.finish(true)
             }, context)
-        } != nil
+        } ?? false
+    }
+
+    /// The addresses of a host name, by `deadline`; `getaddrinfo` itself may go on past it, on a thread of its own.
+    private static func addresses(of name: String, by deadline: ContinuousClock.Instant) async -> [String] {
+        let once = Mutex(false)
+        return await withCheckedContinuation { done in
+            @Sendable func finish(_ found: [String]) {
+                if !once.withLock({ let was = $0; $0 = true; return was }) { done.resume(returning: found) }
+            }
+            DispatchQueue.global().async {
+                var hints = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
+                hints.ai_socktype = SOCK_STREAM
+                guard getaddrinfo(name, nil, &hints, &list) == 0 else { return finish([]) }
+                defer { freeaddrinfo(list) }
+                finish(sequence(first: list, next: { $0?.pointee.ai_next }).compactMap { $0?.pointee.ai_addr }.compactMap { numeric($0) })
+            }
+            Task {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                finish([])
+            }
+        }
+    }
+
+    private static func numeric(_ address: UnsafePointer<sockaddr>) -> String? {
+        var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let length = socklen_t(address.pointee.sa_family == AF_INET6 ? MemoryLayout<sockaddr_in6>.size : MemoryLayout<sockaddr_in>.size)
+        guard getnameinfo(address, length, &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+        return String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
 
@@ -600,15 +749,15 @@ actor AppleTVRemote: RemoteConnection {
 private final class Lookup<T: Sendable>: @unchecked Sendable {
     var ref: DNSServiceRef?
     var cancelled = false
-    let wanted: String
+    let isWanted: @Sendable (String) -> Bool
     private let queue = DispatchQueue(label: "AppleTVRemote.lookup")
     private var continuation: CheckedContinuation<T?, Never>?
 
-    private init(wanted: String) { self.wanted = wanted }
+    private init(_ isWanted: @escaping @Sendable (String) -> Bool) { self.isWanted = isWanted }
 
-    static func run(by deadline: ContinuousClock.Instant, wanted: String = "",
+    static func run(by deadline: ContinuousClock.Instant, isWanted: @escaping @Sendable (String) -> Bool = { _ in false },
                     start: @escaping @Sendable (Lookup, UnsafeMutableRawPointer) -> DNSServiceErrorType) async -> T? {
-        let lookup = Lookup(wanted: wanted)
+        let lookup = Lookup(isWanted)
         let left = ContinuousClock.now.duration(to: deadline)
         guard left > .zero else { return nil }
         // Cancelled once another TV matched: its group waits for every lookup, so each must end now, not at the deadline.
@@ -646,19 +795,22 @@ private final class Lookup<T: Sendable>: @unchecked Sendable {
 
 extension RemoteDriver {
     /// Apple TV, tvOS (D104 §6). `resolve` finds the TV's Companion port: tests point it at a fake TV.
-    static func appleTV(resolve: @escaping AppleTVRemote.Resolve = AppleTVRemote.bonjour) -> RemoteDriver {
+    static func appleTV(resolve: @escaping AppleTVRemote.Resolve = AppleTVRemote.bonjour,
+                        requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "appletv", name: "Apple TV", platforms: ["tvos"], pairing: .code,
             capabilities: [.keys, .text, .apps],
             keys: [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                    .volumeUp, .volumeDown, .channelUp, .channelDown],
-            knowsForegroundApp: false,
+            knowsForegroundApp: false, hasEnter: false,
             texts: Texts(noRemote: "no Apple TV advertises its remote there (Bonjour _companion-link._tcp)",
                          check: "that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network "
                              + "(System Settings → Privacy & Security → Local Network)",
                          pairHow: "the Apple TV shows a 4-digit code that a person reads",
                          accept: "type the code the Apple TV shows",
                          pairingLine: "Type the code the Apple TV shows"),
-            make: { host, keys, timing in AppleTVRemote(host: host, keys: keys, resolve: resolve, timing: timing) })
+            make: { host, keys, timing in
+                AppleTVRemote(host: host, keys: keys, resolve: resolve, timing: timing, requestTimeout: requestTimeout)
+            })
     }
 }

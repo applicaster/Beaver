@@ -66,10 +66,13 @@ struct TVSideError: Error {}
 struct TVSetup {
     typealias Tag = HAPPairing.Tag
     let tv: HAPPairing.Identity
+    /// What M6 names the TV as: opaque bytes, `tv.pairingID`'s unless a test says otherwise.
+    var id: Data
     private var srp: SRPServer
 
     init(code: String, salt: Data, srpKey: Data, tv: HAPPairing.Identity) {
         self.tv = tv
+        id = Data(tv.pairingID.utf8)
         srp = SRPServer(code: code, salt: salt, privateKey: srpKey)
     }
 
@@ -91,7 +94,7 @@ struct TVSetup {
     /// M6, and the client the TV now knows.
     func m6(answering m5: Data) throws -> (message: Data, client: HAPPairing.Peer) {
         let client = try Self.client(in: m5, sessionKey: sessionKey)
-        return (try Self.m6(sessionKey: sessionKey, tv: tv), client)
+        return (try Self.m6(sessionKey: sessionKey, tv: tv, id: id), client)
     }
 
     /// The client's identifier and key from M5, its signature checked.
@@ -106,9 +109,9 @@ struct TVSetup {
         return HAPPairing.Peer(identifier: id, publicKey: publicKey)
     }
 
-    static func m6(sessionKey: Data, tv: HAPPairing.Identity, signingSeed: Data? = nil) throws -> Data {
+    static func m6(sessionKey: Data, tv: HAPPairing.Identity, id: Data? = nil, signingSeed: Data? = nil) throws -> Data {
         let accessoryX = HAPPairing.hkdf(sessionKey, salt: "Pair-Setup-Accessory-Sign-Salt", info: "Pair-Setup-Accessory-Sign-Info")
-        let id = Data(tv.pairingID.utf8)
+        let id = id ?? Data(tv.pairingID.utf8)
         let signature = try HAPPairing.sign(accessoryX + id + tv.publicKey, seed: signingSeed ?? tv.seed)
         let inner = TLV8.encode([(Tag.identifier, id), (Tag.publicKey, tv.publicKey), (Tag.signature, signature),
                                  (Tag.name, OPACK.pack(["name": "Living Room", "model": "AppleTV14,1"]))])
@@ -121,16 +124,20 @@ struct TVSetup {
 struct TVVerify {
     typealias Tag = HAPPairing.Tag
     let m2: Data
+    /// The TV's cipher: known once M2 is made, used once M3 checked out.
+    let cipher: HAPPairing.FrameCipher
     private let shared: Data, key: Data, clientEphemeral: Data, tvEphemeral: Data
 
-    init(answering m1: Data, ephemeral: Curve25519.KeyAgreement.PrivateKey, tv: HAPPairing.Identity) throws {
+    init(answering m1: Data, ephemeral: Curve25519.KeyAgreement.PrivateKey, tv: HAPPairing.Identity, id: Data? = nil) throws {
         let items = try TLV8.decode(m1)
         guard items[Tag.state] == Data([1]), let clientEphemeral = items[Tag.publicKey] else { throw TVSideError() }
         self.clientEphemeral = clientEphemeral
         tvEphemeral = ephemeral.publicKey.rawRepresentation
         shared = try HAPPairing.sharedSecret(ephemeral, clientEphemeral)
         key = HAPPairing.hkdf(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
-        let id = Data(tv.pairingID.utf8)
+        cipher = HAPPairing.FrameCipher(encryptKey: HAPPairing.hkdf(shared, salt: "", info: "ServerEncrypt-main"),
+                                        decryptKey: HAPPairing.hkdf(shared, salt: "", info: "ClientEncrypt-main"))
+        let id = id ?? Data(tv.pairingID.utf8)
         let signature = try HAPPairing.sign(tvEphemeral + id + clientEphemeral, seed: tv.seed)
         let sealed = try HAPPairing.seal(TLV8.encode([(Tag.identifier, id), (Tag.signature, signature)]), key: key, label: "PV-Msg02")
         m2 = TLV8.encode([(Tag.state, Data([2])), (Tag.publicKey, tvEphemeral), (Tag.encryptedData, sealed)])
@@ -147,8 +154,6 @@ struct TVVerify {
             // HAP's answer to an unknown client (see `HAPPairing.checkVerifyM4`).
             return (TLV8.encode([(Tag.error, Data([2])), (Tag.state, Data([4]))]), nil)
         }
-        let cipher = HAPPairing.FrameCipher(encryptKey: HAPPairing.hkdf(shared, salt: "", info: "ServerEncrypt-main"),
-                                            decryptKey: HAPPairing.hkdf(shared, salt: "", info: "ClientEncrypt-main"))
         return (TLV8.encode([(Tag.state, Data([4]))]), cipher)
     }
 }
@@ -351,6 +356,39 @@ struct CompanionCodecTests {
             try HAPPairing.setupM3(answering: TLV8.encode([(Tag.state, Data([2])), (Tag.publicKey, Self.notesB)]), code: "1111", srpKey: key)
         }
         #expect(throws: HAPPairing.Failure.self) { try HAPPairing.setupM3(answering: Data([0x06, 0x05]), code: "1111", srpKey: key) }
+    }
+
+    @Test("A message of many tiny values is refused before it fills memory")
+    func opackIsBounded() throws {
+        #expect(try OPACK.unpack(Data([0xDF] + [UInt8](repeating: 0x08, count: OPACK.valueLimit - 1) + [0x03])) != .null)
+        #expect(throws: OPACK.Failure.tooMany) {
+            try OPACK.unpack(Data([0xDF] + [UInt8](repeating: 0x08, count: 1 << 20) + [0x03]))
+        }
+    }
+
+    @Test("3,000 references to one 200,000-byte object: refused before they are copied; a 16-byte integer is read")
+    func plistReaderCountsSharedBytes() throws {
+        func bigEndian(_ value: Int, _ width: Int) -> [UInt8] { (0..<width).reversed().map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
+        func plist(_ objects: [[UInt8]]) -> Data {
+            var out = [UInt8]("bplist00".utf8), offsets: [Int] = []
+            for object in objects {
+                offsets.append(out.count)
+                out += object
+            }
+            let table = out.count
+            for offset in offsets { out += bigEndian(offset, 4) }
+            return Data(out + [UInt8](repeating: 0, count: 6) + [4, 1] + bigEndian(objects.count, 8) + bigEndian(0, 8) + bigEndian(table, 8))
+        }
+        let bomb = plist([[0xAF, 0x12] + bigEndian(3_000, 4) + [UInt8](repeating: 1, count: 3_000),
+                          [0x4F, 0x12] + bigEndian(200_000, 4) + [UInt8](repeating: 7, count: 200_000)])
+        let start = ContinuousClock.now
+        #expect(throws: RTIPayload.Failure.malformed) { try RTIPayload.read(bomb) }
+        #expect(start.duration(to: .now) < .seconds(2))
+
+        #expect(try RTIPayload.read(plist([[0x14] + bigEndian(0, 8) + bigEndian(7, 8)])) == .int(7))
+        let foundation = try PropertyListSerialization.data(fromPropertyList: ["n": UInt64.max, "s": "x"], format: .binary, options: 0)
+        #expect(try RTIPayload.read(foundation)["s"] == .string("x"))
+        #expect(try RTIPayload.read(foundation)["n"] == .real(Double(UInt64.max)))
     }
 
     @Test

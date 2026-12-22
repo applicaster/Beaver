@@ -35,12 +35,14 @@ enum OPACK {
     }
 
     enum Failure: Error, Equatable {
-        case truncated, tooDeep, badReference, badText
+        case truncated, tooDeep, tooMany, badReference, badText
         case unknownTag(UInt8)
     }
 
     /// Nested arrays and dictionaries a TV may send; Companion messages nest three or four deep.
     static let depthLimit = 32
+    /// Values in one message, references included: a byte on the wire can be a value of 50 in memory.
+    static let valueLimit = 50_000
 
     /// Repeats are written in full: pyatv's back-references count containers its own decoder doesn't.
     // ponytail: that a TV takes messages without back-references (pyatv always sends some) — check once on a TV.
@@ -119,6 +121,7 @@ enum OPACK {
     private struct Reader {
         let bytes: [UInt8]
         var position = 0
+        var values = 0
         /// Back-reference targets in decode order. Every literal goes in, repeats included, as Apple's encoder
         /// replaces repeats with references (pyatv skips a repeat; the two differ only for streams nobody writes).
         // ponytail: containers stay out of the table, as in pyatv's decoder; check against a TV reply that has
@@ -136,6 +139,8 @@ enum OPACK {
         }
 
         mutating func value(depth: Int) throws(Failure) -> Value {
+            values += 1
+            guard values <= OPACK.valueLimit else { throw .tooMany }
             let tag = try take(1).first!
             switch tag {
             case 0x01: return .bool(true)

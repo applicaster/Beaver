@@ -250,10 +250,12 @@ enum RTIPayload {
         static let depthLimit = 32
         /// Shared objects are read once per reference; this caps how many that makes.
         static let nodeLimit = 100_000
+        /// Bytes of data and strings, counted at every reference too: each one copies them.
+        static let byteLimit = 4 << 20
 
         let bytes: [UInt8]
         let offsetSize: Int, refSize: Int, count: Int, top: Int, tableOffset: Int
-        var nodes = 0
+        var nodes = 0, copied = 0
 
         init(bytes: [UInt8]) throws {
             guard bytes.count >= 8 + 32, bytes.starts(with: Array("bplist00".utf8)) else { throw Failure.malformed }
@@ -293,7 +295,8 @@ enum RTIPayload {
                 return Int(value)
             }
             func take(_ count: Int) throws -> ArraySlice<UInt8> {
-                guard count <= tableOffset - at else { throw Failure.malformed }
+                copied += count
+                guard count <= tableOffset - at, copied <= Self.byteLimit else { throw Failure.malformed }
                 defer { at += count }
                 return bytes[at..<at + count]
             }
@@ -303,6 +306,10 @@ enum RTIPayload {
             case 0x1 where info <= 3:
                 let width = 1 << info, raw = try bigEndian(at, width)
                 return .int(width == 8 ? Int(Int64(bitPattern: raw)) : Int(raw))
+            case 0x1 where info == 4:
+                // How Foundation writes an unsigned number over Int64.max.
+                let high = try bigEndian(at, 8), low = try bigEndian(at + 8, 8)
+                return high == 0 && low <= UInt64(Int.max) ? .int(Int(low)) : .real(Double(high) * 0x1p64 + Double(low))
             case 0x2 where info == 2: return .real(Double(Float(bitPattern: UInt32(try bigEndian(at, 4)))))
             case 0x2 where info == 3, 0x3 where info == 3: return .real(Double(bitPattern: try bigEndian(at, 8)))
             case 0x4: return .data(Data(try take(try length())))

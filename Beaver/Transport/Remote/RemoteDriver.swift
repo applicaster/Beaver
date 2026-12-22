@@ -45,6 +45,8 @@ public struct RemoteDriver: Sendable {
     public let keys: [RemoteKey]
     /// Whether `foregroundApp()` can say which app is in front: results suggest checking it only then.
     public var knowsForegroundApp = true
+    /// Whether `enter()` can work: `remote_type` refuses `submit` and the strip shows no Enter without it.
+    public var hasEnter = true
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection

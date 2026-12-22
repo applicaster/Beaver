@@ -14,7 +14,7 @@ struct RemoteSecretsTests {
         let call: @Sendable (_ tool: String, _ arguments: JSON) async throws -> JSON
         /// The fake read this text.
         var received: @Sendable (String) -> Bool = { _ in false }
-        /// How often the fake's answers quoted the secret: 0 means the test proved nothing.
+        /// How often an answer the driver was waiting for quoted the secret: 0 means the test proved nothing.
         let echoes: @Sendable () -> Int
         /// The fake answers like a TV again.
         var stopEchoing: @Sendable () -> Void = {}
@@ -24,6 +24,8 @@ struct RemoteSecretsTests {
     struct Case: Sendable {
         /// Paired, and every answer to typed text echoes it.
         let typing: @Sendable () async throws -> Stage
+        /// An app id this kind of TV takes.
+        let app: String
         /// Not paired: the TV shows `rightCode`, and refuses any other with words that quote `wrongCode`. Only for the
         /// drivers that pair with a code.
         var pairing: (@Sendable () async throws -> Stage)?
@@ -49,7 +51,7 @@ struct RemoteSecretsTests {
                          received: { text in tv.requests(insert).contains { $0["text"]?.string == text } },
                          // Its answer to every insertText is the echo above.
                          echoes: { tv.requests(insert).count }, stop: { tv.stop() })
-        }),
+        }, app: "com.x.y"),
         "samsung": Case(typing: {
             let tv = try await FakeSamsungTV.start()
             tv.echoTypedTextInAnError = true
@@ -59,7 +61,7 @@ struct RemoteSecretsTests {
                              tv.frames.contains { $0["params"]?["Cmd"]?.string == Data(text.utf8).base64EncodedString() }
                          },
                          echoes: { tv.echoes }, stop: { tv.stop() })
-        }),
+        }, app: "3201907018807"),
         "androidtv": Case(typing: {
             let tv = try await FakeADB.start()
             tv.echoTypedTextInAnError = true
@@ -70,12 +72,12 @@ struct RemoteSecretsTests {
                              return tv.commands.contains { $0.contains(typing) }
                          },
                          echoes: { tv.echoes }, stop: { tv.stop(); tools.cleanUp() })
-        }),
+        }, app: "com.x.y"),
         "appletv": Case(typing: {
             let setup = try await AppleTVSetup.start()
             setup.tv.update { $0.echoTypedText = true }
             return try stage(setup)
-        }, pairing: {
+        }, app: "com.x.y", pairing: {
             let setup = try await AppleTVSetup.start(paired: false)
             setup.tv.update { $0.code = rightCode; $0.echoInSetupM3 = wrongCode }
             return try stage(setup)
@@ -92,6 +94,14 @@ struct RemoteSecretsTests {
             return try #require(try JSON.parse(data)["result"])
         }, received: { setup.tv.textOperations.contains(.insert($0)) }, echoes: { setup.tv.echoes },
         stopEchoing: { setup.tv.update { $0.echoInSetupM3 = nil } }, stop: { setup.stop() })
+    }
+
+    /// The ways a secret could be written down: as it is, in another case, in base64 and in hex.
+    private static func forms(_ secrets: String...) -> [String] {
+        secrets.flatMap { secret in
+            let hex = secret.utf8.map { String(format: "%02x", $0) }.joined()
+            return [secret, secret.lowercased(), secret.uppercased(), Data(secret.utf8).base64EncodedString(), hex, hex.uppercased()]
+        }
     }
 
     /// Every result whole (text blocks and `structuredContent`) and every field of every journal row, one per call.
@@ -112,8 +122,8 @@ struct RemoteSecretsTests {
 
     @Test("Typed text a TV echoes in its errors is in no result and no journal row", arguments: RemoteDriver.all.map(\.id))
     func typedTextNeverLeaks(_ driver: String) async throws {
-        let typing = try #require(Self.cases[driver]?.typing)
-        let stage = try await typing()
+        let own = try #require(Self.cases[driver])
+        let stage = try await own.typing()
         defer { stage.stop() }
         let host = JSON.string(Self.host)
         let results = [
@@ -121,12 +131,14 @@ struct RemoteSecretsTests {
             // Without `replace` a driver may take another path: Android's one command is refused, its several are unconfirmed.
             try await stage.call("remote_type", ["host": host, "text": .string(Self.secret)]),
             try await stage.call("remote_press", ["host": host, "keys": ["OK"]]),
+            try await stage.call("remote_app", ["host": host, "action": "launch", "appId": .string(own.app)]),
             try await stage.call("remote_status", ["host": host]),
         ]
+        #expect(results.last?["structuredContent"]?["driver"]?.string == driver, "\(results.last?.text ?? "")")
         #expect(stage.received(Self.secret))
         #expect(stage.echoes() > 0)
         // `core` is in the text as it is, as Android quotes it for its shell and as a URL would carry it; Samsung gets base64.
-        try await Self.expectNone(of: [Self.secret, Self.core, Data(Self.secret.utf8).base64EncodedString()], in: results, stage)
+        try await Self.expectNone(of: Self.forms(Self.secret, Self.core), in: results, stage)
     }
 
     @Test("A pairing code, wrong or right, is in no result and no journal row",
@@ -139,13 +151,15 @@ struct RemoteSecretsTests {
         func finish(_ code: String) -> JSON { ["host": .string(Self.host), "driver": .string(driver), "code": .string(code)] }
         var results = [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(Self.wrongCode))]
         #expect(results[0]["structuredContent"]?["outcome"] == "codeNeeded", "\(results[0].text)")
-        #expect(results[1]["isError"] == true, "\(results[1].text)")
+        #expect(results[0]["structuredContent"]?["driver"]?.string == driver)
+        // The TV's words with the code in them came with the very answer that says it is wrong.
+        #expect(results[1].text.contains(TVRemoteError.wrongCode(host: Self.host).localizedDescription), "\(results[1].text)")
         #expect(stage.echoes() > 0)
         stage.stopEchoing()
         results += [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(Self.rightCode))]
         #expect(results[2]["structuredContent"]?["outcome"] == "codeNeeded", "\(results[2].text)")
         #expect(results[3]["structuredContent"]?["outcome"] == "paired", "\(results[3].text)")
-        let secrets = [Self.rightCode, Self.wrongCode]
-        try await Self.expectNone(of: secrets + secrets.map { Data($0.utf8).base64EncodedString() }, in: results, stage)
+        #expect(results[3]["structuredContent"]?["driver"]?.string == driver)
+        try await Self.expectNone(of: Self.forms(Self.rightCode, Self.wrongCode), in: results, stage)
     }
 }
