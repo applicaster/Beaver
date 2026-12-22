@@ -890,7 +890,7 @@ struct AndroidRemoteTests {
         // The stream opens, then the link drops.
         fake.reply("input keyevent 23", .dropAfter(Data()))
         let partly = try await failure("remote_press", ["host": host, "keys": ["UP", "DOWN", "OK", "BACK"], "delayMs": 100])
-        #expect(partly.contains("Sent UP, DOWN; OK may not have arrived"), "\(partly)")
+        #expect(partly.contains("Sent UP, DOWN; OK may not have arrived; the 1 key(s) after it weren't sent: "), "\(partly)")
         #expect(!partly.contains("wasn't sent") && !partly.contains("remote_press("), "\(partly)")
         #expect(partly.contains("Example: \(look)"), "\(partly)")
         let first = try await failure("remote_press", ["host": host, "keys": ["OK"]])

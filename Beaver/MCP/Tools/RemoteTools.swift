@@ -385,7 +385,9 @@ enum RemoteTools {
             let unconfirmed = isUnconfirmed(failure.error)
             throw ToolError((failure.sent > 0 ? "Sent \(sent[..<failure.sent].joined(separator: ", ")); " : "")
                 + rest[0] + (unconfirmed ? " may not have arrived" : " wasn't sent")
-                + (rest.count > 1 ? ", nor the \(rest.count - 1) key(s) after it" : "") + ": \(why) "
+                // After a key that may have gone through, the ones behind it certainly didn't.
+                + (rest.count > 1 ? (unconfirmed ? "; the \(rest.count - 1) key(s) after it weren't sent"
+                                                 : ", nor the \(rest.count - 1) key(s) after it") : "") + ": \(why) "
                 + (failure.sent > 0 ? "Don't repeat the keys that went. " : "") + "Example: "
                 // The rest starts with a key that may have gone through: look before pressing anything.
                 + (unconfirmed ? check(target)
