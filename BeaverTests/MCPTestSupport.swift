@@ -13,6 +13,7 @@ final class FakeUI: AgentUI {
         var notes: [AgentNote] = []
         var changes: [UIChange] = []
         var copied: [String] = []
+        var snapshots = 0
         var outcome = NotifyOutcome(notified: true)
     }
 
@@ -29,9 +30,11 @@ final class FakeUI: AgentUI {
     var notes: [AgentNote] { calls.withLock { $0.notes } }
     var changes: [UIChange] { calls.withLock { $0.changes } }
     var copied: [String] { calls.withLock { $0.copied } }
+    /// How many times the app's state was read: a tool that waits reads it once per poll.
+    var snapshots: Int { calls.withLock { $0.snapshots } }
     func setNotifyOutcome(_ outcome: NotifyOutcome) { calls.withLock { $0.outcome = outcome } }
 
-    func snapshot() async -> HostSnapshot { value }
+    func snapshot() async -> HostSnapshot { calls.withLock { $0.snapshots += 1 }; return value }
     func show(_ change: UIChange) async {
         calls.withLock { $0.changes.append(change) }
         state.withLock { $0.ui = $0.ui.applying(change) }

@@ -7,10 +7,7 @@ struct WSServerSilenceTests {
 
     private func listening(port: UInt16) async throws -> WSServer {
         let server = WSServer(port: port, silenceTimeout: .milliseconds(300))
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
         return server
     }
 

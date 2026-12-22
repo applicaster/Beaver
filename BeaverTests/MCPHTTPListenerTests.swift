@@ -3,7 +3,7 @@ import Foundation
 import Network
 @testable import BeaverCore
 
-@Suite("MCP HTTP listener", .serialized)
+@Suite("MCP HTTP listener", .serialized, .timeLimit(.minutes(1)))
 struct MCPHTTPListenerTests {
 
     private func post(_ port: UInt16, _ body: String) async throws -> (Int, String) {
@@ -29,18 +29,21 @@ struct MCPHTTPListenerTests {
 
     @Test("Review focus: a slow call does not block another")
     func concurrent() async throws {
+        // The slow call is held until the fast one has its answer.
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let (held, hold) = AsyncStream<Never>.makeStream()
+        defer { hold.finish() }
         let listener = MCPHTTPListener { body, _ in
-            if body == Data("slow".utf8) { try? await Task.sleep(for: .seconds(3)) }
+            if body == Data("slow".utf8) { arrived.yield(); for await _ in held {} }
             return body
         }
         let port = try await listener.start(port: 0)
         defer { Task { await listener.stop() } }
         async let slow = post(port, "slow")
-        try await Task.sleep(for: .milliseconds(100))
-        let started = ContinuousClock.now
+        try await next(of: arrivals, "The slow call didn't reach the handler")
         let (status, _) = try await post(port, "fast")
         #expect(status == 200)
-        #expect(ContinuousClock.now - started < .seconds(1))
+        hold.finish()
         _ = try await slow
     }
 
@@ -194,16 +197,9 @@ struct MCPHTTPListenerTests {
 
     /// Sends raw bytes and reads until the server closes.
     private func rawExchange(_ port: UInt16, _ text: String) async throws -> String {
-        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
+        let connection = try await connect(toLocalPort: port)
+        defer { connection.cancel() }
         connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
-        return try await withCheckedThrowingContinuation { cont in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
-                connection.cancel()
-                if let error { cont.resume(throwing: error) } else {
-                    cont.resume(returning: String(decoding: data ?? Data(), as: UTF8.self))
-                }
-            }
-        }
+        return String(decoding: try await connection.read("No reply from the listener"), as: UTF8.self)
     }
 }
