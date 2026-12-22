@@ -12,6 +12,13 @@ does the same for a manual release.
 
 ## [Unreleased]
 
+### Fixed
+- **A client that connects, sends and closes at once keeps its logs.** On a
+  busy Mac, Beaver could handle such a connection's failure before the
+  connection itself: the client showed up as "failed before the WebSocket
+  handshake" and what it had sent was lost. Beaver now handles a
+  connection's states in the order they arrive.
+
 ## [4.27.0] - 2026-12-12
 
 ### Changed

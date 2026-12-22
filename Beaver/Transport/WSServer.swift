@@ -339,8 +339,19 @@ public actor WSServer {
         let id = UUID()
         Self.log.info("new connection \(id) from \(String(describing: connection.endpoint), privacy: .public)")
         connections[id] = connection
-        connection.stateUpdateHandler = { [weak self] state in
-            Task { await self?.handleConnectionState(state, id: id) }
+        // One task reads this connection's states in the order they came.
+        // A task per state runs them in any order: under load `.failed`
+        // overtook `.ready`, and a client that connected, sent and closed
+        // at once was dropped as "failed before the WebSocket handshake",
+        // its frames with it.
+        let (states, changed) = AsyncStream<NWConnection.State>.makeStream()
+        connection.stateUpdateHandler = { state in
+            changed.yield(state)
+            // The last state a connection reports.
+            if case .cancelled = state { changed.finish() }
+        }
+        Task { [weak self] in
+            for await state in states { await self?.handleConnectionState(state, id: id) }
         }
         connection.start(queue: networkQueue)
         // The silence timer starts at `.ready`; one that never gets there
