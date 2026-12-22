@@ -466,6 +466,8 @@ struct AndroidRemoteTests {
         #expect(fake.commands == [clear + "; input text 'hi%sthere'", clear, "input text 'x'"])
         await #expect(throws: TVRemoteError.self) { try await remote.type("é", replace: false) }
         #expect(fake.commands.count == 3)
+        try await remote.erase(2)
+        #expect(fake.commands.last == "input keyevent 67 67")
     }
 
     @Test("Typed text stays out of errors, results and the journal, even when the TV's `input` echoes it")

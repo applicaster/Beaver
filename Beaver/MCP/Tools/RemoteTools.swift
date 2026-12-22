@@ -11,7 +11,7 @@
 import Foundation
 
 enum RemoteTools {
-    static let all: [MCPTool] = [status, pair, press, type, app, screenshot]
+    static let all: [MCPTool] = [status, pair, press, type, app, screenshot, tv]
 
     static let maxKeys = 30
     /// Keys and collected logs together. Plus the wait for a busy TV (5 s) and
@@ -27,7 +27,7 @@ enum RemoteTools {
     static let maxPairMillis = 50_000
 
     private static let hostSchema = ToolSchema.string(
-        "The TV's IP address or host name, e.g. \"192.168.1.68\" (a URL or a port is stripped). Omit it for the TV of deviceId, the default device, or the only connected one.")
+        "The TV: its name on Beaver's list (remote_status shows them), e.g. \"Living room\", or its IP address or host name, e.g. \"192.168.1.68\" (a URL or a port is stripped). Omit it for the TV of deviceId, the default device, or the only connected one.")
 
     /// The kinds of TV Beaver drives, for descriptions: "LG TV".
     private static let kinds = RemoteDriver.names(RemoteDriver.all)
@@ -41,7 +41,7 @@ enum RemoteTools {
     static let status: MCPTool = MCPTool(
         name: "remote_status",
         title: "TV remote status",
-        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and its key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and paired TVs. It never asks the TV to pair: remote_pair does, once per TV.",
+        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and its key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names. It never asks the TV to pair: remote_pair does, once per TV.",
         kind: .read,
         inputSchema: ToolSchema.object([
             "apps": ToolSchema.boolean("Also list the installed apps (id, title), e.g. for remote_app's appId. Default false."),
@@ -58,6 +58,7 @@ enum RemoteTools {
         let host = target.host
         var structured: [String: JSON] = ["host": .string(host), "reachable": true, "paired": true]
         if let session = target.session { structured["sessionId"] = JSON(session.id) }
+        if let name = target.name { structured["name"] = .string(name) }
         var paired = await ctx.remotes.isPaired(host, driver: target.driver?.id)
         var unreachable: String?
         if paired {
@@ -150,7 +151,7 @@ enum RemoteTools {
 
     /// No target: connected apps on a kind of TV Beaver drives, and paired TVs, probed in parallel. Nothing registers.
     private static func candidates(_ ctx: ToolContext, apps: Bool) async throws -> ToolResult {
-        struct Row { var host: String?; var session: Session?; var driver: RemoteDriver? }
+        struct Row { var host: String?; var session: Session?; var driver: RemoteDriver?; var name: String? }
         let sessions = try await ctx.store.sessions()
         var rows: [Row] = []
         for id in await ctx.ui.snapshot().liveSessionIds {
@@ -158,10 +159,10 @@ enum RemoteTools {
                   RemoteDriver.forPlatform(session.platform, among: ctx.remotes.drivers) != nil else { continue }
             let host = await ctx.device.host(of: id).flatMap(RemoteHost.normalize)
             let driver = try await ctx.remotes.driver(for: host ?? "", platform: session.platform, explicit: nil)
-            rows.append(Row(host: host, session: session, driver: driver))
+            rows.append(Row(host: host, session: session, driver: driver, name: await ctx.remotes.name(of: host ?? "")))
         }
-        for host in await ctx.remotes.pairedHosts() where !rows.contains(where: { $0.host == host }) {
-            rows.append(Row(host: host, driver: try await ctx.remotes.driver(for: host, platform: nil, explicit: nil)))
+        for tv in await ctx.remotes.tvs() where !rows.contains(where: { $0.host == tv.host }) {
+            rows.append(Row(host: tv.host, driver: try await ctx.remotes.driver(for: tv.host, platform: nil, explicit: nil), name: tv.name))
         }
         // An app whose address is this Mac's has no TV: not probed.
         let probed = await withTaskGroup(of: (String, Bool, String?).self) { group in
@@ -178,7 +179,7 @@ enum RemoteTools {
         }
         guard !rows.isEmpty else {
             return ToolResult(
-                summary: "No app on a kind of TV Beaver drives (\(RemoteDriver.names(ctx.remotes.drivers))) is connected and no TV is paired.",
+                summary: "No app on a kind of TV Beaver drives (\(RemoteDriver.names(ctx.remotes.drivers))) is connected and no TV is saved or paired.",
                 structured: ["tvs": []],
                 next: ["ask the user for the TV's IP address, then remote_pair(host: \"<its IP>\") while they are at the TV",
                        "beaver_status()"])
@@ -187,8 +188,9 @@ enum RemoteTools {
         var tvs: [String] = [], others: [String] = [], json: [JSON] = [], next: [String] = []
         var problems: [(problem: String, check: String)] = []
         for row in rows {
-            let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — paired, no app connected"
+            let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — no app connected"
             var o: [String: JSON] = ["host": JSON(row.host)]
+            if let name = row.name { o["name"] = .string(name) }
             if let session = row.session { o["deviceId"] = .string(String(session.id)); o["app"] = JSON(session.appName) }
             guard let host = row.host else {
                 o["note"] = "Beaver doesn't know its network address: pass host"
@@ -210,7 +212,7 @@ enum RemoteTools {
                 problems.append((problem, RemoteDriver.texts(of: row.driver?.id ?? "").check))
             }
             json.append(.object(o))
-            tvs.append("\(host)\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
+            tvs.append((row.name.map { "\($0) (\(host))" } ?? host) + "\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
                 + (state.paired ? "paired" : "not paired"))
             if state.problem == nil { next.append(state.paired ? example("remote_status", host) : example("remote_pair", host)) }
         }
@@ -251,6 +253,7 @@ enum RemoteTools {
             "timeoutMs": ToolSchema.integer("How long the call may take, connecting and waiting for Accept included. Default and max 50000."),
             "code": ToolSchema.string("The code the TV shows, for a TV that pairs with a code: the first remote_pair call makes it show one. Never echoed back."),
             "driver": driverSchema,
+            "name": ToolSchema.string("What to call the TV on Beaver's list from now on, e.g. \"Living room\"; every remote_* tool then takes it as host. Default: the name it has, or none."),
             "host": hostSchema,
             "deviceId": ToolSchema.deviceId,
         ])
@@ -261,6 +264,13 @@ enum RemoteTools {
         let named = try args.string("driver")
         var target = try await target(args, ctx, tool: "remote_pair", driver: named)
         let host = target.host
+        let name = try args.string("name").flatMap(ToolContext.trimmedNonEmpty)
+        // Before anyone walks to the TV.
+        if let name {
+            do { try await ctx.remotes.checkName(name, for: host) } catch {
+                throw ToolError("\(error.localizedDescription) Nothing was paired. Example: \(example("remote_pair", host, "name: \"Living room\"")).")
+            }
+        }
         // A code with no driver named finishes the pairing the remote kept for this TV started, whatever kind a stale
         // credential or the platform says: `TVRemotes.pair` picks that remote's driver first.
         let driver = code != nil && named == nil ? nil : target.driver?.id
@@ -287,16 +297,19 @@ enum RemoteTools {
                 summary: "The \(shown.label) shows a code. Ask the user for it, then call remote_pair again with it.",
                 structured: ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
                              "timeoutMs": JSON(timeout)],
-                next: [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\"")
+                next: [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\""
+                               + (name.map { ", name: \(JSON.string($0).text)" } ?? ""))
                        + " — while the TV still shows it; it expires if the TV takes it off the screen"],
                 sessionId: target.session?.id
             )
         }
         // The kind that paired, which a code with no driver named may not have known beforehand.
         target.driver = RemoteDriver.known(info.driver) ?? target.driver
+        if let name { target.name = try await ctx.remotes.save(host, name: name, driver: info.driver).name }
+        let label = target.named(info.label)
         return ToolResult(
-            summary: already ? "Already paired with \(info.label)." : "Paired with \(info.label); Beaver keeps its key in the Keychain.",
-            structured: ["outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "model": JSON(info.model),
+            summary: already ? "Already paired with \(label)." : "Paired with \(label); Beaver keeps its key in the Keychain.",
+            structured: ["outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "name": JSON(target.name), "model": JSON(info.model),
                          "osVersion": JSON(info.osVersion), "timeoutMs": JSON(timeout), "driver": .string(info.driver)],
             next: [example("remote_status", host) + (target.knowsForegroundApp ? " for its foreground app and keys" : " for its keys")]
                 + (target.can(.screenshot) ? [example("remote_screenshot", host)] : []),
@@ -635,6 +648,78 @@ enum RemoteTools {
         )
     }
 
+    // MARK: remote_tv
+
+    static let tv: MCPTool = MCPTool(
+        name: "remote_tv",
+        title: "Change the list of TVs",
+        description: "Use to change Beaver's list of TVs, which the user sees in its TV Remote window and remote_status lists: save adds a TV or renames it (nothing shows on the TV; remote_pair pairs it), move gives it a new address and keeps its pairing (the TV's IP changed), forget removes it and deletes its key, so it must be paired again. Forget a TV only when the user asked to.",
+        kind: .change,
+        destructiveHint: true,
+        inputSchema: ToolSchema.object([
+            "action": ToolSchema.string("What to do.", oneOf: ["save", "move", "forget"]),
+            "host": ToolSchema.string("The TV: its name on Beaver's list, or its IP address or host name. Never guessed from the connected app."),
+            "name": ToolSchema.string("save: what to call it, e.g. \"Living room\"; one TV per name, at most 60 characters. \"\" removes the name."),
+            "newHost": ToolSchema.string("move: its new IP address or host name."),
+            "driver": driverSchema,
+        ], required: ["action", "host"])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        let usage = "Example: \(example("remote_tv", "192.168.1.68", "action: \"save\", name: \"Living room\""))."
+        guard let action = try args.string("action").flatMap(ToolContext.trimmedNonEmpty)?.lowercased(),
+              ["save", "move", "forget"].contains(action) else {
+            throw ToolError("action must be save, move or forget. \(usage)")
+        }
+        guard let text = try args.string("host").flatMap(ToolContext.trimmedNonEmpty) else {
+            throw ToolError("host is required: say which TV. \(usage)")
+        }
+        guard let host = try await address(text, ctx) else {
+            throw ToolError("host \"\(text)\" isn't a TV address, nor the name of a TV on Beaver's list. \(usage)")
+        }
+        let old = await ctx.remotes.tvs().first { $0.host == host }
+        do {
+            switch action {
+            case "save":
+                let tv = try await ctx.remotes.save(host, name: try args.string("name"), driver: try args.string("driver"))
+                let paired = await ctx.remotes.isPaired(tv.host, driver: tv.driver)
+                return listed(tv, paired: paired, summary: (old == nil ? "Added " : "Saved ") + described(tv)
+                    + (paired ? "." : "; it isn't paired yet."))
+            case "move":
+                guard let newHost = try args.string("newHost").flatMap(ToolContext.trimmedNonEmpty) else {
+                    throw ToolError("newHost is required: the TV's new address. Example: \(example("remote_tv", host, "action: \"move\", newHost: \"192.168.1.70\"")).")
+                }
+                let tv = try await ctx.remotes.move(host, to: newHost)
+                let paired = await ctx.remotes.isPaired(tv.host, driver: tv.driver)
+                return listed(tv, paired: paired, summary: "\(described(tv)) was at \(host)"
+                    + (paired ? "; its pairing moved along." : "; it isn't paired yet."))
+            default:
+                try await ctx.remotes.forget(host)
+                return ToolResult(summary: "Forgot \(old.map(described) ?? "the TV at \(host)"): off the list, its key deleted.",
+                                  structured: ["host": .string(host), "outcome": "forgotten"], next: ["remote_status()"])
+            }
+        } catch let error as TVRemoteError {
+            switch error {
+            case .notOnList: throw ToolError("\(error.localizedDescription) remote_status() lists them. Example: remote_status().")
+            case .busy, .noneAnswers, .severalAnswer:
+                // The same call again, whole.
+                let given = try ["action", "name", "newHost"].compactMap { key in try args.string(key).map { "\(key): \"\(TVText.clean($0))\"" } }
+                throw toolError(error, host: host, retry: example("remote_tv", host, given.joined(separator: ", ")),
+                                target: Target(host: host, session: nil))
+            default: throw ToolError("\(error.localizedDescription) Nothing changed. "
+                + (action == "save" ? usage : "Example: remote_status() for the TVs on the list."))
+            }
+        }
+    }
+
+    private static func described(_ tv: SavedTV) -> String {
+        tv.name.map { "\($0) (\(RemoteDriver.known(tv.driver)?.name ?? "TV") at \(tv.host))" } ?? tv.title
+    }
+
+    private static func listed(_ tv: SavedTV, paired: Bool, summary: String) -> ToolResult {
+        ToolResult(summary: summary,
+                   structured: ["host": .string(tv.host), "name": JSON(tv.name), "driver": .string(tv.driver), "paired": .bool(paired)],
+                   next: [paired ? example("remote_status", tv.host) : example("remote_pair", tv.host) + " while someone is at the TV"])
+    }
+
     // MARK: Helpers
 
     /// Which TV a call means (design §4.1), and the app session on it when one is live.
@@ -647,6 +732,8 @@ enum RemoteTools {
         /// The target came from a device whose platform is known and is no kind of TV Beaver drives (design §4.2):
         /// what to say instead of "pair it", and an example call with `host`.
         var foreign: (text: String, example: String)?
+        /// Its name on Beaver's list (D105).
+        var name: String?
 
         /// `OLED55C1 at 192.168.1.68 (Alpha 1.0, session #12)`.
         var label: String {
@@ -663,8 +750,11 @@ enum RemoteTools {
 
         /// The TV as `info` names it, then the session's app.
         func label(_ info: RemoteInfo) -> String {
-            info.label + (session.map { s in " (" + [s.session.appName, "session #\(s.id)"].compactMap { $0 }.joined(separator: ", ") + ")" } ?? "")
+            named(info.label) + (session.map { s in " (" + [s.session.appName, "session #\(s.id)"].compactMap { $0 }.joined(separator: ", ") + ")" } ?? "")
         }
+
+        /// "Living room, OLED55C1 at 192.168.1.68" once it has a name.
+        func named(_ label: String) -> String { name.map { "\($0), \(label)" } ?? label }
     }
 
     /// `host` as given (loopback too: a TV reached through a tunnel), else the
@@ -673,6 +763,7 @@ enum RemoteTools {
     private static func target(_ args: ToolArguments, _ ctx: ToolContext, tool: String, rest: String = "",
                                driver: String? = nil) async throws -> Target {
         var target = try await place(args, ctx, tool: tool, rest: rest)
+        target.name = await ctx.remotes.name(of: target.host)
         do {
             target.driver = try await ctx.remotes.driver(for: target.host, platform: target.session?.session.platform,
                                                          explicit: driver)
@@ -684,12 +775,17 @@ enum RemoteTools {
         return target
     }
 
+    /// A name on Beaver's list (D105) before an address: `checkName` keeps the two apart.
+    private static func address(_ text: String, _ ctx: ToolContext) async throws -> String? {
+        await ctx.remotes.address(ofTV: text) ?? RemoteHost.normalize(text)
+    }
+
     /// Which TV (design §4.1): its address, and the live app session on it.
     private static func place(_ args: ToolArguments, _ ctx: ToolContext, tool: String, rest: String) async throws -> Target {
         let live = await ctx.ui.snapshot().liveSessionIds
         if let text = try args.string("host").flatMap(ToolContext.trimmedNonEmpty) {
-            guard let host = RemoteHost.normalize(text) else {
-                throw ToolError("host \"\(text)\" isn't a TV address. Give the TV's IP address or host name, without a port. "
+            guard let host = try await address(text, ctx) else {
+                throw ToolError("host \"\(text)\" isn't a TV address, nor the name of a TV on Beaver's list. Give the TV's IP address or host name, without a port, or its name. "
                     + "Example: \(example(tool, "192.168.1.68", rest)).")
             }
             // A live app from that address: the call knows its session.

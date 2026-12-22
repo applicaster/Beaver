@@ -195,12 +195,15 @@ struct TVRemoteTests {
         tv.register = .acceptsKey("K1")
         tv.answer("ssap://com.webos.service.ime/insertText", [:])
         tv.answer("ssap://com.webos.service.ime/sendEnterKey", [:])
+        tv.answer("ssap://com.webos.service.ime/deleteCharacters", [:])
         let (_, remotes) = Self.setUp(tv)
         try await remotes.withRemote("127.0.0.1") { remote in
             try await remote.type("héllo", replace: true)
+            try await remote.erase(2)
             try await remote.enter()
         }
         #expect(tv.requests("ssap://com.webos.service.ime/insertText") == [["text": "héllo", "replace": true]])
+        #expect(tv.requests("ssap://com.webos.service.ime/deleteCharacters") == [["count": 2]])
         #expect(tv.requests("ssap://com.webos.service.ime/sendEnterKey").count == 1)
     }
 

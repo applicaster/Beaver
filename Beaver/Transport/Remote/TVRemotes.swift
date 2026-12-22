@@ -6,9 +6,12 @@
 //  instance the tools and the strip share. Connections are lazy: nothing
 //  reaches a TV until a call needs it. D104: it picks the kind of remote
 //  (`RemoteDriver`) per TV, and keeps a remote of that kind per address.
+//  D105: it also keeps the list of TVs (`SavedTV`) the remote's window and
+//  the tools show.
 //
 
 import Foundation
+import Synchronization
 
 public actor TVRemotes {
     public enum PairOutcome: Sendable, Equatable {
@@ -40,10 +43,14 @@ public actor TVRemotes {
     private var queued: [String: [(id: Int, handOver: CheckedContinuation<Bool, Never>)]] = [:]
     private var lastWaiter = 0
     private var idleClose: [String: Task<Void, Never>] = [:]
+    /// The TVs a person or an agent saved (D105). `tvs()` adds the paired ones without a record.
+    private var saved: [SavedTV]
+    private let storage: SavedTV.Storage
+    private nonisolated let observers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
     /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`.
-    public init(keys: any RemoteKeyStore, screenshots: URL? = nil) {
-        self.init(keys: keys, screenshots: screenshots, drivers: RemoteDriver.all)
+    public init(keys: any RemoteKeyStore, screenshots: URL? = nil, storage: SavedTV.Storage = .memory) {
+        self.init(keys: keys, screenshots: screenshots, drivers: RemoteDriver.all, storage: storage)
     }
 
     /// Tests, LG alone: `urls` maps a host to its SSAP URL candidates (a fake TV's port); `busyWait` shortens the wait
@@ -59,8 +66,11 @@ public actor TVRemotes {
     /// `probeTimeout` shortens a probe's budget.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
-         readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout) {
+         readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout,
+         storage: SavedTV.Storage = .memory) {
         RemoteDriver.register(drivers)
+        self.storage = storage
+        saved = storage.load().flatMap { try? JSONDecoder().decode([SavedTV].self, from: $0) } ?? []
         self.drivers = drivers
         self.keys = keys
         self.busyWait = busyWait
@@ -72,15 +82,138 @@ public actor TVRemotes {
 
     public func pairedHosts() -> [String] { keys.hosts() }
 
+    // MARK: - The list of TVs (D105)
+
+    /// The saved TVs and every paired one without a record, by title.
+    public func tvs() -> [SavedTV] {
+        let known = Set(saved.map(\.host))
+        let paired = keys.hosts().filter { !known.contains($0) }
+            .compactMap { host in credentialDriver(host).map { SavedTV(host: host, driver: $0.id) } }
+        return (saved + paired).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    /// The address of the TV with that name, whatever its case; nil when none has it.
+    public func address(ofTV name: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved.first { $0.name?.caseInsensitiveCompare(name) == .orderedSame }?.host
+    }
+
+    public func name(of host: String) -> String? { record(RemoteHost.normalize(host) ?? "")?.name }
+
+    /// The name as the list keeps it (nil: none). Throws when it can't be the name of the TV at `host`: a name means one
+    /// TV, and no address.
+    @discardableResult
+    public func checkName(_ name: String, for host: String) throws -> String? {
+        guard let name = try SavedTV.cleaned(name) else { return nil }
+        let host = try normalized(host)
+        if let other = address(ofTV: name), other != host { throw TVRemoteError.nameTaken(name, host: other) }
+        if let other = RemoteHost.normalize(name), other != host, tvs().contains(where: { $0.host == other }) {
+            throw TVRemoteError.nameTaken(name, host: other)
+        }
+        return name
+    }
+
+    /// Another TV whose name reads as the address `host`.
+    private func named(like host: String) -> SavedTV? {
+        saved.first { $0.host != host && $0.name.flatMap(RemoteHost.normalize) == host }
+    }
+
+    /// Adds the TV, or changes what is given of the one at `host`. `name` nil keeps the name, "" removes it. `driver` nil:
+    /// the kind it has, else the one that answers there (`resolve`: a probe, never a prompt).
+    @discardableResult
+    public func save(_ host: String, name: String? = nil, driver: String? = nil) async throws -> SavedTV {
+        let host = try normalized(host)
+        if let other = named(like: host) { throw TVRemoteError.nameTaken(host, host: other.host) }
+        if let name { try checkName(name, for: host) }
+        let picked = try await resolve(host, driver)
+        // Again: the probe took a while, and another TV may have got the name meanwhile.
+        let cleaned = try name.flatMap { try checkName($0, for: host) }
+        var tv = record(host) ?? SavedTV(host: host, driver: picked.id)
+        tv.driver = picked.id
+        if name != nil { tv.name = cleaned }
+        put(tv)
+        return tv
+    }
+
+    /// The TV has another address now: its record and its key go there, so it isn't paired again. A key never leaves the
+    /// local network: an LG TV's goes to whatever answers at its address.
+    @discardableResult
+    public func move(_ host: String, to newHost: String) async throws -> SavedTV {
+        let host = try normalized(host), new = try normalized(newHost)
+        guard let tv = tvs().first(where: { $0.host == host }) else { throw TVRemoteError.notOnList(host: host) }
+        guard new != host else { return tv }
+        return try await holding(host, wait: true) {
+            // Checked while the TV is held: nothing below waits until all of it is done.
+            guard !tvs().contains(where: { $0.host == new }) else { throw TVRemoteError.addressTaken(host: new) }
+            if let other = named(like: new), other.host != host { throw TVRemoteError.nameTaken(new, host: other.host) }
+            var moved = record(host) ?? tv
+            moved.host = new
+            if let credential = keys.load(host) {
+                guard RemoteHost.isLocal(new) else { throw TVRemoteError.notLocal(host: new) }
+                keys.save(credential, for: new)
+                guard keys.load(new) == credential else { throw TVRemoteError.keyNotKept(host: new) }
+                keys.remove(host)
+            }
+            saved.removeAll { $0.host == host }
+            put(moved)
+            await remotes.removeValue(forKey: host)?.remote.disconnect()
+            return moved
+        }
+    }
+
+    /// Off the list, its key deleted. The TV itself may keep Beaver on its own list of devices.
+    public func forget(_ host: String) async throws {
+        let host = try normalized(host)
+        guard tvs().contains(where: { $0.host == host }) else { throw TVRemoteError.notOnList(host: host) }
+        try await holding(host, wait: true) {
+            saved.removeAll { $0.host == host }
+            keys.remove(host)
+            persist()
+            await remotes.removeValue(forKey: host)?.remote.disconnect()
+        }
+    }
+
+    /// Yields when the list or a pairing changed, whoever did it: read `tvs()` and `isPaired` again.
+    public nonisolated func changes() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = UUID()
+            observers.withLock { $0[id] = continuation }
+            continuation.onTermination = { [weak self] _ in _ = self?.observers.withLock { $0.removeValue(forKey: id) } }
+        }
+    }
+
+    private nonisolated func changed() {
+        for observer in observers.withLock({ Array($0.values) }) { observer.yield() }
+    }
+
+    private func record(_ host: String) -> SavedTV? { saved.first { $0.host == host } }
+
+    private func put(_ tv: SavedTV) {
+        saved.removeAll { $0.host == tv.host }
+        saved.append(tv)
+        persist()
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(saved) { storage.save(data) }
+        changed()
+    }
+
+    /// What a driver's remote sees of the key store.
+    private nonisolated func view(of driver: RemoteDriver) -> DriverKeys {
+        DriverKeys(base: keys, driver: driver.id) { [weak self] in self?.changed() }
+    }
+
     // MARK: - Which driver (design §3.2)
 
-    /// Rules 1–3: the caller's `explicit` id, else the session's `platform`, else the stored credential's driver.
+    /// Rules 1–3: the caller's `explicit` id, else the session's `platform`, else the stored credential's driver, else
+    /// the kind it was saved as (D105).
     /// Nil when none says (rule 4 is `detect`). Touches no network; an unknown `explicit` id throws, listing the ids.
     public func driver(for host: String, platform: String?, explicit: String?) throws -> RemoteDriver? {
         if let explicit = explicit?.trimmingCharacters(in: .whitespaces).lowercased(), !explicit.isEmpty {
             return try registered(explicit)
         }
-        return RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host)
+        return RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host) ?? savedDriver(host)
     }
 
     /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order.
@@ -101,7 +234,7 @@ public actor TVRemotes {
     /// The driver `id` names; else the stored credential's, the only one registered, or the one probing finds.
     func resolve(_ host: String, _ id: String?) async throws -> RemoteDriver {
         if let id { return try registered(id) }
-        if let driver = credentialDriver(host) { return driver }
+        if let driver = credentialDriver(host) ?? savedDriver(host) { return driver }
         if drivers.count == 1 { return drivers[0] }
         let found = await detect(host)
         switch found.count {
@@ -164,7 +297,7 @@ public actor TVRemotes {
             do {
                 step = try await remote.pair(code: code, until: deadline)
             } catch TVRemoteError.certificateChanged {
-                DriverKeys(base: keys, driver: picked.id).remove(host)
+                view(of: picked).remove(host)
                 step = try await remote.pair(code: code, until: deadline)
             }
             guard case .paired(let alreadyPaired) = step else { return .codeNeeded(bare) }
@@ -172,6 +305,10 @@ public actor TVRemotes {
             // A Keychain that failed to save says nothing, and a reconnect inside `info` drops a key the TV no longer
             // knows: "paired" only once the key can be read back, after both.
             guard keys.load(host)?.driver == picked.id else { throw TVRemoteError.keyNotKept(host: host) }
+            if var tv = record(host), tv.driver != picked.id {
+                tv.driver = picked.id
+                put(tv)
+            }
             return alreadyPaired ? .alreadyPaired(info) : .paired(info)
         }
     }
@@ -198,6 +335,8 @@ public actor TVRemotes {
         guard credential?.driver == id, let picked = drivers.first(where: { $0.id == id }) else {
             throw TVRemoteError.notPaired(host: host, driver: id)
         }
+        // A TV in use is on the list by its record: should it reject its key, it stays there to be paired again.
+        if record(host) == nil { put(SavedTV(host: host, driver: id)) }
         return try await holding(host, wait: wait) {
             let remote = await remote(for: host, picked)
             await remote.beginHold()
@@ -245,6 +384,10 @@ public actor TVRemotes {
         RemoteHost.normalize(host).flatMap(keys.load).flatMap { credential in drivers.first { $0.id == credential.driver } }
     }
 
+    private func savedDriver(_ host: String) -> RemoteDriver? {
+        RemoteHost.normalize(host).flatMap(record).flatMap { tv in drivers.first { $0.id == tv.driver } }
+    }
+
     /// The remote kept for `host` if it is `driver`'s; a kept remote of another driver lets go of the TV first.
     private func remote(for host: String, _ driver: RemoteDriver) async -> any RemoteConnection {
         if let kept = remotes[host] {
@@ -252,7 +395,7 @@ public actor TVRemotes {
             remotes[host] = nil
             await kept.remote.disconnect()
         }
-        let remote = driver.make(host, DriverKeys(base: keys, driver: driver.id), timing)
+        let remote = driver.make(host, view(of: driver), timing)
         remotes[host] = (driver.id, remote)
         return remote
     }
@@ -261,7 +404,7 @@ public actor TVRemotes {
     /// registry enforces it too (a connection left waiting, a browse that never ends): 1 s past it the TV "doesn't
     /// answer", and the remote is let go without waiting for its probe.
     private nonisolated func probe(_ host: String, _ driver: RemoteDriver) async -> TVRemoteError? {
-        let remote = driver.make(host, DriverKeys(base: keys, driver: driver.id),
+        let remote = driver.make(host, view(of: driver),
                                  RemoteDriver.Timing(ready: timing.probe, info: timing.info, probe: timing.probe))
         let silent = TVRemoteError.unreachable(host: host, reason: "it doesn't answer")
         let (answers, answer) = AsyncStream.makeStream(of: TVRemoteError?.self)
@@ -349,9 +492,11 @@ public actor TVRemotes {
 private struct DriverKeys: RemoteKeyStore {
     let base: any RemoteKeyStore
     let driver: String
+    /// Tells `TVRemotes.changes()` that a TV was paired, or its key dropped.
+    let changed: @Sendable () -> Void
 
     func load(_ host: String) -> RemoteCredential? { base.load(host).flatMap { $0.driver == driver ? $0 : nil } }
-    func save(_ credential: RemoteCredential, for host: String) { base.save(credential, for: host) }
-    func remove(_ host: String) { if load(host) != nil { base.remove(host) } }
+    func save(_ credential: RemoteCredential, for host: String) { base.save(credential, for: host); changed() }
+    func remove(_ host: String) { if load(host) != nil { base.remove(host); changed() } }
     func hosts() -> [String] { base.hosts() }
 }

@@ -13,6 +13,22 @@ does the same for a manual release.
 ## [Unreleased]
 
 ### Added
+- **TV Remote window: drive a TV with no app connected.** Window → **TV
+  Remote** (⌥⌘R) is a remote of its own: arrows, OK, Back, Home, play
+  keys, volume, digits, text and a screenshot, as far as the TV's remote
+  has them.
+  - It keeps a list of TVs with names. **Add TV…** needs the TV's IP
+    address; TVs you paired before are on the list already. Only the TV
+    you choose gets the keys.
+  - When a TV's IP address changes, ⋯ → **Change Address…** keeps it
+    paired. **Forget…** deletes Beaver's key for it.
+  - The Mac's keyboard works in the whole window as soon as it opens:
+    arrows (hold one to repeat), Return, Esc, and letters to type. The pin
+    keeps the window above others.
+  - The strip in the Log feed has a button that opens its TV there.
+- **Agents call a TV by its name:** `host: "Living room"` works in every
+  `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
+  saves, moves and forgets TVs.
 - **The TV remote drives Samsung, Android TV / Fire TV and Apple TV.** The
   strip above the Player block and the agents' `remote_*` tools, until now
   for LG only, work for a live app on these TVs too. Nothing is installed
@@ -36,6 +52,15 @@ does the same for a manual release.
   remote can't do answers "unsupported" with what to use instead.
 
 ### Changed
+- **Quick clicks on the TV remote are no longer lost.** Up to five keys
+  wait their turn while the TV takes the one before.
+- **Typing on the TV works like typing on the Mac.** Letters go to the TV
+  as you type them, ⌫ and edits in the middle of the text too, and Return
+  is the TV keyboard's Enter. No click into the text field is needed: after
+  the arrows, just type. If the TV refuses the text (no keyboard is open on
+  it), the text stays and the remote's keys still work. Before, Return sent
+  the text and an error replaced the keys.
+- View → **TV Remote** is now called **TV Remote in Log Feed**.
 - **`remote_press` checks the keys first and stops at 45 s.** A key the
   TV's remote doesn't have refuses the whole sequence before anything is
   sent, and a sequence whose keys run slower than planned stops at 45 s,

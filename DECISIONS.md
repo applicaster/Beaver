@@ -3974,3 +3974,76 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   Android SDK, Python or Node — D94, D101); the tool-level text scrubber
   kept beside the drivers' (it can't tell a TV's words from Beaver's, so
   it mangles one of them).
+
+## D105. The TV remote has its own window and a list of TVs
+
+**Status:** Accepted (2026-12-22). Amends D101 (no "forget" action, a
+dropped click) and D104 (no new tool).
+
+- **Decision:** a small window, **TV Remote** (Window menu, ⌥⌘R; also a
+  button in the strip and on the "Waiting for a client" screen), drives a
+  TV without an app connected to Beaver. It has a list of TVs with names,
+  and the same keys, text field and camera as the Log feed's strip. The
+  strip stays. View → **TV Remote** is renamed **TV Remote in Log Feed**.
+  Agents name a TV the same way (`host: "Living room"`), and get one tool,
+  `remote_tv` (save, move, forget).
+- **Why:** testers drive a TV when no logs are involved: a release build, a
+  TV app Beaver can't read, the TV's own settings. They used a separate
+  Node page for that ("TV Lab Remote"), which needs Node, Python and `adb`.
+- **How:**
+  - **One view, one model.** `RemoteControlsView` draws a `RemoteStripModel`
+    in two layouts; the strip and the window differ only in how they pick
+    the TV. Two models of one TV stay in step through
+    `TVRemotes.changes()`: a pairing made in the window, in the strip or by
+    an agent shows in all of them.
+  - **The list** is `TVRemotes`' (`SavedTV`: address, kind, name), kept in
+    `UserDefaults` (`savedTVs`); the keys stay in the Keychain by address
+    (D101). A paired TV without a record is on the list too, so TVs paired
+    before this version appear by themselves.
+  - **Adding** takes an address; Beaver asks it which kind of TV it is
+    (`detect`: no prompt on the TV), or the person says. Beaver doesn't
+    look for TVs on the network.
+  - **Another address** (`move`) takes the TV's key along, so a new DHCP
+    lease needs no pairing. The key only moves to a local IP address or a
+    `.local` name: an agent may ask for the move, an LG TV's key goes to
+    whatever answers, and any other name may lead out of the network.
+    **Forget** deletes the key and the record.
+  - **Only the selected TV gets a key.** A press goes to the address and
+    kind the window shows, with that address's own key; every TV has its
+    own, so one that took over the address doesn't know it and refuses.
+    The person's choice in the window and an agent's `host` never affect
+    each other. A name is unique, and can't be an IP address or another
+    TV's address: a name always means one TV.
+  - **Quick presses queue.** D101 dropped a click while another was on its
+    way. Fine for a strip; as the only remote, three quick ▼ on a TV whose
+    key takes 0.7 s (ADB, Android ≤ 11) moved once. Now up to 5 keys wait
+    their turn, in both places. They are dropped when one fails or an
+    agent's sequence holds the TV. A held arrow repeats every 200 ms and
+    never queues, so it stops when the finger does.
+  - **Typing is live.** The TV's field follows the Mac's: after each change
+    only the difference goes out (erase the end, add the rest), one step at
+    a time and always towards the newest text, so a slow TV gets whole
+    words instead of a backlog of letters. Every driver got `erase`; text
+    the field held before stays. Where Beaver can't see the field (a
+    Samsung password) or the TV can't erase (Apple TV), it sends the whole
+    text instead. Letters pressed
+    while the keys have the keyboard type too, then ⌫ erases and Return is
+    Enter. Return, or a remote key other than the volume's, ends the text at
+    once, before the TV has answered: the next letters are for wherever it
+    leads, and a second Return never sends a password into the next field.
+    A step the TV didn't confirm is said until the text ends. A refusal (no keyboard open on the TV) is a line under the keys,
+    not an error that hides them: the arrows are how to open the keyboard.
+    Agents keep `remote_type`, which sends a text at once.
+  - The window stays above other windows with its pin, doesn't open at
+    launch, and nothing but the person opens it.
+- **Costs if wrong:** the list is per Mac. A key moved to a wrong address
+  is shown to whatever answers there: over TLS the certificate rule (D101)
+  stops it first; an old LG on plain `ws` and ADB have no such check (ADB
+  shows only a signature).
+- **Alternatives:** a menu bar popover (closes at the first click
+  elsewhere); a tab in the main window (needs the large window open, and
+  every tab there shows a session); a tool per list action.
+- **Later:** Roku and Vizio drivers; power off and Wake-on-LAN; finding TVs
+  on the network. **Not** VIDAA: its remote needs a client certificate and
+  private key taken from the vendor's Android app, and this repository and
+  its builds are public.

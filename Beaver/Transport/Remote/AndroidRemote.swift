@@ -239,6 +239,13 @@ actor AndroidRemote: RemoteConnection {
         }
     }
 
+    func erase(_ count: Int) async throws {
+        guard count > 0 else { return }
+        let output = try await run("input keyevent" + String(repeating: " 67", count: count), what: "Backspace", acts: true,
+                                   timeout: Self.typingTimeout(requestTimeout, characters: count, clearing: false))
+        try check(output, what: "Backspace", echo: false)
+    }
+
     /// Like `type`'s, its error never quotes the TV: it follows a `type`, and a confused `input` may still echo the text.
     func enter() async throws {
         try check(try await run(Self.enterCommand, what: "Enter", acts: true), what: "Enter", echo: false)

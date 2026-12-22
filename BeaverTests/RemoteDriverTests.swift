@@ -435,8 +435,16 @@ final class FakeRemoteDriver: RemoteConnection {
             var probeHang: Duration?
             /// Every pairing meets a certificate other than the one stored.
             var certificateChanged = false
+            /// No keyboard is open on the TV.
+            var refusesText = false
+            /// The TV takes a field's whole text only, and Beaver can't see the field.
+            var wholeTextOnly = false
+            /// The TV refuses a text with this in it (ADB and anything but ASCII).
+            var refusedCharacter: Character?
+            /// Adding this goes out and is lost: the TV never confirms it.
+            var lostText: String?
         }
-        private struct State { var script = Script(); var calls: [String] = [] }
+        private struct State { var script = Script(); var calls: [String] = []; var field = ""; var texts: [String] = [] }
         private let state = Mutex(State())
 
         init() {}
@@ -444,6 +452,10 @@ final class FakeRemoteDriver: RemoteConnection {
         var calls: [String] { state.withLock { $0.calls } }
         var script: Script { state.withLock { $0.script } }
         func record(_ call: String) { state.withLock { $0.calls.append(call) } }
+        /// The focused field's text, and what it was made of: "+added", "-erased", "=whole".
+        var field: String { state.withLock { $0.field } }
+        var texts: [String] { state.withLock { $0.texts } }
+        func edit(_ step: String, _ change: (inout String) -> Void) { state.withLock { $0.texts.append(step); change(&$0.field) } }
         func update(_ change: (inout Script) -> Void) { state.withLock { change(&$0.script) } }
     }
 
@@ -475,9 +487,9 @@ final class FakeRemoteDriver: RemoteConnection {
     static func driver(id: String, name: String = "Fake TV", platforms: Set<String> = [],
                        pairing: RemoteDriver.Pairing = .prompt,
                        capabilities: Set<RemoteCapability> = Set(RemoteCapability.allCases),
-                       keys: [RemoteKey] = RemoteKey.allCases, log: Log) -> RemoteDriver {
+                       keys: [RemoteKey] = RemoteKey.allCases, hasEnter: Bool = true, log: Log) -> RemoteDriver {
         RemoteDriver(
-            id: id, name: name, platforms: platforms, pairing: pairing, capabilities: capabilities, keys: keys,
+            id: id, name: name, platforms: platforms, pairing: pairing, capabilities: capabilities, keys: keys, hasEnter: hasEnter,
             texts: .init(noRemote: "nothing answers like a \(name)'s remote on port 9\(id.count)", check: "",
                          pairHow: "a person says yes on the \(name)", accept: "choose Yes on the \(name)",
                          pairingLine: "Say yes on the \(name)…"),
@@ -527,7 +539,26 @@ final class FakeRemoteDriver: RemoteConnection {
         log.record("press \(key.rawValue)")
     }
 
-    func type(_ text: String, replace: Bool) async throws { log.record("type") }
+    func type(_ text: String, replace: Bool) async throws {
+        try await edit(allowed: replace)
+        if let bad = log.script.refusedCharacter, text.contains(bad) { throw TVRemoteError.refused(what: "the text", text: "ASCII only") }
+        log.record("type")
+        if text == log.script.lostText { throw TVRemoteError.unconfirmed(what: "the text") }
+        log.edit((replace ? "=" : "+") + text) { $0 = replace ? text : $0 + text }
+    }
+
+    func erase(_ count: Int) async throws {
+        try await edit(allowed: false)
+        log.record("erase")
+        log.edit("-\(count)") { $0 = String($0.dropLast(count)) }
+    }
+
+    private func edit(allowed whole: Bool) async throws {
+        let script = log.script
+        if script.pressDelay > .zero { try await Task.sleep(for: script.pressDelay) }
+        if script.refusesText { throw TVRemoteError.refused(what: "the text", text: "no keyboard is open on the TV") }
+        if script.wholeTextOnly, !whole { throw TVRemoteError.unsupported(what: "Only the whole text", instead: Self.instead) }
+    }
     func enter() async throws { log.record("enter") }
     func foregroundApp() async throws -> String? { nil }
     func apps() async throws -> [RemoteApp] { [] }

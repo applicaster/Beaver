@@ -67,6 +67,92 @@ struct RemoteToolsTests {
 
     private static func frame(_ name: String) -> String { "type:button\nname:\(name)\n\n" }
 
+    // MARK: - Named TVs (D105)
+
+    @Test("A TV's name works as host in every tool, and results say it")
+    func hostByName() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.apptheapp"])
+        let f = try Self.setUp(tv)
+        let saved = try await f.call("remote_tv", ["action": "save", "host": "127.0.0.1", "name": "Living room"])
+        #expect(Self.text(saved).hasPrefix("Saved Living room (LG TV at 127.0.0.1)."), "\(Self.text(saved))")
+        #expect(saved["structuredContent"]?["paired"]?.bool == true)
+
+        let pressed = try await f.call("remote_press", ["host": "living ROOM", "keys": ["OK"]])
+        #expect(Self.text(pressed).contains("Sent OK to Living room, "), "\(Self.text(pressed))")
+        #expect(f.asked.all.allSatisfy { $0 == "127.0.0.1" })
+        let status = try await f.call("remote_status", ["host": "Living room"])
+        #expect(status["structuredContent"]?["name"]?.string == "Living room", "\(Self.text(status))")
+        #expect(status["structuredContent"]?["host"]?.string == "127.0.0.1")
+        let all = try await f.call("remote_status")
+        #expect(Self.text(all).contains("Living room (127.0.0.1)"), "\(Self.text(all))")
+        #expect(all["structuredContent"]?["tvs"]?.array?.first?["name"]?.string == "Living room")
+
+        // Not on the list, and no address either.
+        let unknown = try await f.call("remote_press", ["host": "Meeting room", "keys": ["OK"]])
+        #expect(unknown["isError"]?.bool == true)
+        #expect(Self.text(unknown).contains("nor the name of a TV on Beaver's list"))
+    }
+
+    @Test("remote_pair names the TV, and refuses a taken name before the TV prompts")
+    func pairWithName() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .prompts(thenKey: "K2")
+        let f = try Self.setUp(tv, paired: [])
+        try await f.remotes.save("192.168.1.50", name: "Lab")
+        let taken = try await f.call("remote_pair", ["host": "127.0.0.1", "name": "lab"])
+        #expect(taken["isError"]?.bool == true)
+        #expect(Self.text(taken).contains("already means the TV at 192.168.1.50"), "\(Self.text(taken))")
+        #expect(f.asked.all.isEmpty)
+        let paired = try await f.call("remote_pair", ["host": "127.0.0.1", "name": "Kitchen"])
+        #expect(Self.text(paired).hasPrefix("Paired with Kitchen, "), "\(Self.text(paired))")
+        #expect(await f.remotes.address(ofTV: "kitchen") == "127.0.0.1")
+    }
+
+    @Test("remote_tv moves and forgets the TV it is given, and never guesses one")
+    func changeList() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        let f = try Self.setUp(tv, paired: ["192.168.1.50"])
+        _ = try await f.liveDevice(host: "192.168.1.50")
+        let noHost = try await f.call("remote_tv", ["action": "forget"])
+        #expect(noHost["isError"]?.bool == true)
+        let moved = try await f.call("remote_tv", ["action": "move", "host": "192.168.1.50", "newHost": "192.168.1.51"])
+        #expect(Self.text(moved).contains("its pairing moved along"), "\(Self.text(moved))")
+        #expect(f.keys.hosts() == ["192.168.1.51"])
+        let gone = try await f.call("remote_tv", ["action": "forget", "host": "192.168.1.50"])
+        #expect(gone["isError"]?.bool == true)
+        #expect(f.keys.hosts() == ["192.168.1.51"])
+        let forgot = try await f.call("remote_tv", ["action": "forget", "host": "192.168.1.51"])
+        #expect(forgot["structuredContent"]?["outcome"]?.string == "forgotten")
+        #expect(f.keys.hosts().isEmpty)
+        #expect(f.asked.all.isEmpty)
+    }
+
+    @Test("A remote_tv call that couldn't go is suggested again whole; a refused move doesn't suggest a save")
+    func changeListRetry() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv, paired: ["127.0.0.1", "192.168.1.51"], busyWait: .milliseconds(200))
+        let taken = try await f.call("remote_tv", ["action": "move", "host": "127.0.0.1", "newHost": "192.168.1.51"])
+        #expect(taken["isError"]?.bool == true)
+        #expect(Self.text(taken).contains("Nothing changed. Example: remote_status()"), "\(Self.text(taken))")
+        let holder = Task {
+            try await f.remotes.withRemote("127.0.0.1") { remote in
+                try await remote.press(.up)
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        try await until { !tv.keyFrames.isEmpty }
+        let busy = try await f.call("remote_tv", ["action": "move", "host": "127.0.0.1", "newHost": "192.168.1.52"])
+        #expect(Self.text(busy).contains(#"remote_tv(host: "127.0.0.1", action: "move", newHost: "192.168.1.52")"#), "\(Self.text(busy))")
+        try await holder.value
+    }
+
     // MARK: - remote_status
 
     @Test("remote_status never pairs: an unpaired TV is reachable and not paired, and Next says pair")

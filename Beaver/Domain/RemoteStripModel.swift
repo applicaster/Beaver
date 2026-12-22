@@ -1,0 +1,285 @@
+//
+//  RemoteStripModel.swift
+//  Beaver
+//
+//  D101: what the TV remote does in the Log feed's strip and in its own
+//  window (D105). Showing it touches no network: its first state comes from
+//  the key store. The TV is reached only when the person clicks something,
+//  one thing at a time; keys clicked meanwhile wait their turn (D105), and
+//  a click while an agent's sequence holds the TV is dropped. Text goes to the
+//  TV as it is typed (D105). Nothing here is journaled or logged: the journal is agents' calls, and typed text is often a password
+//  (and a pairing code is a one-time secret). D104: the TV's kind of remote
+//  (`RemoteDriver`) decides how it pairs and what the strip offers.
+//
+
+import AppKit
+import Observation
+
+@MainActor @Observable
+final class RemoteStripModel {
+    /// An error's line offers Retry, or Pair… when only pairing again gets past it (`RemoteStrip.errorAction`).
+    /// `codeEntry`: the TV shows a code for the person to type (a `.code` driver).
+    enum State: Equatable { case unpaired, pairing, codeEntry, ready, error(String, RemoteStrip.ErrorAction) }
+
+    /// Nil until the key store has been read.
+    private(set) var state: State?
+    /// "Screenshot copied", for 2 s.
+    private(set) var note: String?
+    /// What the person types on the TV; its field follows (`type`).
+    private(set) var text = ""
+    /// Why the TV didn't take the text (no keyboard open on it). The keys still work: they are how to open one.
+    private(set) var problem: String?
+    /// `.pairing` is checking a code the person typed, not waiting on the TV.
+    private(set) var checkingCode = false
+    let host: String
+    let driver: RemoteDriver
+
+    @ObservationIgnored private let remotes: TVRemotes
+    /// The click or pairing on its way; nil when idle.
+    private var work: Task<Void, Never>?
+    @ObservationIgnored private var noteClear: Task<Void, Never>?
+    private enum Step {
+        case key(RemoteKey), text(String), enter
+        /// What is typed after it is another text, for wherever it leads.
+        var endsText: Bool {
+            switch self { case .key(let key): RemoteStrip.endsText(key); case .text: false; case .enter: true }
+        }
+    }
+    /// What waits while something is on its way, in order (D105). Newer text replaces text that still waits.
+    @ObservationIgnored private var queue: [Step] = []
+    /// What the TV's field took of `text`.
+    @ObservationIgnored private var onTV = ""
+    /// The TV refused `text`: it stays for another try, whatever keys are pressed meanwhile.
+    private var kept = false
+    /// A part of `text` went out and the TV never confirmed it. Said until the text ends: in a password field nobody can
+    /// see what is missing.
+    @ObservationIgnored private var unsure: String?
+    @ObservationIgnored private var lastKey: ContinuousClock.Instant?
+
+    /// Like `remote_pair`'s longest wait: the person walks to the TV.
+    static let pairTimeout: Duration = .seconds(50)
+    static let mostQueued = 5
+    // ponytail: one pace for every TV; older LGs lose keys sent faster than they redraw, so raise it if a held arrow skips.
+    static let repeatPause: Duration = .milliseconds(200)
+
+    init(remotes: TVRemotes, host: String, driver: RemoteDriver) {
+        self.remotes = remotes
+        self.host = host
+        self.driver = driver
+    }
+
+    var sending: Bool { work != nil }
+    /// The TV is taking `text`: ⌫ and Return belong to it. Not while the TV refuses it: then Return is OK, which opens
+    /// the TV's keyboard.
+    var typing: Bool { !text.isEmpty && !kept }
+
+    /// From the key store alone; also the error line's Retry.
+    func refresh() async {
+        state = await remotes.isPaired(host, driver: driver.id) ? .ready : .unpaired
+    }
+
+    /// Follows pairings made or dropped elsewhere: the other view of this TV, an agent. Runs until cancelled.
+    func watch() async {
+        for await _ in remotes.changes() where work == nil && (state == .ready || state == .unpaired) { await refresh() }
+    }
+
+    /// `repeated`: the Mac's key is held down. It never queues, so the TV stops when the finger does.
+    func press(_ key: RemoteKey, repeated: Bool = false) {
+        guard state == .ready, queue.count < Self.mostQueued else { return }
+        if repeated, work != nil || lastKey.map({ $0.duration(to: .now) < Self.repeatPause }) == true { return }
+        queue.append(.key(key))
+        // What the TV took stays in its field; the next letters are for wherever the key leads.
+        if !kept, RemoteStrip.endsText(key) { text = "" }
+        next()
+    }
+
+    /// The text field changed: the TV's field follows, a step at a time, always towards the newest text.
+    func type(_ new: String) {
+        guard new != text else { return }
+        text = new
+        if new.isEmpty { (kept, unsure, problem) = (false, nil, nil) }
+        sync()
+        next()
+    }
+
+    /// The TV keyboard's Enter, after whatever of the text the TV hasn't taken yet.
+    func enter() {
+        guard state == .ready, !text.isEmpty || queue.count < Self.mostQueued else { return }
+        if !text.isEmpty { sync() }
+        queue.append(.enter)
+        // At once, as with a key: a second Return and the next letters are for wherever Enter leads, not this text again.
+        text = ""
+        next()
+    }
+
+    private func sync() {
+        guard state == .ready else { return }
+        if case .text? = queue.last { queue.removeLast() }
+        queue.append(.text(text))
+    }
+
+    /// Sends what waits, one thing at a time; `perform` comes back here after each.
+    private func next() {
+        guard work == nil, state == .ready, let step = queue.first else { return }
+        switch step {
+        case .key(let key):
+            queue.removeFirst()
+            if RemoteStrip.endsText(key) { (onTV, unsure, problem) = ("", nil, nil) }
+            lastKey = .now
+            perform { try await $0.press(key) }
+        case .text(let wanted):
+            guard let edit = RemoteStrip.typing(from: onTV, to: wanted) else {
+                queue.removeFirst()
+                // What the TV refused was erased again.
+                if kept { (kept, problem) = (false, unsure) }
+                return next()
+            }
+            perform(typing: (wanted, onTV), { tv -> String? in
+                do {
+                    do {
+                        switch edit {
+                        case .erase(let count, _): try await tv.erase(count)
+                        case .add(let added, _): try await tv.type(added, replace: false)
+                        }
+                    } catch TVRemoteError.unsupported {
+                        // A TV that takes only a field's whole text, and Beaver can't see what this one holds.
+                        try await tv.type(edit.result, replace: true)
+                    }
+                    return nil
+                } catch let error as TVRemoteError {
+                    // It went out and may be in the field: sending it again could type it twice.
+                    guard case .unconfirmed = error else { throw error }
+                    return error.localizedDescription
+                }
+            }) { [self] doubt in
+                onTV = edit.result
+                kept = false
+                unsure = doubt ?? unsure
+                problem = unsure
+            }
+        case .enter:
+            queue.removeFirst()
+            let entered = onTV
+            onTV = ""
+            // Without one, Return only ends the text; the TV's own Done key is a few arrows away.
+            guard driver.hasEnter else {
+                unsure = nil
+                return next()
+            }
+            perform(typing: (entered, entered), { try await $0.enter() }) { [self] in (unsure, problem) = (nil, nil) }
+        }
+    }
+
+    func screenshot() {
+        perform({ try await $0.screenshot() }) { [self] image in
+            guard let picture = NSImage(data: image.data) else {
+                state = .error("The TV sent a screenshot Beaver can't read. Try again.", .retry)
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([picture])
+            note = "Screenshot copied"
+            noteClear?.cancel()
+            noteClear = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { note = nil }
+            }
+        }
+    }
+
+    /// The only path that lets the TV prompt or show a code; the person clicked Pair….
+    func pair() {
+        guard work == nil else { return }
+        pairing(code: nil)
+    }
+
+    /// The code the TV shows, typed by the person: it finishes the pairing `pair()` started.
+    func pair(code: String) {
+        guard work == nil, state == .codeEntry, !code.isEmpty else { return }
+        pairing(code: code)
+    }
+
+    /// Cancelling the pairing's task takes the TV's call back; a code on the TV is taken off it.
+    func cancelPairing() {
+        if state == .pairing {
+            work?.cancel()
+        } else if state == .codeEntry, work == nil {
+            work = Task {
+                defer { work = nil }
+                await remotes.cancelPairing(host)
+                await refresh()
+            }
+        }
+    }
+
+    private func pairing(code: String?) {
+        state = .pairing
+        checkingCode = code != nil
+        work = Task {
+            defer { work = nil }
+            do {
+                let outcome = try await remotes.pair(host, driver: driver.id, code: code, timeout: Self.pairTimeout)
+                if Task.isCancelled {
+                    // Cancelled as the TV answered: a code it shows now finishes nothing.
+                    if case .codeNeeded = outcome { await remotes.cancelPairing(host) }
+                    await refresh()
+                } else if case .codeNeeded = outcome { state = .codeEntry } else { state = .ready }
+            } catch {
+                if Task.isCancelled { await refresh() } else { state = Self.failed(error) }
+            }
+        }
+    }
+
+    /// The view went away or shows another TV: nothing it started keeps running, what waits is never sent, and this
+    /// model takes nothing more. A model drives one TV for its whole life, so its keys can't reach another.
+    func stop() {
+        queue = []
+        work?.cancel()
+        noteClear?.cancel()
+        if state == .codeEntry { Task { [remotes, host] in await remotes.cancelPairing(host) } }
+        state = nil
+    }
+
+    /// `typing`: the text a refusal gives back to the Mac's field, and what the TV's holds of it then.
+    private func perform<T: Sendable>(typing: (text: String, onTV: String)? = nil, _ body: @escaping @Sendable (any TVRemote) async throws -> T,
+                                      then done: @escaping @MainActor (T) -> Void = { _ in }) {
+        guard work == nil, state == .ready else { return }
+        work = Task {
+            var sent = false, given = false
+            do {
+                let value = try await remotes.withRemote(host, driver: driver.id, wait: false, body)
+                // Stopped meanwhile: the strip is gone or shows another TV.
+                if !Task.isCancelled {
+                    done(value)
+                    sent = true
+                }
+            } catch let error as TVRemoteError where typing != nil && Self.isAboutText(error) {
+                if let typing, text.isEmpty { (text, onTV, given) = (typing.text, typing.onTV, true) }
+                kept = !text.isEmpty && onTV != text
+                problem = error.localizedDescription
+            } catch TVRemoteError.busy {
+                // An agent's sequence holds the TV: the click is dropped.
+            } catch TVRemoteError.notPaired {
+                // The TV no longer knows the key: pairing again gets past it.
+                state = .unpaired
+            } catch {
+                if !Task.isCancelled { state = Self.failed(error) }
+            }
+            work = nil
+            // Keys that waited for one that didn't go would move the focus somewhere nobody expects.
+            guard !sent else { return next() }
+            // Text typed after a key or Enter that now won't go is no edit of the text before it: nothing to erase.
+            if !given, queue.contains(where: \.endsText) { onTV = "" }
+            if text.isEmpty { kept = false }
+            queue = []
+        }
+    }
+
+    private static func isAboutText(_ error: TVRemoteError) -> Bool {
+        switch error { case .refused, .unsupported, .busy: true; default: false }
+    }
+
+    private static func failed(_ error: any Error) -> State {
+        .error(error.localizedDescription, RemoteStrip.errorAction(for: error))
+    }
+}

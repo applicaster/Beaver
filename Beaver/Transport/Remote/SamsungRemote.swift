@@ -49,6 +49,8 @@ actor SamsungRemote: RemoteConnection {
     private var keyboard = Keyboard.unknown
     /// `custom.remote.textReceived` went out for the keyboard open now.
     private var textStarted = false
+    /// Texts sent into this field that the TV hasn't echoed yet, oldest first; never a password field's.
+    private var unechoed: [String] = []
     /// Messages read from the TV: tests wait on it before acting on what the TV said.
     private(set) var received = 0
 
@@ -217,8 +219,20 @@ actor SamsungRemote: RemoteConnection {
         }
         try await send(Self.textMessage(whole))
         // The TV echoes it in an imeUpdate; until then a second call builds on what was sent.
-        if case .open(_, let secret) = keyboard { keyboard = .open(text: secret ? nil : whole, secret: secret) }
+        if case .open(_, let secret) = keyboard {
+            keyboard = .open(text: secret ? nil : whole, secret: secret)
+            if !secret { unechoed = unechoed.suffix(31) + [whole] }  // Some TV may echo nothing.
+        }
         try await settle("the text")
+    }
+
+    func erase(_ count: Int) async throws {
+        try await ensureConnected(by: readyDeadline())
+        guard case .open(let field?, secret: false) = keyboard else {
+            // No keyboard, or a field Beaver can't see: adding nothing to it fails the same way, in the same words.
+            return try await type("", replace: false)
+        }
+        try await type(String(field.dropLast(count)), replace: true)
     }
 
     func enter() async throws {
@@ -498,11 +512,18 @@ actor SamsungRemote: RemoteConnection {
         case "ms.remote.imeStart":
             keyboard = .open(text: nil, secret: message["data"]?.string == "password")
             textStarted = false
+            unechoed = []
         case "ms.remote.imeUpdate":
             // A password field's update is empty: what it holds stays unknown. So does a field whose imeStart came
             // before this connection: it may be a password.
             guard case .open(_, false) = keyboard else { keyboard = .open(text: nil, secret: true); break }
             let text = message["data"]?.string.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+            // Fast typing gets ahead of the echoes: one of a text that a newer one has replaced says nothing new.
+            if let text, let i = unechoed.firstIndex(of: text) {
+                unechoed.removeFirst(i + 1)
+                if !unechoed.isEmpty { break }
+            }
+            unechoed = []
             keyboard = .open(text: text, secret: false)
         case "ms.remote.imeEnd":
             keyboard = .closed

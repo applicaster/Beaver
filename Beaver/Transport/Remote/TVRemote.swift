@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import Network
 
 /// A remote key, by its neutral name (the raw value).
 public enum RemoteKey: String, CaseIterable, Sendable {
@@ -101,6 +102,16 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     case busy(host: String)
     /// The TV accepted the pairing, but the key store didn't keep its key.
     case keyNotKept(host: String)
+    /// D105, the list of TVs: no TV has that address on it.
+    case notOnList(host: String)
+    /// Another TV on the list has the address.
+    case addressTaken(host: String)
+    /// A paired TV can't be moved there: its key would leave the local network.
+    case notLocal(host: String)
+    /// Another TV on the list has the name, or it as its address.
+    case nameTaken(String, host: String)
+    /// A name that can't be told from an address, or too long.
+    case badName(String)
 
     public var errorDescription: String? {
         switch self {
@@ -146,8 +157,19 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         case .busy(let host):
             "The TV at \(host) is busy with another remote sequence. Try again in a moment."
         case .keyNotKept(let host):
-            "The TV at \(host) accepted the pairing, but Beaver couldn't keep its key in the Keychain, so it isn't paired. "
-                + "Pair again; if this repeats, check Beaver's entries in Keychain Access."
+            "Beaver couldn't keep the key for the TV at \(host) in the Keychain, so the TV isn't paired there. "
+                + "Try again; if this repeats, check Beaver's entries in Keychain Access."
+        case .notOnList(let host):
+            "No TV at \(host) is on Beaver's list."
+        case .addressTaken(let host):
+            "Another TV on Beaver's list is at \(host). Forget that one first, or check the address."
+        case .notLocal(let host):
+            "\(host) isn't a local IP address or a .local name, so Beaver won't send this TV's key there. "
+                + "Use the TV's IP address from its network settings; or forget the TV, add it at \(host) and pair it again."
+        case .nameTaken(let name, let host):
+            "\"\(TVText.clean(name))\" already means the TV at \(host). Choose another name."
+        case .badName(let name):
+            "\"\(TVText.clean(name))\" can't be a TV's name: at most \(SavedTV.nameLimit) characters, and not an IP address."
         }
     }
 
@@ -183,6 +205,9 @@ public protocol TVRemote: Sendable {
     func press(_ key: RemoteKey) async throws
     /// Into the field the TV's on-screen keyboard is open for.
     func type(_ text: String, replace: Bool) async throws
+    /// Takes the last `count` characters off that field (D105: the person's Backspace).
+    /// `unsupported` when the TV only takes a field's whole text and Beaver can't see what it holds.
+    func erase(_ count: Int) async throws
     /// The on-screen keyboard's Enter.
     func enter() async throws
     func foregroundApp() async throws -> String?
@@ -213,6 +238,26 @@ public enum RemoteHost {
         guard !host.isEmpty, host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-:".contains($0)) })
         else { return nil }
         return String(host)
+    }
+
+    /// An IP address. `IPv4Address` also reads "5" (0.0.0.5): only four parts are one a person means.
+    static func isIP(_ host: String) -> Bool {
+        IPv6Address(host) != nil || host.filter { $0 == "." }.count == 3 && IPv4Address(host) != nil
+    }
+
+    /// A private, link-local or loopback address, or a `.local` name. Any other name may lead anywhere: even one without a
+    /// dot can be a top-level domain with an address, or get a suffix from the network's settings.
+    static func isLocal(_ host: String) -> Bool {
+        guard let host = normalize(host) else { return false }
+        if let v6 = IPv6Address(host) {
+            let bytes = [UInt8](v6.rawValue)
+            return v6.isLoopback || v6.isLinkLocal || bytes[0] & 0xFE == 0xFC
+        }
+        guard isIP(host), let v4 = IPv4Address(host).map({ [UInt8]($0.rawValue) }) else { return host.hasSuffix(".local") }
+        return switch (v4[0], v4[1]) {
+        case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31): true
+        default: false
+        }
     }
 
     /// Loopback, or one of this Mac's own addresses: an app there runs on this Mac, not on a TV.

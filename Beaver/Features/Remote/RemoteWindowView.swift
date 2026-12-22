@@ -1,0 +1,276 @@
+//
+//  RemoteWindowView.swift
+//  Beaver
+//
+//  D105: the TV Remote window. A list of TVs, the selected one's remote,
+//  and nothing about sessions: it works with no app connected. Only the
+//  person's click reaches a TV; opening the window or choosing a TV
+//  touches no network.
+//
+
+import SwiftUI
+
+struct RemoteWindowView: View {
+    static let id = "tv-remote"
+    /// The selected TV's address.
+    static let selectedKey = "tvRemoteSelected"
+    static let onTopKey = "tvRemoteOnTop"
+    /// `selected` when the TV left its address: matches none, and isn't empty, which lets an only TV be chosen by itself.
+    private static let gone = "gone"
+
+    @Environment(AppEnvironment.self) private var env
+    @AppStorage(Self.selectedKey) private var selected = ""
+    @AppStorage(Self.onTopKey) private var onTop = false
+    /// Nil until the list has been read.
+    @State private var tvs: [SavedTV]?
+    /// Connected apps' TVs that aren't on the list.
+    @State private var connected: [SavedTV] = []
+    @State private var model: RemoteStripModel?
+    @State private var editing: RemoteTVSheet.Edit?
+    @State private var forgetting: SavedTV?
+    @State private var problem: String?
+
+    private var tv: SavedTV? { tvs?.first { $0.host == selected } }
+    /// Changes when the window drives another TV, or the same address as another kind of TV.
+    private var shownKey: String? { tv.map { "\($0.driver) \($0.host)" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            if let tv {
+                Text(subtitle(tv)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                if let model, model.host == tv.host, model.driver.id == tv.driver, model.state != nil {
+                    // Another TV is another view: text typed for the last one (often a password) doesn't follow.
+                    RemoteControlsView(model: model, layout: .window).id(shownKey)
+                }
+            } else if tvs != nil {
+                ContentUnavailableView {
+                    Label(tvs?.isEmpty == true ? "No TVs yet" : "Choose a TV", systemImage: "av.remote")
+                } description: {
+                    Text(tvs?.isEmpty == true
+                        ? "Add a TV by its IP address (its network settings show it), then pair it once."
+                        : "Only the TV you choose gets the keys.")
+                } actions: {
+                    if tvs?.isEmpty == true { Button("Add TV…") { editing = .add } }
+                }
+                .frame(height: 220)  // It shrinks to nothing in a window sized by its content.
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(14)
+        .frame(width: 380, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .task {
+            // Subscribed before the first read, so nothing falls between them.
+            let changes = env.remotes.changes()
+            await load()
+            for await _ in changes { await load() }
+        }
+        .task(id: env.live.sessionIds) {
+            let changes = await env.store.changes()
+            await loadConnected()
+            // The platform comes with the handshake, and the storage harvest may change it.
+            for await change in changes { if case .sessionUpdated = change { await loadConnected() } }
+        }
+        .task(id: shownKey) {
+            model?.stop()
+            model = nil
+            problem = nil
+            guard let tv, let driver = RemoteDriver.named(tv.driver) else { return }
+            let m = RemoteStripModel(remotes: env.remotes, host: tv.host, driver: driver)
+            model = m
+            await m.refresh()
+            await m.watch()
+        }
+        .onDisappear { model?.stop() }
+        .sheet(item: $editing) { edit in RemoteTVSheet(edit: edit) { selected = $0.host } }
+        .confirmationDialog("Forget \(forgetting?.title ?? "this TV")?", isPresented: .init(
+            get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { tv in
+            Button("Forget", role: .destructive) { change { try await env.remotes.forget(tv.host) } }
+        } message: { _ in Text("Beaver deletes its key for this TV. To use it again, pair it again.") }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(tvs ?? []) { item in
+                    Toggle(item.title, isOn: .init(get: { item.host == selected }, set: { _ in selected = item.host }))
+                }
+                if !connected.isEmpty {
+                    Section("Connected now") {
+                        ForEach(connected) { item in
+                            Button(item.title) {
+                                change {
+                                    try await env.remotes.save(item.host, driver: item.driver)
+                                    selected = item.host
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Add TV…") { editing = .add }
+            } label: {
+                Text(tv?.title ?? "Choose a TV").font(.headline).lineLimit(1)
+            }
+            .accessibilityLabel("TV")
+            Menu {
+                if let tv {
+                    Button("Rename…") { editing = .rename(tv) }
+                    Button("Change Address…") { editing = .move(tv) }
+                    Divider()
+                    Button("Forget…", role: .destructive) { forgetting = tv }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuIndicator(.hidden).fixedSize().disabled(tv == nil)
+                .help("Rename, change the address of or forget this TV").accessibilityLabel("This TV")
+            Toggle(isOn: $onTop) { Image(systemName: onTop ? "pin.fill" : "pin") }
+                .toggleStyle(.button)
+                .help("Keep this window above other windows").accessibilityLabel("Keep on top")
+        }
+    }
+
+    private func subtitle(_ tv: SavedTV) -> String {
+        [RemoteDriver.named(tv.driver)?.name, tv.host, model?.state == .ready ? "Paired" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func load() async {
+        let list = await env.remotes.tvs()
+        tvs = list
+        connected.removeAll { live in list.contains { $0.host == live.host } }
+        // With one TV there is nothing to choose. A TV that went (forgotten, moved by an agent) leaves none chosen:
+        // the keys never go on to another TV by themselves.
+        // Its address isn't kept either: the next TV there isn't the person's choice.
+        // ponytail: a TV that moved and another that took its address between two reads go unseen; a `SavedTV` id of its
+        // own would tell them apart.
+        if selected.isEmpty {
+            if list.count == 1 { selected = list[0].host }
+        } else if !list.contains(where: { $0.host == selected }) {
+            selected = Self.gone
+        }
+    }
+
+    private func loadConnected() async {
+        let sessions = (try? await env.store.sessions()) ?? []
+        var found: [SavedTV] = []
+        for id in env.live.sessionIds {
+            guard let driver = RemoteDriver.forPlatform(sessions.first(where: { $0.id == id })?.platform),
+                  let host = await env.host(of: id).flatMap(RemoteHost.normalize), !RemoteHost.isThisMac(host),
+                  tvs?.contains(where: { $0.host == host }) != true, !found.contains(where: { $0.host == host }) else { continue }
+            found.append(SavedTV(host: host, driver: driver.id))
+        }
+        connected = found
+    }
+
+    private func change(_ body: @escaping () async throws -> Void) {
+        problem = nil
+        Task { do { try await body() } catch { problem = error.localizedDescription } }
+    }
+}
+
+/// Add TV, Rename and Change Address: the same few fields.
+struct RemoteTVSheet: View {
+    enum Edit: Identifiable {
+        case add, rename(SavedTV), move(SavedTV)
+        var id: String {
+            switch self {
+            case .add: "add"
+            case .rename(let tv): "rename \(tv.host)"
+            case .move(let tv): "move \(tv.host)"
+            }
+        }
+    }
+
+    let edit: Edit
+    let done: (SavedTV) -> Void
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+    @State private var host = ""
+    @State private var name = ""
+    /// Empty: Beaver asks the TV.
+    @State private var driver = ""
+    @State private var problem: String?
+    @State private var work: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title3.weight(.semibold))
+            if let hint { Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Form {
+                if asksHost { TextField("IP address", text: $host, prompt: Text("192.168.1.40")) }
+                if asksName { TextField("Name", text: $name, prompt: Text("Optional, e.g. Living room")) }
+                if case .add = edit {
+                    Picker("Kind", selection: $driver) {
+                        Text("Automatic").tag("")
+                        ForEach(RemoteDriver.all, id: \.id) { Text($0.name).tag($0.id) }
+                    }
+                }
+            }
+            .disabled(work != nil)
+            if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if work != nil { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action) { submit() }.keyboardShortcut(.defaultAction)
+                    .disabled(work != nil || asksHost && host.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .onAppear {
+            switch edit {
+            case .add: break
+            case .rename(let tv): name = tv.name ?? ""
+            case .move(let tv): host = tv.host
+            }
+        }
+    }
+
+    private var title: String {
+        switch edit {
+        case .add: "Add a TV"
+        case .rename: "Rename TV"
+        case .move: "Change Address"
+        }
+    }
+
+    private var hint: String? {
+        switch edit {
+        case .add: "Turn the TV on. Beaver asks it what kind of TV it is; nothing shows on its screen."
+        case .rename: nil
+        case .move: "The TV stays paired. A fixed address in the router saves doing this again."
+        }
+    }
+
+    private var action: String {
+        if case .add = edit { "Add" } else { "Save" }
+    }
+
+    private var asksHost: Bool { if case .rename = edit { false } else { true } }
+    private var asksName: Bool { if case .move = edit { false } else { true } }
+
+    private func submit() {
+        problem = nil
+        work = Task {
+            defer { work = nil }
+            do {
+                let tv: SavedTV
+                switch edit {
+                case .add: tv = try await env.remotes.save(host, name: name.isEmpty ? nil : name, driver: driver.isEmpty ? nil : driver)
+                case .rename(let old): tv = try await env.remotes.save(old.host, name: name, driver: old.driver)
+                case .move(let old): tv = try await env.remotes.move(old.host, to: host)
+                }
+                guard !Task.isCancelled else { return }
+                done(tv)
+                dismiss()
+            } catch TVRemoteError.noneAnswers {
+                problem = "No TV Beaver can drive answers there. Check the address and that the TV is on, or choose its kind to add it anyway."
+            } catch TVRemoteError.severalAnswer {
+                problem = "More than one kind of TV answers there. Choose its kind."
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}

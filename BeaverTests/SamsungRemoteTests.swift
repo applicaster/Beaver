@@ -366,6 +366,25 @@ struct SamsungRemoteTests {
         #expect(Self.sentTexts(tv) == ["abc", "abcd"])
     }
 
+    @Test("erase sends what the field holds without its end; in a password field, or with no keyboard open, it sends nothing")
+    func erase() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let remote = try await Self.keyboard(tv, field: "ab")
+        try await remote.type("cd", replace: false)
+        try await remote.erase(1)
+        try await waitUntil { tv.field == "abc" }
+        #expect(Self.sentTexts(tv) == ["abcd", "abc"])
+
+        let secret = try await FakeSamsungTV.start()
+        defer { secret.stop() }
+        let hidden = try await Self.keyboard(secret, field: "", secret: true)
+        guard case .unsupported? = await Self.error({ try await hidden.erase(1) }) as? TVRemoteError else {
+            Issue.record("expected unsupported"); return
+        }
+        #expect(Self.sentTexts(secret).isEmpty)
+    }
+
     @Test("Adding to a field Beaver hasn't seen is unsupported, naming replace: true; nothing is sent")
     func addingBlindIsUnsupported() async throws {
         for field in [nil, "ab"] as [String?] {
@@ -384,6 +403,23 @@ struct SamsungRemoteTests {
             #expect(error?.localizedDescription.contains("replace: true") == true)
             #expect(Self.sentTexts(tv).isEmpty)
         }
+    }
+
+    @Test("Letters typed faster than the TV echoes them are all kept")
+    func lateEchoes() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let remote = try await Self.keyboard(tv, field: "")
+        tv.update { $0.echoDelay = .milliseconds(60) }
+        for letter in ["a", "b", "c", "d"] {
+            try await remote.type(letter, replace: false)
+            try await Task.sleep(for: .milliseconds(40))   // each echo lands after the next letter went
+        }
+        try await waitUntil { await remote.received >= 7 }  // the four echoes
+        #expect(Self.sentTexts(tv) == ["a", "ab", "abc", "abcd"])
+        try await remote.erase(1)
+        try await waitUntil { Self.sentTexts(tv).count == 5 }
+        #expect(Self.sentTexts(tv).last == "abc")
     }
 
     @Test("Adding to a password field is unsupported; replacing it works")
@@ -939,6 +975,8 @@ final class FakeSamsungTV: Sendable {
         var keyboardOnEnter: (text: String?, secret: Bool)?
         /// The TV drops the channel when this key (`KEY_…`) arrives, once.
         var dropOnKey: String?
+        /// How late the TV says what its field holds.
+        var echoDelay: Duration = .zero
         /// `echoTypedTextInAnError`.
         var echoTypedText = false
     }
@@ -1247,7 +1285,10 @@ final class FakeSamsungTV: Sendable {
                 s.keyboard = (text, open.secret)
                 return open.secret
             }) else { return }
-            imeUpdate(secret ? "" : text, on: c)
+            let late = state.withLock { $0.script.echoDelay }.components
+            queue.asyncAfter(deadline: .now() + Double(late.seconds) + Double(late.attoseconds) / 1e18) { [weak self] in
+                self?.imeUpdate(secret ? "" : text, on: c)
+            }
         case ("ms.remote.control", "SendInputEnd"?):
             if state.withLock({ s in defer { s.script.dropOnInputEnd = false }; return s.script.dropOnInputEnd }) { return c.cancel() }
             guard state.withLock({ s in defer { s.keyboard = nil }; return s.keyboard != nil }) else { return }

@@ -179,6 +179,15 @@ actor LGRemote: RemoteConnection {
         }
     }
 
+    // ponytail: `deleteCharacters` is aiowebostv's and bscpylgtv's, unverified on a TV.
+    func erase(_ count: Int) async throws {
+        do {
+            _ = try await request("ssap://com.webos.service.ime/deleteCharacters", ["count": JSON(count)], acts: "Backspace")
+        } catch {
+            throw Self.hiding(typed, in: error)
+        }
+    }
+
     func enter() async throws {
         defer { typed = nil }
         do { _ = try await request("ssap://com.webos.service.ime/sendEnterKey", acts: "Enter") } catch { throw Self.hiding(typed, in: error) }

@@ -228,6 +228,12 @@ actor AppleTVRemote: RemoteConnection {
         }
     }
 
+    /// The text session inserts and clears, nothing in between.
+    func erase(_ count: Int) async throws {
+        throw TVRemoteError.unsupported(what: "An Apple TV's remote keyboard can't erase single characters",
+                                        instead: "send the whole text: remote_type(text: \"<the whole text>\", replace: true)")
+    }
+
     func enter() async throws {
         throw TVRemoteError.unsupported(what: "An Apple TV's remote keyboard has no Enter key",
                                         instead: "move to the on-screen keyboard's Done key with remote_press and press OK")
