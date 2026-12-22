@@ -3886,7 +3886,12 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     switches to the cipher on the frame that ends pair-verify and drops
     whatever arrived in the clear before it, so nothing planted on the
     path can pass for a later reply; after that, a frame that isn't sealed
-    ends the connection.
+    ends the connection. Two steps of the bring-up are best-effort, the
+    touch pad and the session: Beaver sends no touches, and keys, text and
+    a launch go without the session (the tvOS 27.0 simulator refuses both
+    and takes all three; pyatv requires both, so it can't drive one).
+    *Cost if wrong:* a TV that refuses the session and needs it for its
+    app list answers the list with its own refusal, not a failed connect.
   - **Bounds on what the TV sends**, before it is read or decoded: 64 KB a
     frame until the TV is verified and 1 MB after, 50,000 values in a
     message, 4 MB of strings and data in a text plist (a shared object
@@ -3903,7 +3908,13 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     so removing Beaver on one TV doesn't touch another.
   - A booted tvOS simulator advertises a Companion service at this Mac's
     addresses. Its app's session is refused like any device on this Mac
-    (D101), so the simulator isn't supported.
+    (D101), so the simulator isn't supported. It runs Apple's own
+    Companion service, so the driver was run against one (tvOS 27.0; its
+    port read from the local process, nothing sent to the network):
+    pairing with the code on its screen, a wrong code, pair-verify on a
+    new connection, keys, text (added and replaced, Cyrillic included)
+    and a launch work. It refuses the touch pad, the session and the app
+    list.
   - *Cost if wrong:* an agent can't restart the app under test through
     `remote_app` (it uses the app's own toolbox or Xcode). Closing through
     the app switcher was rejected: it closes whatever is focused there.
@@ -3923,11 +3934,12 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   - Android TV: the dialog for Beaver's key and "Always allow" across a
     reconnect, clearing a field, Android 12+'s `dumpsys`, Fire OS, a 4K
     screenshot.
-  - Apple TV: that pairing works at all on tvOS 26–27 (pyatv issue #2837
-    reports no code shown, or the right code refused, for some), how long
-    the TV keeps a code up, `_mcc` 7 for skip, the text session, what a TV
-    that forgot Beaver answers (an error, or a hang-up), and the Bonjour
-    lookup on a Mac that never granted Local Network.
+  - Apple TV, on a real one (the simulator above is all that was run):
+    that pairing works on tvOS 26–27 hardware (pyatv issue #2837 reports
+    no code shown, or the right code refused, for some), how long the TV
+    keeps a code up, the app list, `_mcc` 7 for skip, what a TV that
+    forgot Beaver answers (an error, or a hang-up), and the Bonjour lookup
+    on a Mac that never granted Local Network.
 - **Alternatives:** per-platform tools (`samsung_*`, `adb_*`: four
   vocabularies for agents; D101 already refused them); shelling out to
   `adb`, `pyatv` or `samsungtvws` (testers run a built bundle with no

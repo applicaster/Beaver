@@ -792,7 +792,8 @@ enum RemoteTools {
             return ToolError("\(lead)\(error.localizedDescription) Example: "
                 + "\(retry.dropLast())" + ", driver: \"\(drivers.first ?? "")\")" + ".")
         default:
-            return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_status", host)), then \(retry).")
+            let status = example("remote_status", host)
+            return ToolError("\(lead)\(error.localizedDescription) Example: \(status)\(retry == status ? "" : ", then \(retry)").")
         }
     }
 }

@@ -259,7 +259,7 @@ actor AppleTVRemote: RemoteConnection {
 
     func screenshot() async throws -> RemoteImage {
         throw TVRemoteError.unsupported(what: "An Apple TV's network remote has no screenshot",
-                                        instead: "with Xcode, `xcrun devicectl device capture screenshot --device <udid>`; "
+                                        instead: "With Xcode, `xcrun devicectl device capture screenshot --device <udid>`; "
                                             + "in the app, X-Ray's `ui` toolbox reads the screen (`toolboxes_list`)")
     }
 
@@ -502,9 +502,15 @@ actor AppleTVRemote: RemoteConnection {
         proving = false
         // A version is digits and dots; anything else the TV says there isn't shown.
         osVersion = system["_osV"]?.string.flatMap { $0.count <= 20 && $0.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) ? $0 : nil }
-        try await exchange(connection, "_touchStart", ["_height": 1000.0, "_tFl": 0, "_width": 1000.0], by: deadline)
-        try await exchange(connection, "_sessionStart", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(.random(in: 1..<(1 << 31)))],
-                           by: deadline)
+        // Beaver sends no touches, and keys, text and a launch go without the session: a TV that refuses either (the
+        // tvOS 27 simulator refuses both, -6700 and -6712) still takes those. What needs the session says so itself.
+        do {
+            try await exchange(connection, "_touchStart", ["_height": 1000.0, "_tFl": 0, "_width": 1000.0], by: deadline)
+        } catch TVRemoteError.refused {}
+        do {
+            try await exchange(connection, "_sessionStart", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(.random(in: 1..<(1 << 31)))],
+                               by: deadline)
+        } catch TVRemoteError.refused {}
         // Older TVs answer it with an error or not at all, as in pyatv; tvOS 26 lists no apps without it.
         do {
             try await exchange(connection, "TVRCSessionStart", ["ProtocolVersionKey": "1.2"], by: min(deadline, .now.advanced(by: .seconds(2))))

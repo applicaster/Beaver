@@ -572,11 +572,15 @@ struct AppleTVRemoteWaitTests {
         }
     }
 
-    @Test("A TV that answers neither TVRCSessionStart nor accepts _tiStart still takes keys")
+    @Test("A TV that refuses the touch pad, the session and _tiStart, and never answers TVRCSessionStart, still takes keys")
     func olderTVsStillTakeKeys() async throws {
         let setup = try await AppleTVSetup.start()
         defer { setup.stop() }
-        setup.tv.update { $0.silent = ["TVRCSessionStart"]; $0.errors["_tiStart"] = ["_ec": 58822] }
+        setup.tv.update {
+            $0.silent = ["TVRCSessionStart"]
+            // The first two are what a tvOS 27 simulator answers.
+            $0.errors = ["_touchStart": ["_ec": -6700], "_sessionStart": ["_ec": -6712], "_tiStart": ["_ec": 58822]]
+        }
         let remote = setup.remote()
         let start = ContinuousClock.now
         try await remote.press(.ok)
