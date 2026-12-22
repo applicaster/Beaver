@@ -3769,12 +3769,29 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     `enter` scrub what the TV said (LG's output is identical); Samsung
     quotes the TV's words only in the verdict at connect, before any text
     is sent; ADB never quotes the output of the text command; the Apple TV
-    driver scrubs `_em`. So that a driver can't forget:
-    `RemoteSecretsTests` runs over `RemoteDriver.all` — each driver's fake
-    TV answers a type with an error that echoes the text, and the text must
-    be in no result, `structuredContent` or journal row; the same for the
-    code given to `remote_pair`. A driver added to `all` without its case
-    fails the test.
+    driver quotes none of the TV's words (its error number only), except a
+    refusal at the start of a pairing, before any code exists. So that a
+    driver can't forget: `RemoteSecretsTests` runs over `RemoteDriver.all`.
+    Each driver's fake TV answers a type with an error that echoes the
+    text; the test types, presses a key and reads the status through the
+    MCP server, and the text (as typed, shell-quoted, base64, hex, in
+    either case) must be in no result, `structuredContent`, thrown error or
+    journal row. It also checks that the fake received the text and that
+    the echo reached the driver, so a case can't pass by doing nothing. The
+    same holds for the code given to `remote_pair`, right and wrong. A
+    driver added to `all` without its case fails the test.
+  - **When a TV forgets Beaver.** LG, Samsung and ADB drop the stored
+    credential when the TV asks to pair again (LG shows its prompt for a
+    key it should know, Samsung answers `unauthorized`, ADB asks for the
+    key once more), as D101 did. On LG's plain `ws` and on ADB nothing
+    proves who answered, so a device at the TV's address can make Beaver
+    forget the TV; the cost is pairing again. The Apple TV driver never
+    drops one: until pair-verify completes the other side hasn't proven it
+    is the TV, and a real Apple TV hangs up for no reason now and then. It
+    answers `notPaired` and keeps the credential until a new pairing
+    replaces it; `remote_pair` starts a new pairing whenever the stored one
+    doesn't bring a session up. *Cost:* a credential the TV no longer
+    accepts stays in the Keychain until that TV is paired again.
   - **The certificate rule** (D101) moved to `RemoteTLS.swift`, shared by
     LG and Samsung. It now also answers the challenge `URLSession` sends
     to a task (`bytes(for:)` never asks the session-level handler): without
