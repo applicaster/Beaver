@@ -6,7 +6,9 @@
 //  Remote app speaks, ported from pyatv 0.18.0. The TV is found over Bonjour
 //  on every connect (its port changes), paired once with the 4-digit code it
 //  shows, and verified on every connection. The wire is
-//  plans/2026-12-12-tv-remote-wire-companion.md.
+//  plans/2026-12-12-tv-remote-wire-companion.md. D106: a tvOS simulator on
+//  this Mac is one too; its `host` is its UDID and its port comes from the
+//  simulator's own process (`Simulators`), never from Bonjour.
 //
 //  The TV's own words (`_em`, `_ed`) are quoted in one error only, a pairing
 //  the TV refused to start: a TV may echo what it was sent, and from then on
@@ -31,9 +33,12 @@ actor AppleTVRemote: RemoteConnection {
         var model: String?
         var name: String?
         var flags: UInt64?
+        /// Where to connect when it isn't the host asked for: a simulator's loopback (D106). Never Bonjour's word.
+        var address: String?
     }
 
-    typealias Resolve = @Sendable (_ host: String, _ within: Duration) async -> Service?
+    /// Nil: nothing there. Throws a `TVRemoteError` when the lookup itself knows why (a simulator that isn't booted).
+    typealias Resolve = @Sendable (_ host: String, _ within: Duration) async throws -> Service?
 
     /// One frame from the TV, at most; the length field allows 16 MB.
     static let frameLimit = 1 << 20
@@ -75,7 +80,7 @@ actor AppleTVRemote: RemoteConnection {
         var tvId: Data
     }
 
-    init(host: String, keys: any RemoteKeyStore, resolve: @escaping Resolve = AppleTVRemote.bonjour,
+    init(host: String, keys: any RemoteKeyStore, resolve: @escaping Resolve = AppleTVRemote.find,
          timing: RemoteDriver.Timing, requestTimeout: Duration = .seconds(10), textGap: Duration = .milliseconds(200)) {
         self.host = host
         credentials = keys
@@ -244,7 +249,14 @@ actor AppleTVRemote: RemoteConnection {
 
     func apps() async throws -> [RemoteApp] {
         try await ensureConnected(by: readyDeadline())
-        let list = try await request("FetchLaunchableApplicationsEvent", what: "the app list")
+        let list: OPACK.Value
+        do {
+            list = try await request("FetchLaunchableApplicationsEvent", what: "the app list")
+        } catch TVRemoteError.refused where isSimulator {
+            // A simulator refuses the list (-6714 on tvOS 27): not worth a retry, and `simctl` has it.
+            throw TVRemoteError.unsupported(what: "A tvOS simulator doesn't list its apps for a remote",
+                                            instead: "`xcrun simctl listapps \(host)` lists them")
+        }
         let apps = (list.pairs ?? []).compactMap { pair -> RemoteApp? in
             guard let id = pair.key.string else { return nil }
             return RemoteApp(id: TVText.clean(id), title: TVText.clean(pair.value.string ?? id))
@@ -259,13 +271,15 @@ actor AppleTVRemote: RemoteConnection {
 
     func close(_ appId: String) async throws {
         throw TVRemoteError.unsupported(what: "An Apple TV's network remote can't close an app",
-                                        instead: "remote_press(keys: [\"HOME\"]) leaves it; with Xcode, "
-                                            + "`xcrun devicectl device process terminate`")
+                                        instead: "remote_press(keys: [\"HOME\"]) leaves it; " + (isSimulator
+                                            ? "`xcrun simctl terminate \(host) \(TVText.clean(appId))` closes it"
+                                            : "with Xcode, `xcrun devicectl device process terminate`"))
     }
 
     func screenshot() async throws -> RemoteImage {
         throw TVRemoteError.unsupported(what: "An Apple TV's network remote has no screenshot",
-                                        instead: "With Xcode, `xcrun devicectl device capture screenshot --device <udid>`; "
+                                        instead: (isSimulator ? "`xcrun simctl io \(host) screenshot <file>` takes one; "
+                                                      : "With Xcode, `xcrun devicectl device capture screenshot --device <udid>`; ")
                                             + "in the app, X-Ray's `ui` toolbox reads the screen (`toolboxes_list`)")
     }
 
@@ -294,11 +308,15 @@ actor AppleTVRemote: RemoteConnection {
 
     func beginHold() { holdReady = ContinuousClock.now.advanced(by: timing.ready) }
 
-    /// The Bonjour lookup alone: nothing is sent to the TV.
+    /// The lookup alone: nothing is sent to the TV.
     func probe() async -> TVRemoteError? {
-        guard let found = await resolve(host, timing.probe) else { return .noRemote(host: host, driver: Self.id) }
-        service = found
-        return nil
+        do {
+            guard let found = try await resolve(host, timing.probe) else { return .noRemote(host: host, driver: Self.id) }
+            service = found
+            return nil
+        } catch {
+            return error as? TVRemoteError ?? .unreachable(host: host, reason: error.localizedDescription)
+        }
     }
 
     /// Without a code: a TV already paired that verifies is `.paired(already: true)`; otherwise pair-setup M1 makes the TV
@@ -411,6 +429,8 @@ actor AppleTVRemote: RemoteConnection {
     }
 
     private var closedError: TVRemoteError { .unreachable(host: host, reason: "the Apple TV closed the connection") }
+    /// The "TV" is a tvOS simulator on this Mac (D106): what it can't do, `simctl` can.
+    private nonisolated var isSimulator: Bool { RemoteHost.simulatorUDID(host) != nil }
     private var notPaired: TVRemoteError { .notPaired(host: host, driver: Self.id) }
 
     private func readyDeadline() -> ContinuousClock.Instant { holdReady ?? ContinuousClock.now.advanced(by: timing.ready) }
@@ -468,15 +488,16 @@ actor AppleTVRemote: RemoteConnection {
 
     private func lookUp(by deadline: ContinuousClock.Instant) async throws -> Service {
         let left = ContinuousClock.now.duration(to: deadline)
-        guard left > .zero, let found = await resolve(host, left) else { throw TVRemoteError.noRemote(host: host, driver: Self.id) }
+        guard left > .zero, let found = try await resolve(host, left) else { throw TVRemoteError.noRemote(host: host, driver: Self.id) }
         service = found
         return found
     }
 
-    /// To the address asked for, on the port Bonjour gave: nothing the TV advertises is used as an address.
+    /// To the address asked for, on the port Bonjour gave: nothing the TV advertises is used as an address. A
+    /// simulator's is this Mac's loopback (`Simulators.companion`).
     private func connect(_ found: Service, by deadline: ContinuousClock.Instant) async throws -> CompanionConnection {
         do {
-            return try await CompanionConnection.open(host: host, port: found.port, by: deadline)
+            return try await CompanionConnection.open(host: found.address ?? host, port: found.port, by: deadline)
         } catch .timedOut {
             throw TVRemoteError.unreachable(host: host, reason: "it doesn't answer")
         } catch {
@@ -620,6 +641,20 @@ actor AppleTVRemote: RemoteConnection {
 
     private static func randomKey() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
 
+    // MARK: - Finding the TV
+
+    /// Where the remote of `host` answers. A simulator's UDID is looked up among this Mac's processes (D106), a TV's
+    /// address over Bonjour. One of this Mac's own addresses is refused: Bonjour finds a booted simulator there,
+    /// whichever answers first, and the code would show on a simulator that may be someone else's.
+    static func find(_ host: String, _ within: Duration) async throws(TVRemoteError) -> Service? {
+        if let udid = RemoteHost.simulatorUDID(host) { return try Simulators.companion(udid) }
+        guard !RemoteHost.isThisMac(host) else {
+            throw .unsupported(what: "\(host) is this Mac, where an Apple TV is a tvOS simulator, and several can be booted",
+                               instead: "Pass the simulator's UDID as host (`xcrun simctl list devices booted` lists them)")
+        }
+        return await bonjour(host, within)
+    }
+
     // MARK: - Bonjour
 
     /// How long a lookup lasts at most: a TV that is there answers in milliseconds.
@@ -627,7 +662,7 @@ actor AppleTVRemote: RemoteConnection {
 
     /// The Apple TV at `host` (an IP address or a host name) among the `_companion-link._tcp` services: each `AppleTV*`
     /// is resolved as it appears, and the first at that address ends the lookup. A booted tvOS simulator
-    /// is one too, at this Mac's addresses.
+    /// is one too, at this Mac's addresses, which is why `find` never browses for those.
     // ponytail: design §8 Apple TV 3 — whether a non-sandboxed Beaver needs `NSBonjourServices` to browse; check on a Mac
     // that never granted Local Network.
     static func bonjour(_ host: String, _ within: Duration) async -> Service? {
@@ -808,15 +843,16 @@ private final class Lookup<T: Sendable>: @unchecked Sendable {
 }
 
 extension RemoteDriver {
-    /// Apple TV, tvOS (D104 §6). `resolve` finds the TV's Companion port: tests point it at a fake TV.
-    static func appleTV(resolve: @escaping AppleTVRemote.Resolve = AppleTVRemote.bonjour,
+    /// Apple TV, tvOS (D104 §6), and a tvOS simulator on this Mac (D106). `resolve` finds the TV's Companion port:
+    /// tests point it at a fake TV.
+    static func appleTV(resolve: @escaping AppleTVRemote.Resolve = AppleTVRemote.find,
                         requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "appletv", name: "Apple TV", platforms: ["tvos"], pairing: .code,
             capabilities: [.keys, .text, .apps],
             keys: [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                    .volumeUp, .volumeDown, .channelUp, .channelDown],
-            knowsForegroundApp: false, hasEnter: false,
+            knowsForegroundApp: false, hasEnter: false, drivesSimulators: true,
             texts: Texts(noRemote: "no Apple TV advertises its remote there (Bonjour _companion-link._tcp)",
                          check: "that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network "
                              + "(System Settings → Privacy & Security → Local Network)",

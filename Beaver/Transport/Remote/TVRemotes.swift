@@ -220,19 +220,22 @@ public actor TVRemotes {
     /// Rules 1–3: the caller's `explicit` id, else the session's `platform`, else the stored credential's driver, else
     /// the kind it was saved as (D105).
     /// Nil when none says (rule 4 is `detect`). Touches no network; an unknown `explicit` id throws, listing the ids.
+    /// A simulator's UDID as `host` (D106) is the simulator driver's whatever else says, and no other driver's.
     public func driver(for host: String, platform: String?, explicit: String?) throws -> RemoteDriver? {
         if let explicit = explicit?.trimmingCharacters(in: .whitespaces).lowercased(), !explicit.isEmpty {
-            return try registered(explicit)
+            return try registered(explicit, for: host)
         }
-        return RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host) ?? savedDriver(host)
+        return simulatorDriver(host) ?? RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host) ?? savedDriver(host)
     }
 
     /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order.
     /// A probe opens a connection and closes it: it never pairs, prompts or shows a code.
     public func detect(_ host: String) async -> [RemoteDriver] {
         guard let host = RemoteHost.normalize(host) else { return [] }
+        // A UDID is no network name: a driver that drives no simulator would look it up in DNS.
+        let simulator = RemoteHost.simulatorUDID(host) != nil
         let answered = await withTaskGroup(of: (Int, Bool).self) { group in
-            for (i, driver) in drivers.enumerated() {
+            for (i, driver) in drivers.enumerated() where !simulator || driver.drivesSimulators {
                 group.addTask { (i, await self.probe(host, driver) == nil) }
             }
             var answered: Set<Int> = []
@@ -244,8 +247,8 @@ public actor TVRemotes {
 
     /// The driver `id` names; else the stored credential's, the only one registered, or the one probing finds.
     func resolve(_ host: String, _ id: String?) async throws -> RemoteDriver {
-        if let id { return try registered(id) }
-        if let driver = credentialDriver(host) ?? savedDriver(host) { return driver }
+        if let id { return try registered(id, for: host) }
+        if let driver = simulatorDriver(host) ?? credentialDriver(host) ?? savedDriver(host) { return driver }
         if drivers.count == 1 { return drivers[0] }
         let found = await detect(host)
         switch found.count {
@@ -267,7 +270,8 @@ public actor TVRemotes {
     /// nothing speaking that kind of remote there). Never registers. `driver` nil: see `resolve`.
     public func unreachableReason(_ text: String, driver: String? = nil) async -> String? {
         guard let host = RemoteHost.normalize(text) else { return TVRemoteError.badHost(text).localizedDescription }
-        guard let id = driver ?? credentialDriver(host)?.id ?? (drivers.count == 1 ? drivers[0].id : nil) else {
+        guard let id = driver ?? (simulatorDriver(host) ?? credentialDriver(host))?.id
+                ?? (drivers.count == 1 ? drivers[0].id : nil) else {
             // No kind of remote known for it: one that answers is reachable; which one is `resolve`'s to say.
             return await detect(host).isEmpty ? TVRemoteError.noneAnswer(drivers.map(\.id)) : nil
         }
@@ -390,6 +394,21 @@ public actor TVRemotes {
             throw TVRemoteError.unknownDriver(id, known: drivers.map(\.id))
         }
         return driver
+    }
+
+    /// A driver named for a simulator's UDID must be one that drives simulators.
+    private func registered(_ id: String, for host: String) throws -> RemoteDriver {
+        let driver = try registered(id)
+        guard driver.drivesSimulators || RemoteHost.simulatorUDID(host) == nil else {
+            throw TVRemoteError.unsupported(what: "\(host) is a simulator's UDID, and a simulator has no \(driver.name) remote",
+                                            instead: "Beaver drives a tvOS simulator as an Apple TV: leave driver out")
+        }
+        return driver
+    }
+
+    /// The driver for a simulator's UDID (D106), decided by the host alone; nil for any other host.
+    private func simulatorDriver(_ host: String) -> RemoteDriver? {
+        RemoteHost.simulatorUDID(host) == nil ? nil : drivers.first(where: \.drivesSimulators)
     }
 
     private func credentialDriver(_ host: String) -> RemoteDriver? {

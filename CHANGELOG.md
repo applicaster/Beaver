@@ -30,6 +30,20 @@ does the same for a manual release.
 - **Agents call a TV by its name:** `host: "Living room"` works in every
   `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
   saves, moves and forgets TVs.
+- **The TV remote drives a tvOS simulator on this Mac.** A tvOS app running
+  in a simulator gets the remote strip and the agents' `remote_*` tools,
+  like an app on an Apple TV: arrows, OK, Back, Home, play keys, text while
+  a text field has focus, launching an app. Pair it once from the strip's
+  **Pair…**: the 4-digit code appears in the Simulator window. With several
+  simulators booted, Beaver drives the one the app runs in. Nothing goes
+  over the network.
+- **Agents:** a simulator's `host` is its UDID, which also works before the
+  app connects (`remote_app(host: "<UDID>", action: "launch", appId: …)`);
+  `beaver_status` shows it as the `host` of an app running in one.
+  `remote_pair` says how to read the code: `xcrun simctl io <UDID>
+  screenshot <file>`. A screenshot, closing an app and the app list answer
+  "unsupported" with the `simctl` command to use. An Apple TV remote asked
+  for at this Mac's own address is refused, with the UDID way.
 - **The TV remote drives Samsung, Android TV / Fire TV and Apple TV.** The
   strip above the Player block and the agents' `remote_*` tools, until now
   for LG only, work for a live app on these TVs too. Nothing is installed

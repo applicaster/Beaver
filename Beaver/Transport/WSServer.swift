@@ -489,9 +489,17 @@ public actor WSServer {
 
     /// A connection's peer address as a TV address (D101): where the device's
     /// TV remote answers. Nil once the connection is gone.
-    public func peerHost(_ connection: UUID) -> String? {
-        connections[connection].flatMap { Self.host(of: $0.endpoint) }
+    public func peerHost(_ connection: UUID) -> String? { peer(connection)?.host }
+
+    /// The peer's address and port: the port tells which process on this Mac holds the other end (D106).
+    func peer(_ connection: UUID) -> (host: String, port: UInt16)? {
+        guard case .hostPort(_, let port)? = connections[connection]?.endpoint,
+              let host = connections[connection].flatMap({ Self.host(of: $0.endpoint) }) else { return nil }
+        return (host, port.rawValue)
     }
+
+    /// The port Beaver listens on.
+    nonisolated var listeningPort: UInt16 { port.rawValue }
 
     /// An endpoint's host, normalised: an IPv4-mapped address as IPv4, no interface.
     static func host(of endpoint: NWEndpoint) -> String? {

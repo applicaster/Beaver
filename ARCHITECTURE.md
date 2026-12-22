@@ -453,6 +453,7 @@ Beaver/
 │   │       ├── ADB.swift           (Android's debug bridge on TCP 5555: packets, key, connection)
 │   │       ├── AndroidRemote.swift (Android TV and Fire TV over ADB)
 │   │       ├── AppleTV/            (Companion: OPACK, TLV8, SRP, HAP pairing, text plists, the remote)
+│   │       ├── Simulators.swift    (D106: booted simulators from the process table; a tvOS one is an Apple TV by its UDID)
 │   │       ├── RemoteKeyStore.swift (pairing credentials in the Keychain)
 │   │       ├── SavedTV.swift       (D105: a TV on the list: address, kind, name)
 │   │       └── TVRemotes.swift     (the registry actor the tools and both views share)

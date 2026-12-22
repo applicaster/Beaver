@@ -117,6 +117,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         switch self {
         case .badHost(let text):
             "\"\(text)\" isn't a TV address. Give the TV's IP address or host name, e.g. 192.168.1.68, without a port."
+        case .unreachable(let host, let reason) where RemoteHost.simulatorUDID(host) != nil:
+            "Can't reach the tvOS simulator \(host) (\(TVText.clean(reason))). "
+                + "`xcrun simctl list devices booted` lists the simulators that are running, with their UDIDs."
         case .unreachable(let host, let reason):
             "Can't reach the TV at \(host) (\(TVText.clean(reason))). Is it on, and on this Mac's network? Check its IP address too."
         case .noRemote(let host, let driver):
@@ -258,6 +261,12 @@ public enum RemoteHost {
         case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31): true
         default: false
         }
+    }
+
+    /// A simulator on this Mac goes by its UDID (D106), the string `xcrun simctl` takes: `host` when it is one,
+    /// lowercased. No TV's address or host name has a UUID's shape.
+    public static func simulatorUDID(_ host: String) -> String? {
+        host.count == 36 ? UUID(uuidString: host)?.uuidString.lowercased() : nil
     }
 
     /// Loopback, or one of this Mac's own addresses: an app there runs on this Mac, not on a TV.
