@@ -26,8 +26,9 @@ public struct MCPServer: Sendable {
         The app's logs.* only add what it logged before connecting; its storage.set sends values with spaces. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
         sends logs. A TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))) can be driven like its remote (keys, \
-        text, apps, a screenshot) with the remote_* tools; pair it once with remote_pair: someone accepts the \
-        prompt on the TV, or the TV shows a code you pass back as code. \
+        text, apps, a screenshot where its remote has one) with the remote_* tools; pair it once with remote_pair: \
+        someone accepts the prompt on the TV, or the TV shows a code you pass back as code. remote_status says what \
+        each TV's remote can do; "unsupported" names what to use instead, so don't retry it. \
         If no device is connected you can still read past sessions \
         (sessions_list) and log files the user has (sessions_import). For what's broken in a session, \
         issues_list: its warnings and errors grouped by signature, each with a filter for its events. When it works in one session and \

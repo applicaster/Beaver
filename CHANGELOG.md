@@ -12,6 +12,40 @@ does the same for a manual release.
 
 ## [Unreleased]
 
+### Added
+- **The TV remote drives Samsung, Android TV / Fire TV and Apple TV.** The
+  strip above the Player block and the agents' `remote_*` tools, until now
+  for LG only, work for a live app on these TVs too. Nothing is installed
+  on the TV; each is paired once from the strip's **Pair…**:
+  - **Samsung** (Tizen, 2018 or newer): choose Allow on the TV. Keys, text
+    into the TV's open keyboard (it replaces what the field holds),
+    launching and closing apps. No screenshot.
+  - **Android TV and Fire TV:** turn on Developer options → Network
+    debugging on the TV (Fire TV: ADB debugging), then accept "Allow USB
+    debugging?" with "Always allow from this computer" ticked. Keys, text
+    (plain Latin letters, digits and punctuation), apps and a screenshot.
+    No `adb` on the Mac is needed.
+  - **Apple TV:** the TV shows a 4-digit code; type it into the strip.
+    Arrows, OK, Back, Home, play keys and volume, text while a text field
+    has focus, launching apps. No screenshot, and it can't close an app.
+    The tvOS simulator has no remote.
+- **Agents:** `remote_status` and `remote_pair` take and return `driver`
+  (`lg`, `samsung`, `androidtv`, `appletv`) and list what each TV's remote
+  can do (`capabilities`, `keys`). An Apple TV pairs in two calls:
+  `remote_pair` answers `codeNeeded`, then `remote_pair(code:)`. What a
+  remote can't do answers "unsupported" with what to use instead.
+
+### Changed
+- **`remote_press` checks the keys first and stops at 45 s.** A key the
+  TV's remote doesn't have refuses the whole sequence before anything is
+  sent, and a sequence whose keys run slower than planned stops at 45 s,
+  naming the keys already sent.
+- Messages that said "LG" now name the TV's model or its kind.
+
+### Fixed
+- An LG TV screenshot whose picture is served over `https` no longer fails
+  with a certificate error.
+
 ## [4.27.0] - 2026-12-12
 
 ### Changed
