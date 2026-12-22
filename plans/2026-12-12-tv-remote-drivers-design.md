@@ -495,14 +495,15 @@ named for TVs, and a phone's ADB would work by accident, untested.
 | | command | reads |
 |---|---|---|
 | key | `input keyevent <code>` | finished at `CLSE`: here a key is confirmed sent |
-| text | `input text '<text>'` | — |
+| text | `input text '<text>'`, each space written `%s` | — |
 | clear (`replace`) | `input keyevent 123` + 200 × ` 67` (end of field, then backspaces) ⚠ | — |
 | Enter | `input keyevent 66` ⚠ (whether it submits depends on the app) | — |
 | foreground | `dumpsys activity activities \| grep -E 'mResumedActivity\|topResumedActivity\|ResumedActivity'` | first `ActivityRecord{… u0 <package>/` |
 | apps | `cmd package query-activities --brief -c android.intent.category.LEANBACK_LAUNCHER -a android.intent.action.MAIN`; no match (Fire OS 6 ⚠) → `pm list packages -3` | `<package>/<activity>` lines; `package:<id>` lines |
-| launch | `monkey -p <id> -c android.intent.category.LEANBACK_LAUNCHER 1`; "No activities found" → the same with `…LAUNCHER` | "Events injected: 1", else `refused` |
+| launch | `monkey -p <id> -c android.intent.category.LEANBACK_LAUNCHER --pct-syskeys 0 1` ⚠; "No activities found" → the same with `…LAUNCHER` | "Events injected: 1", else `refused` with what it printed |
 | close | `am force-stop <id>` | — |
-| screenshot | `screencap -p` | PNG bytes |
+| screenshot | `screencap -p 2>/dev/null` | PNG bytes, up to `IEND` |
+| check of a connection idle over 1 s | `true` | a failure reconnects, before the real command goes out |
 | model, OS | the `CNXN` banner's `ro.product.model`; `getprop ro.build.version.release` | — |
 
 - **What goes into a shell.** An app id must match
@@ -516,7 +517,14 @@ named for TVs, and a phone's ADB would work by accident, untested.
   text has N other character(s). Instead: type it with the TV's on-screen
   keyboard through `remote_press`." (The count, never the characters.)
   `input` reads `%s` as a space: a literal `%s` is split across two
-  `input text` commands in one `exec`.
+  `input text` commands in one `exec`, and every space is written `%s`
+  (Android 5–6's `input` script splits its arguments again).
+- **What it prints.** `input` and `am` print nothing, or a harmless
+  warning, when they work: only output with `Error`, `Exception`, `sage:`,
+  `not found`, `denied` or `Killed` is a failure.
+- **A command goes out once.** After its `OPEN`, a timeout, a drop or a
+  malformed packet is `unconfirmed` for a command that acts; a read fails
+  as `noAnswer` or `refused`.
 - **Keys are slow on old Android.** Up to Android 11 each `input` starts
   a Java process: 0.74 s per key on a SHIELD (Android 11). Android 12 and
   later are fast. §3.4's 45 s stop covers a long sequence.

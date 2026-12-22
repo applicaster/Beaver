@@ -295,14 +295,15 @@ struct SamsungRemoteTests {
         #expect(tv.frames.first == SamsungRemote.keyMessage(.up))
     }
 
-    @Test("A channel the TV drops right after a key: that key reports not sent; the next call connects again")
+    @Test("A channel the TV drops right after a key: that key is unconfirmed; the next call connects again")
     func aDroppedChannelLosesTheKey() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
-        let remote = Self.remote(tv, keys: Self.paired(tv))
+        // A wide gap: the drop must arrive inside it, however busy the Mac is.
+        let remote = Self.remote(tv, keys: Self.paired(tv), keyGap: .milliseconds(500))
         tv.update { $0.dropOnKey = "KEY_UP" }
         let lost = await Self.error { try await remote.press(.up) }
-        guard case .noAnswer? = lost as? TVRemoteError else { Issue.record("expected noAnswer, got \(String(describing: lost))"); return }
+        #expect(lost as? TVRemoteError == .unconfirmed(what: "the UP key"))
         try await remote.press(.down)
         #expect(tv.upgrades.count == 2)
         try await waitUntil { tv.frames.count == 2 }
@@ -495,7 +496,7 @@ struct SamsungRemoteTests {
         let secret = "s3cret-Echoed"
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
-        let remote = Self.remote(tv, keys: Self.paired(tv))
+        let remote = Self.remote(tv, keys: Self.paired(tv), keyGap: .milliseconds(500))
         tv.echoTypedTextInAnError = true
         let typed = await Self.error { try await remote.type(secret, replace: true) }
         #expect(typed != nil)
@@ -644,6 +645,82 @@ struct SamsungRemoteTests {
         #expect(RemoteDriver.forPlatform("Samsung_TV")?.id == "samsung")
     }
 
+    // MARK: - Sent, not confirmed
+
+    @Test("Through the tools: a text, an Enter, a launch, a close the TV never confirms isn't \"nothing happened\", and isn't suggested again")
+    func unconfirmedThroughTheTools() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        // The timeout covers the TLS handshake too, and the drop must arrive inside the key gap: both wide.
+        let f = try SamsungToolsFixture(tv, requestTimeout: .seconds(2), keyGap: .milliseconds(500))
+        func failure(_ tool: String, _ arguments: JSON) async throws -> String {
+            let result = try await f.call(tool, arguments)
+            #expect(result["isError"] == true)
+            return SamsungToolsFixture.text(result)
+        }
+        // The app's session is what says whether it came up: a Samsung TV doesn't name its foreground app.
+        for (action, what) in [("launch", "the launch of 3201907018807"), ("close", "the close of 3201907018807")] {
+            for answer in [FakeSamsungTV.AppAnswer.silence, .drop] {
+                tv.update { $0.appAnswer = answer }
+                let app = try await failure("remote_app", ["action": .string(action), "appId": "3201907018807"])
+                #expect(app.contains("Beaver sent \(what), and the TV didn't confirm it"), "\(answer): \(app)")
+                #expect(app.contains("Example: beaver_status()") && !app.contains("remote_app("), "\(answer): \(app)")
+            }
+        }
+        #expect(tv.http.filter { $0.hasPrefix("POST") } == Array(repeating: "POST /api/v2/applications/3201907018807", count: 2))
+
+        tv.update { $0.dropOnInputEnd = true }
+        let entered = try await failure("remote_type", ["text": "s3cret", "replace": true, "submit": true])
+        #expect(entered.contains(", and Enter may not have been pressed: "), "\(entered)")
+        #expect(entered.contains("Don't type it again.") && entered.contains("Example: remote_status("), "\(entered)")
+        #expect(!entered.contains("remote_type(") && !entered.contains("remote_press("), "\(entered)")
+
+        tv.echoTypedTextInAnError = true
+        let typed = try await failure("remote_type", ["text": "s3cret", "replace": true])
+        #expect(typed.contains("Beaver sent the text, and the TV didn't confirm it"), "\(typed)")
+        #expect(!typed.contains("Nothing was typed") && !typed.contains("remote_type(") && !typed.contains("s3cret"), "\(typed)")
+        #expect(typed.contains("Example: remote_status("), "\(typed)")
+    }
+
+    @Test("A launch that never left (TLS never finished, nothing listens) isn't unconfirmed")
+    func aLaunchThatNeverLeft() async throws {
+        // Takes the TCP connection and never answers the TLS handshake: no request can have been written.
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: params)
+        let taken = Mutex<[NWConnection]>([])
+        listener.newConnectionHandler = { c in taken.withLock { $0.append(c) }; c.start(queue: .global()) }
+        listener.start(queue: .global())
+        defer {
+            listener.cancel()
+            taken.withLock { for c in $0 { c.cancel() } }
+        }
+        try await waitUntil { listener.state == .ready }
+        let port = try #require(listener.port).rawValue
+        func launch(port: UInt16) async -> (any Error)? {
+            let remote = SamsungRemote(host: Self.host, keys: MemoryRemoteKeyStore(), endpoints: { _ in
+                SamsungRemote.Endpoints(rest: URL(string: "https://127.0.0.1:\(port)")!, channel: URL(string: "wss://127.0.0.1:\(port)")!)
+            }, timing: RemoteDriver.Timing(ready: .seconds(5), info: .seconds(5), probe: .seconds(3)), requestTimeout: .seconds(2))
+            return await Self.error { try await remote.launch("3201907018807") }
+        }
+        let stuck = await launch(port: port)
+        #expect(!taken.withLock { $0.isEmpty })
+        guard case .unreachable? = stuck as? TVRemoteError else { Issue.record("expected unreachable, got \(String(describing: stuck))"); return }
+        // Port 1 on this Mac: refused.
+        let refused = await launch(port: 1)
+        #expect(refused as? TVRemoteError == .noRemote(host: Self.host, driver: "samsung"))
+    }
+
+    @Test("remote_status on a TV too old to drive suggests beaver_status, not itself")
+    func statusOfAnOldTVDoesntSuggestItself() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        tv.update { $0.document = .samsung(tokenAuth: nil) }
+        let status = SamsungToolsFixture.text(try await SamsungToolsFixture(tv).call("remote_status"))
+        #expect(status.contains("2016–2017"), "\(status)")
+        #expect(status.contains("Example: beaver_status() for the devices connected") && !status.contains("remote_status("), "\(status)")
+    }
+
     // MARK: - Through the tools
 
     @Test("Through the tools: pair, status, press, type (never shown), launch, and the screenshot's instead")
@@ -752,7 +829,7 @@ struct SamsungRemoteTests {
                        try await f.call("remote_press", ["keys": ["OK"]])]
         tv.update { $0.dropOnKey = "KEY_DOWN" }
         let partly = try await f.call("remote_press", ["keys": ["UP", "DOWN"]])
-        #expect(SamsungToolsFixture.text(partly).contains("Sent UP; DOWN wasn't sent"))
+        #expect(SamsungToolsFixture.text(partly).contains("Sent UP; DOWN may not have arrived"))
         results += [partly,
                     try await f.call("remote_type", ["text": "news", "replace": true]),
                     try await f.call("remote_app", ["action": "launch", "appId": "3201907018807"])]
@@ -776,7 +853,8 @@ struct SamsungToolsFixture {
     let remotes: TVRemotes
     let server: MCPServer
 
-    init(_ tv: FakeSamsungTV, paired: Bool = true) throws {
+    init(_ tv: FakeSamsungTV, paired: Bool = true, requestTimeout: Duration = .seconds(10),
+         keyGap: Duration = .milliseconds(120)) throws {
         self.tv = tv
         store = try LogStore(source: .inMemory)
         keys = MemoryRemoteKeyStore()
@@ -785,7 +863,8 @@ struct SamsungToolsFixture {
             tv.update { _ = $0.known.insert("T1") }
         }
         remotes = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
-            .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints })])
+            .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints },
+                                                                                               requestTimeout: requestTimeout, keyGap: keyGap)])
         server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes),
                            journal: AgentJournal(store: store))
     }
@@ -830,6 +909,9 @@ final class FakeSamsungTV: Sendable {
     /// The verdict to a connection without a known token: the "prompt", answered.
     enum Answer: Sendable { case connect(token: JSON?), unauthorized, timeOut, silence, close }
 
+    /// What an app call gets once the TV has all of it: `appStatus` and `appBody`, nothing, or a closed connection.
+    enum AppAnswer: Sendable { case reply, silence, drop }
+
     struct Upgrade: Sendable, Equatable { var path: String; var name: String?; var token: String? }
 
     struct Script: Sendable {
@@ -846,6 +928,9 @@ final class FakeSamsungTV: Sendable {
         var apps: Data?
         var appStatus = 200
         var appBody = Data("true".utf8)
+        var appAnswer = AppAnswer.reply
+        /// The TV drops the channel when `SendInputEnd` (Enter) arrives, once.
+        var dropOnInputEnd = false
         /// KEY_ENTER focuses a field: the keyboard opens holding this (`text` nil: no imeUpdate).
         var keyboardOnEnter: (text: String?, secret: Bool)?
         /// The TV drops the channel when this key (`KEY_…`) arrives, once.
@@ -1071,7 +1156,9 @@ final class FakeSamsungTV: Sendable {
                        + Data(repeating: 0x61, count: SamsungRemote.infoLimit + 65_536), completion: .idempotent)
             }
         } else if target.hasPrefix("/api/v2/applications/") {
-            if script.appStatus == 302 {
+            if script.appAnswer != .reply {
+                if script.appAnswer == .drop { c.cancel() }
+            } else if script.appStatus == 302 {
                 respond(302, Data(), extra: "Location: https://127.0.0.1:\(port)/api/v2/elsewhere\r\n")
             } else {
                 respond(script.appStatus, script.appBody)
@@ -1154,6 +1241,7 @@ final class FakeSamsungTV: Sendable {
             }) else { return }
             imeUpdate(secret ? "" : text, on: c)
         case ("ms.remote.control", "SendInputEnd"?):
+            if state.withLock({ s in defer { s.script.dropOnInputEnd = false }; return s.script.dropOnInputEnd }) { return c.cancel() }
             guard state.withLock({ s in defer { s.keyboard = nil }; return s.keyboard != nil }) else { return }
             send(["event": "ms.remote.imeEnd", "from": "host"], on: c)
         case ("ms.channel.emit", _) where params?["event"] == "ed.installedApp.get":

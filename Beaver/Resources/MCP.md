@@ -243,7 +243,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
 | `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Apple TV): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and paired TV. Never pairs |
 | `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `timeoutMs` up to 50000 |
-| `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went. A key this TV's remote doesn't have refuses the whole sequence before the first key |
+| `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV only launches); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
 | `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV; a Samsung TV and an Apple TV answer what to use instead |
@@ -517,7 +517,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    field the TV's on-screen keyboard is open for (focus it first with
    `remote_press`; a focused field in a Zapp app opens the TV's keyboard).
    Success means sent, not typed. The text never shows up in results or the
-   Agent panel. Per kind:
+   Agent panel; it crosses the local network unencrypted on an Android TV /
+   Fire TV, and on an LG TV that only offers plain `ws`. Per kind:
    - LG: with no field focused the TV takes the text silently, so check
      with `remote_screenshot`.
    - Samsung: the TV's keyboard must be open (focus the field and press
@@ -526,7 +527,7 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      has seen the field's text since connecting, and never to a password.
    - Android TV / Fire TV: printable ASCII only (other text is refused
      before anything is sent: use the TV's on-screen keyboard through
-     `remote_press`).
+     `remote_press`). `replace: true` clears up to 200 characters.
    - Apple TV: only while a text field has focus (otherwise the call says
      so). No Enter: leave out `submit` and move to the keyboard's Done key
      with `remote_press`.
@@ -548,7 +549,11 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    `<package>.<name>` id on Samsung, the bundle id on Apple TV. An Apple TV
    can't close an app: `remote_press(keys: ["HOME"])` leaves it, and the
    app's own `app` toolbox restarts it.
-7. "Busy": another call or a click in Beaver holds the TV — call again in a
+7. "It may have gone through": the request went out and the TV's answer
+   never came. Look first (`remote_screenshot`, `remote_status`'s
+   `foregroundApp`, or `beaver_status()` for the app's session); repeating
+   the call could press the key or type the text twice.
+8. "Busy": another call or a click in Beaver holds the TV — call again in a
    moment. "Runs on this Mac": that device is a simulator or a local build,
    not a TV; pass the TV's `host`. "Is iOS 18, which has no TV remote in
    Beaver": the device is no kind of TV Beaver drives; pass a TV's `host`.

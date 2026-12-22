@@ -92,7 +92,8 @@ public struct RemoteDriver: Sendable {
     // MARK: - LG
 
     /// LG webOS (D101). `urls` maps a host to its SSAP URL candidates: tests point it at a fake TV.
-    static func lg(urls: @escaping @Sendable (String) -> [URL] = { LGRemote.ssapURLs($0) }) -> RemoteDriver {
+    static func lg(urls: @escaping @Sendable (String) -> [URL] = { LGRemote.ssapURLs($0) },
+                   requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "lg", name: "LG TV", platforms: ["lg_tv"], pairing: .prompt,
             capabilities: [.keys, .text, .apps, .screenshot], keys: RemoteKey.allCases,
@@ -102,7 +103,8 @@ public struct RemoteDriver: Sendable {
                          accept: "choose Accept on the TV",
                          pairingLine: "Accept the prompt on the TV…"),
             make: { host, keys, timing in
-                LGRemote(host: host, keys: keys, urls: urls, connectTimeout: timing.ready, infoTimeout: timing.info)
+                LGRemote(host: host, keys: keys, urls: urls, connectTimeout: timing.ready, requestTimeout: requestTimeout,
+                         infoTimeout: timing.info)
             })
     }
 }

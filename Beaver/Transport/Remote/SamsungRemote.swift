@@ -10,6 +10,7 @@
 //
 
 import Foundation
+import Synchronization
 
 actor SamsungRemote: RemoteConnection {
     nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps]
@@ -180,15 +181,15 @@ actor SamsungRemote: RemoteConnection {
     func press(_ key: RemoteKey) async throws {
         try await ensureConnected(by: readyDeadline())
         try await send(Self.keyMessage(key))
-        try await settle("the key")
+        try await settle("the \(key.rawValue) key")
     }
 
     /// Waits the key gap after a send (keys sent back to back get lost on the TV), then checks the channel: the TV
-    /// acknowledges nothing, so one that dropped meanwhile may not have acted on it, and the call says it wasn't sent.
+    /// acknowledges nothing, so one that dropped meanwhile may or may not have acted on it: `.unconfirmed`.
     private func settle(_ what: String) async throws {
         let sent = channel
         try await Task.sleep(for: keyGap)
-        guard let sent, sent === channel else { throw TVRemoteError.noAnswer(what: what) }
+        guard let sent, sent === channel else { throw TVRemoteError.unconfirmed(what: what) }
     }
 
     // ponytail: design §8 Samsung 3 — `SendInputString` replacing the field, and the ime events, are seen on a 2021 TV
@@ -245,9 +246,9 @@ actor SamsungRemote: RemoteConnection {
         }
     }
 
-    func launch(_ appId: String) async throws { try await appCall("POST", appId, doing: "launching") }
+    func launch(_ appId: String) async throws { try await appCall("POST", appId, what: "the launch of \(appId)") }
 
-    func close(_ appId: String) async throws { try await appCall("DELETE", appId, doing: "closing") }
+    func close(_ appId: String) async throws { try await appCall("DELETE", appId, what: "the close of \(appId)") }
 
     func screenshot() async throws -> RemoteImage {
         throw TVRemoteError.unsupported(what: "A Samsung TV's network remote has no screenshot",
@@ -562,15 +563,15 @@ actor SamsungRemote: RemoteConnection {
 
     // ponytail: design §8 Samsung 1 — that the app calls answer without a token from this Mac (a sideloaded
     // <package>.<name> id too), and that 401/403 means "not the Developer Mode Host PC IP", are unverified on a TV.
-    private func appCall(_ method: String, _ appId: String, doing: String) async throws {
+    private func appCall(_ method: String, _ appId: String, what: String) async throws {
         guard Self.isAppId(appId) else {
             throw TVRemoteError.refused(what: "app id \"\(TVText.clean(appId))\"",
                                         text: "a Samsung app id is the store's digits or <package>.<name>, with nothing but "
                                             + "letters, digits, dots, - and _")
         }
-        let what = "\(doing) \(appId)"
         let url = endpoints.rest.appendingPathComponent("api/v2/applications").appendingPathComponent(appId)
-        let (_, status) = try await fetch(method, url, limit: Self.replyLimit, what: what, by: .now.advanced(by: requestTimeout))
+        let (_, status) = try await fetch(method, url, limit: Self.replyLimit, what: what, acts: true,
+                                          by: .now.advanced(by: requestTimeout))
         switch status {
         case 200...299: return
         case 404: throw TVRemoteError.refused(what: what, text: "no app \(appId) on this TV")
@@ -581,11 +582,12 @@ actor SamsungRemote: RemoteConnection {
     }
 
     /// One request and its body: all of it by `deadline`, and refused as soon as the body passes `limit`, counted as it
-    /// arrives. A redirect isn't followed (`SessionDelegate`): its status comes back.
-    private func fetch(_ method: String, _ url: URL, limit: Int, what: String,
+    /// arrives. A redirect isn't followed (`SessionDelegate`): its status comes back. `acts`: the request does something
+    /// on the TV, so once it was written, no answer is `.unconfirmed`; before that it is what it always was.
+    private func fetch(_ method: String, _ url: URL, limit: Int, what: String, acts: Bool = false,
                        by deadline: ContinuousClock.Instant) async throws -> (Data, Int) {
         _ = delegate.takeRejected()
-        let session = session
+        let session = session, written = WrittenRequest()
         let tooBig = TVRemoteError.refused(what: what, text: "its answer is over \(limit >> 10) KB")
         let left = ContinuousClock.now.duration(to: deadline)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
@@ -594,7 +596,7 @@ actor SamsungRemote: RemoteConnection {
         do {
             return try await withThrowingTaskGroup(of: (Data, Int)?.self) { group in
                 group.addTask { [request] in
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request, delegate: written)
                     defer { bytes.task.cancel() }
                     guard response.expectedContentLength <= Int64(limit) else { throw tooBig }
                     var data = Data()
@@ -616,14 +618,27 @@ actor SamsungRemote: RemoteConnection {
             throw error
         } catch {
             if delegate.takeRejected() { throw TVRemoteError.certificateChanged(host: host) }
+            if acts, written.value { throw TVRemoteError.unconfirmed(what: what) }
             throw Self.connectError(error, host: host)
+        }
+    }
+
+    /// Whether a request left this Mac. URLSession's errors don't say (a timeout is one error for a TV that is off and
+    /// for one that took the request); its metrics do, and they arrive before the task's error.
+    private final class WrittenRequest: NSObject, URLSessionTaskDelegate, Sendable {
+        private let written = Mutex(false)
+        var value: Bool { written.withLock { $0 } }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            if metrics.transactionMetrics.contains(where: { $0.requestStartDate != nil }) { written.withLock { $0 = true } }
         }
     }
 }
 
 extension RemoteDriver {
     /// Samsung Tizen, 2018 and newer (D104 §4). `endpoints` maps a host to its base URLs: tests point it at a fake TV.
-    static func samsung(endpoints: @escaping @Sendable (String) -> SamsungRemote.Endpoints = SamsungRemote.endpoints) -> RemoteDriver {
+    static func samsung(endpoints: @escaping @Sendable (String) -> SamsungRemote.Endpoints = SamsungRemote.endpoints,
+                        requestTimeout: Duration = .seconds(10), keyGap: Duration = .milliseconds(120)) -> RemoteDriver {
         RemoteDriver(
             id: "samsung", name: "Samsung TV", platforms: ["samsung_tv"], pairing: .prompt,
             capabilities: [.keys, .text, .apps], keys: RemoteKey.allCases, knowsForegroundApp: false,
@@ -633,6 +648,9 @@ extension RemoteDriver {
                          accept: "choose Allow on the TV (a remembered Deny is under Settings → General → External Device "
                              + "Manager → Device Connection Manager → Device List)",
                          pairingLine: "Choose Allow on the TV…"),
-            make: { host, keys, timing in SamsungRemote(host: host, keys: keys, endpoints: endpoints, timing: timing) })
+            make: { host, keys, timing in
+                SamsungRemote(host: host, keys: keys, endpoints: endpoints, timing: timing, requestTimeout: requestTimeout,
+                              keyGap: keyGap)
+            })
     }
 }

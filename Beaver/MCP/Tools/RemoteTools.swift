@@ -379,13 +379,18 @@ enum RemoteTools {
                 }
                 return before
             }
-        } catch let failure as PressFailed where failure.sent > 0 {
+        } catch let failure as PressFailed where failure.sent > 0 || isUnconfirmed(failure.error) {
             let rest = Array(sent[failure.sent...])
             let why = (failure.error as? LocalizedError)?.errorDescription ?? failure.error.localizedDescription
-            throw ToolError("Sent \(sent[..<failure.sent].joined(separator: ", ")); \(rest[0]) wasn't sent"
-                + (rest.count > 1 ? ", nor the \(rest.count - 1) key(s) after it" : "") + ": \(why) Don't repeat the keys that went. "
-                + "Example: " + (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see where it got to, then " : "")
-                + "\(example("remote_press", host, "keys: \(list(rest))")).")
+            let unconfirmed = isUnconfirmed(failure.error)
+            throw ToolError((failure.sent > 0 ? "Sent \(sent[..<failure.sent].joined(separator: ", ")); " : "")
+                + rest[0] + (unconfirmed ? " may not have arrived" : " wasn't sent")
+                + (rest.count > 1 ? ", nor the \(rest.count - 1) key(s) after it" : "") + ": \(why) "
+                + (failure.sent > 0 ? "Don't repeat the keys that went. " : "") + "Example: "
+                // The rest starts with a key that may have gone through: look before pressing anything.
+                + (unconfirmed ? check(target)
+                    : (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see where it got to, then " : "")
+                        + example("remote_press", host, "keys: \(list(rest))")) + ".")
         } catch {
             throw toolError((error as? PressFailed)?.error ?? error, host: host,
                             retry: example("remote_press", host, "keys: \(list(sent))"), lead: "Nothing was sent: ", target: target)
@@ -445,7 +450,7 @@ enum RemoteTools {
     static let type: MCPTool = MCPTool(
         name: "remote_type",
         title: "Type on a TV",
-        description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot.",
+        description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it; on Android it clears up to 200 characters); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot. The text crosses the local network unencrypted on an Android TV or Fire TV, and on an LG TV that only offers plain ws.",
         kind: .change,
         inputSchema: ToolSchema.object([
             "text": ToolSchema.string("What to type, at most 1000 characters. Never echoed back."),
@@ -483,11 +488,14 @@ enum RemoteTools {
                 return before
             }
         } catch let failure as EnterFailed {
-            let error = failure.error
+            let error = failure.error, unconfirmed = isUnconfirmed(error)
             let why = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            throw ToolError("Sent \(text.count) character(s) to \(target.label), but Enter wasn't pressed: \(why) Don't type it again. "
-                + "Example: " + (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see the field, then " : "")
-                + "\(example("remote_press", host, "keys: [\"OK\"]")).")
+            throw ToolError("Sent \(text.count) character(s) to \(target.label), "
+                + (unconfirmed ? "and Enter may not have been pressed" : "but Enter wasn't pressed") + ": \(why) Don't type it again. "
+                // With no screenshot to look at first, OK could be a second Enter.
+                + "Example: " + (unconfirmed && !target.can(.screenshot) ? check(target)
+                    : (target.can(.screenshot) ? "\(example("remote_screenshot", host)) to see the field, then " : "")
+                        + example("remote_press", host, "keys: [\"OK\"]")) + ".")
         } catch {
             throw toolError(error, host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ",
                             target: target)
@@ -543,7 +551,9 @@ enum RemoteTools {
             }
         } catch {
             throw toolError(error, host: host, retry: example("remote_app", host, "action: \"\(action)\", appId: \"\(appId)\""),
-                            target: target)
+                            target: target, check: target.knowsForegroundApp
+                                ? example("remote_status", host) + " — its foregroundApp says whether \(appId) is in front"
+                                : "beaver_status() for the app's session")
         }
         var structured: [String: JSON] = ["action": .string(action), "appId": .string(appId), "host": .string(host)]
         var ends = false
@@ -726,13 +736,23 @@ enum RemoteTools {
     /// `["DOWN","OK"]`.
     private static func list<S: Sequence<String>>(_ names: S) -> String { JSON.array(names.map(JSON.string)).text }
 
+    /// The call that shows what the TV did with something it didn't confirm.
+    private static func check(_ target: Target) -> String {
+        example(target.can(.screenshot) ? "remote_screenshot" : "remote_status", target.host)
+    }
+
+    private static func isUnconfirmed(_ error: any Error) -> Bool {
+        if case .unconfirmed? = error as? TVRemoteError { true } else { false }
+    }
+
     /// A remote's failure as what to do next, with an example call; other errors pass through.
     /// A target from a device that is no kind of TV Beaver drives is told so, instead of to pair or check that
-    /// device's address. What the remote can't do (`unsupported`) is never worth a retry.
+    /// device's address. What the remote can't do (`unsupported`) is never worth a retry. What went out and wasn't
+    /// confirmed isn't "nothing happened" (no `lead`), and is checked (`check`, or by looking at the TV), not repeated.
     private static func toolError(_ error: any Error, host: String, retry: String, lead: String = "",
-                                  target: Target? = nil) -> any Error {
+                                  target: Target, check: String? = nil) -> any Error {
         guard let error = error as? TVRemoteError else { return error }
-        if let foreign = target?.foreign {
+        if let foreign = target.foreign {
             switch error {
             case .notPaired, .noRemote, .noneAnswers, .unreachable: return ToolError("\(lead)\(foreign.text) Example: \(foreign.example).")
             default: break
@@ -744,8 +764,13 @@ enum RemoteTools {
                 + "Call again in a moment. Example: \(retry).")
         case .notPaired, .pairingTimedOut, .pairingDeclined, .certificateChanged, .keyNotKept, .wrongCode, .noPairingWaiting:
             return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_pair", host)).")
+        case .unconfirmed:
+            return ToolError("\(error.localizedDescription) Example: \(check ?? Self.check(target)).")
         case .unsupported:
-            return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_status", host)) for what this TV's remote can do.")
+            let status = example("remote_status", host)
+            return ToolError("\(lead)\(error.localizedDescription) Example: "
+                // The status call itself failing: calling it again says the same.
+                + (retry == status ? "beaver_status() for the devices connected." : "\(status) for what this TV's remote can do."))
         case .severalAnswer(_, let drivers):
             // Only a pairing or a status read probes; its call again, naming the kind.
             return ToolError("\(lead)\(error.localizedDescription) Example: "

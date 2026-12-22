@@ -38,15 +38,20 @@ actor AndroidRemote: RemoteConnection {
     private let label: String
     private let textLimit: Int
     private let screenshotLimit: Int
+    private let idleLimit: Duration
 
     private var link: ADBConnection?
+    /// When `link` last answered: past `idleLimit` it is checked before a command goes out on it.
+    private var lastUsed = ContinuousClock.now
     /// When getting ready must be done in the current hold (as `LGRemote`'s).
     private var holdReady: ContinuousClock.Instant?
 
-    /// `textLimit` and `screenshotLimit` are tests' seams.
+    /// `textLimit`, `screenshotLimit` and `idleLimit` (how long a kept connection may be idle before a command checks it)
+    /// are tests' seams.
     init(host: String, keys: any RemoteKeyStore, port: UInt16 = 5555, timing: RemoteDriver.Timing,
          requestTimeout: Duration = .seconds(10), label: String = AndroidRemote.keyLabel,
-         textLimit: Int = AndroidRemote.textLimit, screenshotLimit: Int = AndroidRemote.screenshotLimit) {
+         textLimit: Int = AndroidRemote.textLimit, screenshotLimit: Int = AndroidRemote.screenshotLimit,
+         idleLimit: Duration = .seconds(1)) {
         self.host = host
         credentials = keys
         self.port = port
@@ -55,6 +60,7 @@ actor AndroidRemote: RemoteConnection {
         self.label = label
         self.textLimit = textLimit
         self.screenshotLimit = screenshotLimit
+        self.idleLimit = idleLimit
     }
 
     // MARK: - The pure parts
@@ -112,7 +118,9 @@ actor AndroidRemote: RemoteConnection {
 
     // ponytail: design §8 item 6 — that `input text` types nothing for a character without a key is AOSP's source.
     /// `input text` for `text`, single-quoted (each `'` written `'\''`; nothing else is special inside the quotes).
-    /// `input` reads `%s` as a space and has no escape for it, so a literal `%s` is split across two commands.
+    /// `input` reads `%s` as a space and has no escape for it, so a literal `%s` is split across two commands. Every
+    /// space goes as `%s` (after a `%` too: `input` reads `%%s` as "% "): Android 5–6's `input` script splits its
+    /// arguments again, and would type only what comes before a space.
     /// Nil for "". Text with a character outside printable ASCII throws: `input` would type none of it.
     static func textCommand(_ text: String) throws -> String? {
         guard !text.isEmpty else { return nil }
@@ -124,7 +132,7 @@ actor AndroidRemote: RemoteConnection {
         }
         // NUL can't be in the text (checked above), so it marks where to split.
         return text.replacingOccurrences(of: "%s", with: "%\u{0}s").split(separator: "\u{0}")
-            .map { "input text '" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            .map { "input text '" + $0.replacingOccurrences(of: "'", with: "'\\''").replacingOccurrences(of: " ", with: "%s") + "'" }
             .joined(separator: "; ")
     }
 
@@ -175,6 +183,10 @@ actor AndroidRemote: RemoteConnection {
         guard (1...8192).contains(width), (1...8192).contains(height) else {
             throw refused("the picture claims \(width)×\(height) px; Beaver takes at most 8192 on a side")
         }
+        // A `screencap` killed mid-write leaves a good header: a whole PNG ends in an empty IEND chunk.
+        guard png.suffix(12).elementsEqual([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]) else {
+            throw refused("the picture is cut short")
+        }
         if width <= 1920, png.count <= 2 << 20 {
             return RemoteImage(data: png, mimeType: "image/png", width: width, height: height)
         }
@@ -208,7 +220,8 @@ actor AndroidRemote: RemoteConnection {
         }
         // Finished at the stream's CLSE: here a key is confirmed sent. Up to Android 11 each `input` starts a JVM
         // (0.74 s on a SHIELD); the tools stop a sequence at 45 s.
-        try quiet(try await run("input keyevent \(code)", what: "the \(key.rawValue) key"), what: "the \(key.rawValue) key")
+        let what = "the \(key.rawValue) key"
+        try check(try await run("input keyevent \(code)", what: what, acts: true), what: what)
     }
 
     /// The text is in no error: not the command, not what `input` printed (an exception may quote it).
@@ -216,12 +229,19 @@ actor AndroidRemote: RemoteConnection {
         let typing = try Self.textCommand(text)
         let command: String? = replace ? ([Self.clearCommand] + [typing].compactMap { $0 }).joined(separator: "; ") : typing
         guard let command else { return }
-        try quiet(try await run(command, what: "the text"), what: "the text", echo: false)
+        let output = try await run(command, what: "the text", acts: true,
+                                   timeout: Self.typingTimeout(requestTimeout, characters: text.count, clearing: replace))
+        do {
+            try check(output, what: "the text", echo: false)
+        } catch where command.contains("; input text ") {
+            // One part failing doesn't undo the others.
+            throw TVRemoteError.unconfirmed(what: "the text")
+        }
     }
 
     /// Like `type`'s, its error never quotes the TV: it follows a `type`, and a confused `input` may still echo the text.
     func enter() async throws {
-        try quiet(try await run(Self.enterCommand, what: "Enter"), what: "Enter", echo: false)
+        try check(try await run(Self.enterCommand, what: "Enter", acts: true), what: "Enter", echo: false)
     }
 
     func foregroundApp() async throws -> String? {
@@ -236,25 +256,33 @@ actor AndroidRemote: RemoteConnection {
     }
 
     func launch(_ appId: String) async throws {
-        try check(appId)
-        let what = "launching \(appId)"
-        for category in ["android.intent.category.LEANBACK_LAUNCHER", "android.intent.category.LAUNCHER"] {
-            let output = try await text("monkey -p \(appId) -c \(category) 1", what: what)
+        try checkId(appId)
+        let what = "the launch of \(appId)"
+        for category in ["LEANBACK_LAUNCHER", "LAUNCHER"] {
+            // ponytail: `--pct-syskeys 0` keeps monkey from aborting on a TV without physical system keys ("SYS_KEYS has
+            // no physical keys"); AOSP's source, not yet seen on a device.
+            let output = try await text("monkey -p \(appId) -c android.intent.category.\(category) --pct-syskeys 0 1", what: what, acts: true)
             if output.contains("Events injected: 1") { return }
             // A phone-style app has no TV launcher activity: try the ordinary one.
-            guard output.contains("No activities found") else { break }
+            guard output.contains("No activities found") else {
+                // Newer Androids print monkey's arguments first ("  bash arg: -p"): not the reason.
+                let said = output.split(whereSeparator: \.isNewline).filter { !$0.contains("arg: ") && !$0.contains("args: ") }.joined(separator: "\n")
+                throw TVRemoteError.refused(what: what, text: said.isEmpty ? "Android didn't say why" : TVText.clean(said))
+            }
         }
         throw TVRemoteError.refused(what: what, text: "Android found nothing to start in it; is it installed?")
     }
 
     func close(_ appId: String) async throws {
-        try check(appId)
-        try quiet(try await run("am force-stop \(appId)", what: "closing \(appId)"), what: "closing \(appId)")
+        try checkId(appId)
+        let what = "the close of \(appId)"
+        try check(try await run("am force-stop \(appId)", what: what, acts: true), what: what)
     }
 
     func screenshot() async throws -> RemoteImage {
         // Protected video comes out black (design §5.4 ⚠, with the 4K note in `image`).
-        try Self.image(png: try await run("screencap -p", what: "the screenshot", limit: screenshotLimit))
+        // `exec:` puts stderr into the same stream: one warning in it would break the PNG.
+        try Self.image(png: try await run("screencap -p 2>/dev/null", what: "the screenshot", limit: screenshotLimit))
     }
 
     /// Best-effort, as `LGRemote.info`: connecting (if it must) and the read together get `timing.info`.
@@ -282,6 +310,8 @@ actor AndroidRemote: RemoteConnection {
         guard ContinuousClock.now < deadline else { throw TVRemoteError.pairingTimedOut(host: host, driver: Self.id) }
         let stored = credentials.load(host)
         let key = try stored.flatMap(Self.key) ?? ADBKey.generate()
+        // Making a key can take a second of a busy Mac.
+        guard ContinuousClock.now < deadline else { throw TVRemoteError.pairingTimedOut(host: host, driver: Self.id) }
         let shown = try await open(key, by: min(readyDeadline(), deadline), pairUntil: deadline)
         let credential = RemoteCredential(driver: Self.id, clientKey: key.der.base64EncodedString())
         if credential != stored { credentials.save(credential, for: host) }
@@ -316,10 +346,16 @@ actor AndroidRemote: RemoteConnection {
     static let foregroundCommand = "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity'"
     static let appsCommand = "cmd package query-activities --brief -c android.intent.category.LEANBACK_LAUNCHER -a android.intent.action.MAIN"
 
+    // ponytail: guessed costs; a long text on a slow stick will show the real ones.
+    /// How long typing may take: `base`, 20 ms a character and 5 ms a clear key more, 30 s at most (D53's 60 s a call).
+    static func typingTimeout(_ base: Duration, characters: Int, clearing: Bool) -> Duration {
+        min(.seconds(30), base + .milliseconds(20 * characters + (clearing ? 5 * (clearCount + 1) : 0)))
+    }
+
     private var closedError: TVRemoteError { .unreachable(host: host, reason: "the TV closed the connection") }
 
     /// An app id that would go into a command passes `isAppId`, or nothing is sent.
-    private func check(_ appId: String) throws {
+    private func checkId(_ appId: String) throws {
         guard Self.isAppId(appId) else {
             throw TVRemoteError.refused(what: "\"\(TVText.clean(appId))\"",
                                         text: "that isn't an Android package name (letters, digits and _ in dot-separated parts, "
@@ -327,25 +363,29 @@ actor AndroidRemote: RemoteConnection {
         }
     }
 
-    // ponytail: AOSP's `input` prints nothing when it worked; check on a TV that no build prints a warning instead.
-    /// `input` and `am force-stop` print nothing when they work; anything they print is the reason they didn't.
+    // ponytail: AOSP's words for a failure; a build that fails in others reads as success.
+    /// `input` and `am force-stop` print nothing when they work, or a harmless warning (the linker's, a JVM's): only
+    /// output that names a failure is one, or a key that went would be pressed again.
     /// `echo: false` keeps it out of the error (an exception from `input text` may quote the text): the error says
     /// what failed in Beaver's words, since the tools no longer scrub typed text from a driver's errors.
-    private func quiet(_ output: Data, what: String, echo: Bool = true) throws {
+    private func check(_ output: Data, what: String, echo: Bool = true) throws {
         let said = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard said.isEmpty else { throw TVRemoteError.refused(what: what, text: echo ? said : "Android's input command failed") }
+        guard ["Error", "Exception", "sage:", "not found", "denied", "Killed"].contains(where: said.contains) else { return }
+        throw TVRemoteError.refused(what: what, text: echo ? said : "Android's input command failed")
     }
 
-    private func text(_ command: String, what: String, by: ContinuousClock.Instant? = nil) async throws -> String {
-        String(decoding: try await run(command, what: what, by: by), as: UTF8.self)
+    private func text(_ command: String, what: String, acts: Bool = false, by: ContinuousClock.Instant? = nil) async throws -> String {
+        String(decoding: try await run(command, what: what, acts: acts, by: by), as: UTF8.self)
     }
 
-    /// `command`'s output. Getting ready fits the hold's budget, the command `requestTimeout` (or `by`). A connection
-    /// that closed before the TV took the command (it dropped while idle) is opened again once; a command the TV may
-    /// have started is never sent twice.
-    private func run(_ command: String, what: String, limit: Int? = nil, by: ContinuousClock.Instant? = nil) async throws -> Data {
-        let reused = link != nil
-        try await ensureConnected(by: readyDeadline())
+    /// `command`'s output. Getting ready fits the hold's budget, the command `timeout` (`requestTimeout` by default);
+    /// both end at `by` if that is sooner. The command is sent once, whatever happens: `acts` marks one that does
+    /// something on the TV, whose failure after that is `.unconfirmed`.
+    private func run(_ command: String, what: String, acts: Bool = false, limit: Int? = nil, timeout: Duration? = nil,
+                     by: ContinuousClock.Instant? = nil) async throws -> Data {
+        let ready = min(readyDeadline(), by ?? readyDeadline())
+        await checkIdleLink(ready: ready, by: by)
+        try await ensureConnected(by: ready)
         guard let link else { throw closedError }
         let size = "exec:".utf8.count + command.utf8.count + 1
         let most = await link.maxData
@@ -353,16 +393,32 @@ actor AndroidRemote: RemoteConnection {
             throw TVRemoteError.unsupported(what: "This TV's ADB takes commands of at most \(most) bytes, and this one has \(size)",
                                             instead: "Send it in shorter parts")
         }
-        let deadline = min(by ?? .now.advanced(by: requestTimeout), ContinuousClock.now.advanced(by: requestTimeout))
+        let full = ContinuousClock.now.advanced(by: timeout ?? requestTimeout)
         do {
-            return try await link.run(command, limit: limit ?? textLimit, by: deadline)
+            let output = try await link.run(command, limit: limit ?? textLimit, by: min(by ?? full, full))
+            lastUsed = .now
+            return output
         } catch {
             self.link = nil
-            if reused, error as? ADBConnection.Failure == .closed(opened: false) {
-                return try await run(command, what: what, limit: limit, by: by)
+            guard acts, let failure = error as? ADBConnection.Failure else { throw self.failure(error, what: what) }
+            switch failure {
+            // The TV never got it, or said it wouldn't run it.
+            case .closed(sent: false), .notRun: throw self.failure(failure, what: what)
+            // A CLSE doesn't stop what `exec:` started: it may have run, or still be running.
+            default: throw TVRemoteError.unconfirmed(what: what)
             }
-            throw failure(error, what: what)
         }
+    }
+
+    /// A kept connection may have died while idle, and the TV could still act on a command sent into it whose answer
+    /// never comes: past `idleLimit` a command that does nothing goes first, and if it fails the connection is dropped
+    /// for `ensureConnected` to open again. It gets half of what is left until `ready`, so the reconnect has the rest;
+    /// 2 s at least, or a connection that is fine would be dropped late in a long sequence, whose budget is spent.
+    private func checkIdleLink(ready: ContinuousClock.Instant, by: ContinuousClock.Instant?) async {
+        let now = ContinuousClock.now
+        guard let link, lastUsed.duration(to: now) > idleLimit else { return }
+        let deadline = now.advanced(by: max(.seconds(2), now.duration(to: ready) / 2))
+        do { _ = try await link.run("true", limit: textLimit, by: min(deadline, by ?? deadline)) } catch { self.link = nil }
     }
 
     /// When getting ready must be done by: the hold's budget, or (outside a hold) one from now.
@@ -394,6 +450,7 @@ actor AndroidRemote: RemoteConnection {
             try await link.connect(by: ready)
             let shown = try await link.signIn(key, label: label, by: ready, pairUntil: pairUntil)
             self.link = link
+            lastUsed = .now
             return shown
         } catch {
             await link.close()
@@ -432,7 +489,7 @@ actor AndroidRemote: RemoteConnection {
 
 extension RemoteDriver {
     /// Android TV and Fire TV over ADB (design §5). `port` is tests' seam: a fake adbd's.
-    static func androidTV(port: UInt16 = 5555) -> RemoteDriver {
+    static func androidTV(port: UInt16 = 5555, requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: AndroidRemote.id, name: "Android TV", platforms: ["android_tv", "amazon_fire_tv"], pairing: .prompt,
             capabilities: Set(RemoteCapability.allCases), keys: RemoteKey.allCases.filter { $0 != .exit },
@@ -443,6 +500,8 @@ extension RemoteDriver {
                          accept: "choose Allow on the TV, with “Always allow from this computer” ticked "
                              + "(choosing Deny looks the same as not answering)",
                          pairingLine: "Accept “Allow USB debugging?” on the TV, with “Always allow” ticked…"),
-            make: { host, keys, timing in AndroidRemote(host: host, keys: keys, port: port, timing: timing) })
+            make: { host, keys, timing in
+                AndroidRemote(host: host, keys: keys, port: port, timing: timing, requestTimeout: requestTimeout)
+            })
     }
 }

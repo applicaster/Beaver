@@ -3745,6 +3745,16 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     key. `Next:` lines suggest `remote_screenshot` and `foregroundApp` only
     on a driver that has them, and `remote_status(apps: true)` on a TV that
     can't list returns the status with the reason instead of failing.
+  - **Sent, not confirmed.** Once a request that does something (a key,
+    text, Enter, a launch, a close) has gone out, a timeout or a drop is
+    `TVRemoteError.unconfirmed(what:)`: the TV may have done it, or still
+    be doing it (closing an ADB stream doesn't stop what it started). The
+    tools then never say "nothing was sent" and never suggest the call
+    again, only how to check; no driver sends such a request twice. What
+    failed before it went out, and an error the TV answered, read as
+    before. Instead of resending, the ADB driver checks a connection idle
+    for over 1 s with a command that does nothing, and reconnects if that
+    fails.
   - **The 45 s stop.** D101 refused a sequence planned past 45 s; a driver
     whose key takes a second (ADB on Android ≤ 11) can run past a plan that
     fits. `remote_press` now also stops a sequence that has run more than
@@ -3783,7 +3793,8 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     why it can't be driven, before any waiting.
   - Keys are `KEY_*` clicks, 120 ms apart; the TV acknowledges none, so
     the pause after each send doubles as the check that the channel is
-    still up — a key sent into a dead channel is reported as not sent.
+    still up — a key, text or Enter whose channel drops in that pause is
+    reported as unconfirmed.
   - `SendInputString` carries the field's **whole** text, so the driver
     follows the TV's keyboard events: `replace: false` works only when it
     has seen the field's text on this connection and the field isn't a
@@ -3813,7 +3824,7 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     dialog but reads a private key from another tool's file.
   - Beaver sends a fixed set of commands (`input keyevent`, `input text`,
     `dumpsys`, `cmd package`, `monkey`, `am force-stop`, `screencap -p`,
-    `getprop`). A caller's app id must match Android's package rule (no
+    `getprop`, and `true` to check an idle connection). A caller's app id must match Android's package rule (no
     shell syntax fits it) and text goes inside single quotes; anything
     else is refused before a byte is sent. Output is capped (1 MB text,
     32 MB picture) and timed.
@@ -3848,8 +3859,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
   - *Cost if wrong:* an agent can't restart the app under test through
     `remote_app` (it uses the app's own toolbox or Xcode). Closing through
     the app switcher was rejected: it closes whatever is focused there.
-- **What changed for an LG TV:** nothing on the wire, in timing or in its
-  tests. Sentences that said "LG" outside the driver now name the TV's
+- **What changed for an LG TV:** nothing on the wire or in timing, except
+  that a text, Enter, launch or close whose connection drops before the
+  reply is no longer sent again (D101 did, and could type it twice): it is
+  unconfirmed, as is one the TV never answers. Sentences that said "LG" outside the driver now name the TV's
   model or the driver ("is iOS 18; Beaver drives LG TVs only so far" →
   "…which has no TV remote in Beaver (it drives LG, Samsung, Android TV /
   Fire TV and Apple TV)"); results gain `driver`. The task-level

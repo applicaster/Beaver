@@ -389,7 +389,7 @@ struct TVRemoteTests {
             try await remote.launch("com.nope")
         }
         tv.silence("ssap://system.launcher/close")
-        await #expect(throws: TVRemoteError.noAnswer(what: "system.launcher/close")) {
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the close of com.nope")) {
             try await remote.close("com.nope")
         }
         #expect(TVRemoteError.refused(what: "system.launcher/launch", text: "app not found").localizedDescription

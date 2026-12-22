@@ -172,7 +172,8 @@ actor LGRemote: RemoteConnection {
     func type(_ text: String, replace: Bool) async throws {
         typed = text
         do {
-            _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)])
+            _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)],
+                                  acts: "the text")
         } catch {
             throw Self.hiding(text, in: error)
         }
@@ -180,7 +181,7 @@ actor LGRemote: RemoteConnection {
 
     func enter() async throws {
         defer { typed = nil }
-        do { _ = try await request("ssap://com.webos.service.ime/sendEnterKey") } catch { throw Self.hiding(typed, in: error) }
+        do { _ = try await request("ssap://com.webos.service.ime/sendEnterKey", acts: "Enter") } catch { throw Self.hiding(typed, in: error) }
     }
 
     /// The TV's own words, without the typed text in case it echoes it; Beaver's words (`what`) stay whole.
@@ -202,11 +203,11 @@ actor LGRemote: RemoteConnection {
     }
 
     func launch(_ appId: String) async throws {
-        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)])
+        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)], acts: "the launch of \(appId)")
     }
 
     func close(_ appId: String) async throws {
-        _ = try await request("ssap://system.launcher/close", ["id": .string(appId)])
+        _ = try await request("ssap://system.launcher/close", ["id": .string(appId)], acts: "the close of \(appId)")
     }
 
     // §8 item 2, seen on a webOS 4.0 TV: a 1920×1080 JPEG over http, 3–4 s; protected video not tried.
@@ -476,17 +477,17 @@ actor LGRemote: RemoteConnection {
     /// with the stored key, and the request sent again. Getting ready, the
     /// reconnect included, fits the hold's budget (and `ready`, if sooner);
     /// the reply waits `requestTimeout`, or until `replyBy` if that is sooner.
-    /// The retry is design §4.3's, and it can run a request twice: a socket that drops after the TV acted on
-    /// `insertText` or `launch` but before its reply arrived types the text, or launches, again.
-    private func request(_ uri: String, _ payload: JSON? = nil, ready: ContinuousClock.Instant? = nil,
+    /// `acts` names a request that does something on the TV ("the text"): once it went out it is never sent again,
+    /// and a reply that doesn't come is `.unconfirmed`. A read is sent again.
+    private func request(_ uri: String, _ payload: JSON? = nil, acts: String? = nil, ready: ContinuousClock.Instant? = nil,
                          replyBy: ContinuousClock.Instant? = nil) async throws -> JSON {
         let ready = min(ready ?? readyDeadline(), readyDeadline())
         do {
-            return try await requestOnce(uri, payload, ready: ready, replyBy: replyBy)
+            return try await requestOnce(uri, payload, acts: acts, ready: ready, replyBy: replyBy)
         } catch is Dropped {
             closeSockets()
             do {
-                return try await requestOnce(uri, payload, ready: ready, replyBy: replyBy)
+                return try await requestOnce(uri, payload, acts: acts, ready: ready, replyBy: replyBy)
             } catch is Dropped {
                 closeSockets()
                 throw closedError
@@ -499,7 +500,7 @@ actor LGRemote: RemoteConnection {
         do { return try await request(uri, ready: by, replyBy: by) } catch is TVRemoteError { return nil }
     }
 
-    private func requestOnce(_ uri: String, _ payload: JSON?, ready: ContinuousClock.Instant,
+    private func requestOnce(_ uri: String, _ payload: JSON?, acts: String?, ready: ContinuousClock.Instant,
                              replyBy: ContinuousClock.Instant?) async throws -> JSON {
         try await ensureConnected(by: ready)
         guard let main else { throw Dropped() }
@@ -512,7 +513,14 @@ actor LGRemote: RemoteConnection {
         try await send(.object(message), on: main)
         let what = uri.replacingOccurrences(of: "ssap://", with: "")
         let within = replyBy.map { min(requestTimeout, ContinuousClock.now.duration(to: $0)) } ?? requestTimeout
-        let reply = try await next(id, within: within, orThrow: TVRemoteError.noAnswer(what: what))
+        let unanswered = acts.map(TVRemoteError.unconfirmed(what:))
+        let reply: JSON
+        do {
+            reply = try await next(id, within: within, orThrow: unanswered ?? .noAnswer(what: what))
+        } catch let dropped as Dropped {
+            if let unanswered { throw unanswered }
+            throw dropped
+        }
         if reply["type"]?.string == "error" {
             throw TVRemoteError.refused(what: what, text: reply["error"]?.string ?? "no reason given")
         }

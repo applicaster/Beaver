@@ -167,8 +167,8 @@ actor ADBConnection {
         case unreachable(String)
         /// The deadline passed.
         case expired
-        /// The TV closed the connection; `opened`: after it took the command.
-        case closed(opened: Bool)
+        /// The TV closed the connection; `sent`: after a command's OPEN went out, so the TV may have run it.
+        case closed(sent: Bool)
         /// What the TV sent isn't ADB.
         case malformed(String)
         /// `STLS`: this port is Android 11's Wireless debugging (TLS, paired with a code).
@@ -227,7 +227,7 @@ actor ADBConnection {
                         case .ready: result = .success(())
                         // `.waiting` would retry on its own, for as long as it likes: the deadline is ours.
                         case .waiting(let error), .failed(let error): result = .failure(Self.failure(error))
-                        case .cancelled: result = .failure(Failure.closed(opened: false))
+                        case .cancelled: result = .failure(Failure.closed(sent: false))
                         default: return
                         }
                         guard resumed.withLock({ was in defer { was = true }; return !was }) else { return }
@@ -307,11 +307,12 @@ actor ADBConnection {
     func run(_ command: String, limit: Int, by deadline: ContinuousClock.Instant) async throws -> Data {
         lastStream += 1
         let local = lastStream
-        var opened = false
+        var sent = false
         do {
             return try await within(deadline) {
                 // The trailing NUL: Android 5 overwrites the last byte with one.
                 try await send(ADBPacket(command: ADBPacket.open, arg0: local, arg1: 0, payload: Data("exec:\(command)".utf8) + [0]))
+                sent = true
                 var output = Data()
                 while true {
                     let packet = try await read(limit: min(ADBPacket.maxPayload, limit - output.count), tooBig: limit)
@@ -320,10 +321,8 @@ actor ADBConnection {
                     switch packet.command {
                     case ADBPacket.okay:
                         stream = (local, packet.arg0)
-                        opened = true
                     case ADBPacket.wrte:
                         stream = (local, packet.arg0)
-                        opened = true
                         output += packet.payload
                         // Without it the TV sends no more on this stream.
                         try await send(ADBPacket(command: ADBPacket.okay, arg0: local, arg1: packet.arg0, payload: Data()))
@@ -337,7 +336,7 @@ actor ADBConnection {
                 }
             }
         } catch Failure.closed {
-            throw Failure.closed(opened: opened)
+            throw Failure.closed(sent: sent)
         }
     }
 
@@ -370,6 +369,8 @@ actor ADBConnection {
     }
 
     private func expire() {
+        // `body` returned just as the timer fired: the connection is fine, and kept.
+        guard !Task.isCancelled else { return }
         expired = true
         abandon()
     }
@@ -390,7 +391,7 @@ actor ADBConnection {
         let connection = connection
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             connection.send(content: packet.encoded, completion: .contentProcessed { error in
-                if error == nil { done.resume() } else { done.resume(throwing: Failure.closed(opened: false)) }
+                if error == nil { done.resume() } else { done.resume(throwing: Failure.closed(sent: false)) }
             })
         }
     }
@@ -415,7 +416,7 @@ actor ADBConnection {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Data, any Error>) in
                 connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, _ in
-                    if let data, data.count == count { done.resume(returning: data) } else { done.resume(throwing: Failure.closed(opened: false)) }
+                    if let data, data.count == count { done.resume(returning: data) } else { done.resume(throwing: Failure.closed(sent: false)) }
                 }
             }
         } onCancel: {

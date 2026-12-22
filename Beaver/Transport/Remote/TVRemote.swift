@@ -82,6 +82,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     /// The TV answered with an error.
     case refused(what: String, text: String)
     case noAnswer(what: String)
+    /// It went out, and whether the TV did it is unknown (no answer in time, a dropped connection): never sent again,
+    /// and never "nothing happened". `what` is "the OK key", "the text": never the text itself.
+    case unconfirmed(what: String)
     /// The remote can't do this (a whole capability, or part of one): `what` says so, `instead` what to use.
     case unsupported(what: String, instead: String)
     /// The code given isn't the one the TV showed: that pairing is over.
@@ -121,6 +124,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
             "The TV refused \(what): \(TVText.clean(text)). Check that the TV is on and showing what this needs."
         case .noAnswer(let what):
             "The TV didn't answer \(what) in time. Is it still on and on the network? Try again."
+        case .unconfirmed(let what):
+            "Beaver sent \(what), and the TV didn't confirm it: it may have gone through, wholly or in part. "
+                + "Check the TV before sending it again."
         case .unsupported(let what, let instead):
             [what, instead].map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
         case .wrongCode(let host):

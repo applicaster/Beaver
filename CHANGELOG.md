@@ -45,6 +45,13 @@ does the same for a manual release.
 ### Fixed
 - An LG TV screenshot whose picture is served over `https` no longer fails
   with a certificate error.
+- **A key, text or app launch the TV didn't confirm is no longer reported
+  as "nothing was sent".** When the request went out and the TV's answer
+  never came (a timeout, a dropped connection), `remote_type`,
+  `remote_press` and `remote_app` used to say nothing happened and suggest
+  repeating the call, which could type the text or press the key twice.
+  They now say it may have gone through and to check the TV first. This was
+  true of LG TVs since 4.26.0.
 
 ## [4.27.0] - 2026-12-12
 
