@@ -10,10 +10,7 @@ struct WSServerErrorTests {
 
     private func listening(port: UInt16, handshakeTimeout: Duration = .seconds(10)) async throws -> WSServer {
         let server = WSServer(port: port, handshakeTimeout: handshakeTimeout)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        try await server.startListening()
         return server
     }
 
@@ -40,8 +37,7 @@ struct WSServerErrorTests {
     @Test("A connection that fails before the handshake leaves the listener's state alone and is recorded")
     func failedConnectionIsNotAListenerFailure() async throws {
         let server = try await listening(port: 19_500)
-        let raw = NWConnection(host: "127.0.0.1", port: 19_500, using: .tcp)
-        raw.start(queue: .global())
+        let raw = try await connect(toLocalPort: 19_500)
         raw.send(content: Data("not a websocket upgrade\r\n\r\n".utf8), completion: .idempotent)
 
         #expect(await eventually { await !server.recentProblems.isEmpty })
@@ -105,8 +101,7 @@ struct WSServerErrorTests {
     @Test("A connection that never finishes the WebSocket upgrade is closed and recorded")
     func unfinishedUpgradeIsClosed() async throws {
         let server = try await listening(port: 19_503, handshakeTimeout: .milliseconds(300))
-        let raw = NWConnection(host: "127.0.0.1", port: 19_503, using: .tcp)
-        raw.start(queue: .global())
+        let raw = try await connect(toLocalPort: 19_503)
         // TCP only: no upgrade request.
         #expect(await eventually {
             await server.recentProblems.contains { $0.reason.contains("didn't finish the WebSocket handshake") }

@@ -9,7 +9,7 @@ import Foundation
 // Serialized: all three bind the same port, and in parallel they block
 // each other — a rebind or a "stays stopped" assertion can then pass or
 // fail for a reason that has nothing to do with the code under test.
-@Suite("WSServer rebind", .serialized)
+@Suite("WSServer rebind", .serialized, .timeLimit(.minutes(1)))
 struct WSServerRebindTests {
 
     /// Away from 9080 so a running Beaver doesn't take part in the test.
