@@ -1,3 +1,4 @@
+import Testing
 import Foundation
 import Network
 @testable import BeaverCore
@@ -74,33 +75,36 @@ extension WSServer {
 
 /// A TCP connection to a port on this Mac, connected.
 ///
-/// On a busy Mac a new connection now and then gets "Address already in
-/// use": macOS hands out local ports in sequence from a range of 16 384 and
-/// a closed connection keeps its port for 30 s, so several test runs at once
-/// (one makes over a thousand connections) run the range short.
-/// Network.framework then waits for the network to change, which loopback
-/// never does, and whoever awaits that connection waits for good. A new
-/// connection gets another port.
+/// It asks for a local port of its own. Left to itself, Network.framework
+/// remembers the connections a process accepted: when a listener here served
+/// a client from port Q and hung up first, and a later listener is given
+/// port Q, a plain `NWConnection` from this process to Q is sent out from
+/// the first listener's port. That pair of ports is still closing (30 s), so
+/// macOS answers "Address already in use" and the connection waits for a
+/// network change that loopback never has. It happens once in some twenty
+/// runs, when the ports the system gives listeners catch up with the ports
+/// it gave clients, and it used to hang the run. `URLSession`, a BSD socket
+/// and other processes are not affected.
 func connect(toLocalPort port: UInt16) async throws -> NWConnection {
-    var problems: [String] = []
-    for _ in 1...5 {
-        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        let problem: String? = try await callback("No connection to 127.0.0.1:\(port): \(connection.state)") { done in
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: done(nil)
-                case .waiting(let error), .failed(let error): done("\(error)")
-                default: break
-                }
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: parameters)
+    let problem: String? = try await callback("No connection to 127.0.0.1:\(port): \(connection.state)") { done in
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: done(nil)
+            case .waiting(let error), .failed(let error): done("\(error)")
+            default: break
             }
-            connection.start(queue: .global())
         }
-        connection.stateUpdateHandler = nil
-        guard let problem else { return connection }
-        connection.cancel()
-        problems.append(problem)
+        connection.start(queue: .global())
     }
-    throw NeverCame(description: "No connection to 127.0.0.1:\(port): \(problems.joined(separator: "; "))")
+    connection.stateUpdateHandler = nil
+    if let problem {
+        connection.cancel()
+        throw NeverCame(description: "No connection to 127.0.0.1:\(port): \(problem)")
+    }
+    return connection
 }
 
 extension NWConnection {
@@ -113,5 +117,52 @@ extension NWConnection {
         }
         if let error { throw error }
         return data ?? Data()
+    }
+}
+
+@Suite("Test clients", .timeLimit(.minutes(1)))
+struct TestClientTests {
+    private func listener(on port: NWEndpoint.Port = .any) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+        return try NWListener(using: parameters)
+    }
+
+    @Test("A test client reaches a listener on a port that was a client's a moment ago")
+    func portThatWasAClients() async throws {
+        // A listener that hangs up first, as the MCP listener does after its reply.
+        let first = try listener()
+        first.newConnectionHandler = { connection in
+            connection.stateUpdateHandler = { if case .ready = $0 { connection.cancel() } }
+            connection.start(queue: .global())
+        }
+        try await first.startListening(as: "The first listener", on: .global())
+        defer { first.cancel() }
+
+        let client = try await connect(toLocalPort: first.port!.rawValue)
+        guard case .hostPort(_, let port)? = client.currentPath?.localEndpoint, port != .any else {
+            throw NeverCame(description: "The client has no local port")
+        }
+        _ = try? await client.read("The first listener didn't hang up")
+        client.cancel()
+
+        // A second listener gets the port the client had, once the client's socket is closed.
+        var second: NWListener?
+        var problem = ""
+        for _ in 0..<50 where second == nil {
+            let candidate = try listener(on: port)
+            candidate.newConnectionHandler = { $0.start(queue: .global()) }
+            do {
+                try await candidate.startListening(as: "The second listener", on: .global())
+                second = candidate
+            } catch {
+                problem = "\(error)"
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        guard let second else { throw NeverCame(description: "Port \(port) didn't come free: \(problem)") }
+        defer { second.cancel() }
+
+        try await connect(toLocalPort: port.rawValue).cancel()
     }
 }

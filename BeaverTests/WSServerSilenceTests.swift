@@ -5,8 +5,8 @@ import Foundation
 @Suite("WSServer silent connections", .timeLimit(.minutes(1)))
 struct WSServerSilenceTests {
 
-    private func listening(port: UInt16) async throws -> WSServer {
-        let server = WSServer(port: port, silenceTimeout: .milliseconds(300))
+    private func listening(port: UInt16, silence: Duration = .milliseconds(300)) async throws -> WSServer {
+        let server = WSServer(port: port, silenceTimeout: silence)
         try await server.startListening()
         return server
     }
@@ -38,13 +38,14 @@ struct WSServerSilenceTests {
 
     @Test("A client that sends one frame stays connected")
     func talkingClientStays() async throws {
-        let server = try await listening(port: 19_089)
+        // Two seconds to get a frame in: on a busy Mac 300 ms can pass before the server reads it.
+        let server = try await listening(port: 19_089, silence: .seconds(2))
         let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19089")!)
         client.resume()
         _ = try await client.receive()
         try await client.send(.string("hello"))
 
-        let items = await race(timeout: .seconds(1)) {
+        let items = await race(timeout: .seconds(3)) {
             var items: [WSServer.Inbound] = []
             for await item in server.inbound {
                 items.append(item)

@@ -98,9 +98,14 @@ struct MCPHTTPListenerTests {
         async let second: UInt16? = try? await listener.start(port: 0)
         let ports = [await first, await second].compactMap { $0 }
         defer { Task { await listener.stop() } }
-        #expect(ports.count == 1)
-        let (status, _) = try await post(ports[0], "{}")
-        #expect(status == 200)
+        // Overlapping, one start is told it lost. On a busy Mac the first can
+        // be done before the second begins: the second then replaces it, as
+        // any later start does, and both return a port. Either way one
+        // listener answers, and only one.
+        #expect((1...2).contains(ports.count), "\(ports)")
+        var answering = 0
+        for port in ports where (try? await post(port, "{}"))?.0 == 200 { answering += 1 }
+        #expect(answering == 1, "\(ports)")
     }
 
     @Test("Review focus: three overlapping starts never leak a listener nothing can reach")
