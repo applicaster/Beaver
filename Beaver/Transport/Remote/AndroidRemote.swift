@@ -276,10 +276,11 @@ actor AndroidRemote: RemoteConnection {
     }
 
     /// The text is in no error: not the command, not what `input` printed (an exception may quote it).
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         let typing = try Self.textCommand(text)
         let command: String? = replace ? ([Self.clearCommand] + [typing].compactMap { $0 }).joined(separator: "; ") : typing
-        guard let command else { return }
+        guard let command else { return nil }
         let output = try await run(command, what: "the text", acts: true,
                                    timeout: Self.typingTimeout(requestTimeout, characters: text.count, clearing: replace))
         do {
@@ -288,6 +289,7 @@ actor AndroidRemote: RemoteConnection {
             // One part failing doesn't undo the others.
             throw TVRemoteError.unconfirmed(what: "the text")
         }
+        return nil
     }
 
     func erase(_ count: Int) async throws {
@@ -313,14 +315,15 @@ actor AndroidRemote: RemoteConnection {
         return Self.launchable(in: try await text("pm list packages -3", what: "the app list"))
     }
 
-    func launch(_ appId: String) async throws {
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
         try checkId(appId)
         let what = TVRemoteError.launch(of: appId)
         for category in ["LEANBACK_LAUNCHER", "LAUNCHER"] {
             // ponytail: `--pct-syskeys 0` keeps monkey from aborting on a TV without physical system keys ("SYS_KEYS has
             // no physical keys"); AOSP's source, not yet seen on a device.
             let output = try await text("monkey -p \(appId) -c android.intent.category.\(category) --pct-syskeys 0 1", what: what, acts: true)
-            if output.contains("Events injected: 1") { return }
+            if output.contains("Events injected: 1") { return nil }
             // A phone-style app has no TV launcher activity: try the ordinary one.
             guard output.contains("No activities found") else {
                 // Newer Androids print monkey's arguments first ("  bash arg: -p"): not the reason.

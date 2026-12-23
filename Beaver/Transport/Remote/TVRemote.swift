@@ -47,6 +47,17 @@ public enum LongPress: Sendable, Equatable {
     case timedByTV(system: String)
 }
 
+/// What a TV showed after a launch it answers nothing to (D107).
+public struct LaunchSeen: Sendable, Equatable {
+    /// The app asked for came to the front; for a link, any other app did.
+    public var confirmed: Bool
+    /// The app in front at the end, as the TV names it, and whether it is another than before.
+    public var foreground: String?
+    public var changed: Bool
+    /// Why it may not have worked, and what to do instead.
+    public var hint: String
+}
+
 public struct RemoteApp: Sendable, Equatable {
     public var id: String
     public var title: String
@@ -251,8 +262,10 @@ public protocol TVRemote: Sendable {
     /// Down, `time`, up (D109), or the TV's own long press. Cancelling lets go at once where the remote can; the key is up
     /// again when this returns or throws, or the error says that it may not be (`mayBeDown`). `KeyHold` limits the time.
     func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress
-    /// Into the field the TV's on-screen keyboard is open for.
-    func type(_ text: String, replace: Bool) async throws
+    /// Into the field the TV's on-screen keyboard is open for. True: the TV showed the text in its field; false: it can
+    /// say so and didn't (D107); nil: this kind of TV never says.
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool?
     /// Takes the last `count` characters off that field (D105: the person's Backspace).
     /// `unsupported` when the TV only takes a field's whole text and Beaver can't see what it holds.
     func erase(_ count: Int) async throws
@@ -260,7 +273,9 @@ public protocol TVRemote: Sendable {
     func enter() async throws
     func foregroundApp() async throws -> String?
     func apps() async throws -> [RemoteApp]
-    func launch(_ appId: String) async throws
+    /// Nil when the TV answers that it took the request, and that is all there is.
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen?
     func close(_ appId: String) async throws
     func screenshot() async throws -> RemoteImage
     /// Tells the TV to turn off, and only that (D108): a command that could turn it on is sent once the TV says it is on.

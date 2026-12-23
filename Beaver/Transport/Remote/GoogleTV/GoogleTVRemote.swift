@@ -38,6 +38,8 @@ actor GoogleTVRemote: RemoteConnection {
         /// How long the TV gets to say what follows from what just happened: the focused field once it is ready, the
         /// field's new state after keys, the end of a connection it had closed.
         var settle: Duration = .milliseconds(300)
+        /// How long a launch gets to bring another app to the front.
+        var launchWatch: Duration = .seconds(4)
         var requestTimeout: Duration = .seconds(10)
         var silence: Duration = GoogleTVSession.silence
         /// Beaver's identity for a TV being paired. Making one takes up to a second of CPU.
@@ -154,15 +156,17 @@ actor GoogleTVRemote: RemoteConnection {
     }
 
     /// The text goes in at the cursor, through the TV's remote keyboard; clearing the field first is keys, as with ADB.
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         guard text.utf16.count <= Self.textLimit else {
             throw TVRemoteError.unsupported(what: "The text is too long for a Google TV's remote", instead: "Type it in parts")
         }
-        guard replace || !text.isEmpty else { return }
+        guard replace || !text.isEmpty else { return nil }
         var needs: GoogleTVWire.Features = []
         if replace { needs.insert(.key) }
         if !text.isEmpty { needs.insert(.ime) }
-        let confirmed = try await act("the text", needs) { session in
+        // Nil: it may have got lost.
+        let held: Bool? = try await act("the text", needs) { session in
             // Its field, not only its app: the two may come apart.
             if await !session.namesField { await self.settleFirst(session) }
             if replace {
@@ -172,13 +176,20 @@ actor GoogleTVRemote: RemoteConnection {
                 // field is empty by now, and a cancellation would read as "nothing happened".
                 try? await Task.sleep(for: self.setup.settle)
             }
-            guard !text.isEmpty else { return await session.isOpen }
+            guard !text.isEmpty else { return await session.isOpen ? false : nil }
             let named = try await session.insert(text)
-            // A socket the TV has closed takes a write all the same; the close shows a moment later.
+            // A socket the TV has closed takes a write all the same; the close shows a moment later. And the TV may tell
+            // what the field holds now.
             try? await Task.sleep(for: self.setup.settle)
-            return await session.isOpen && named
+            guard await session.isOpen else { return nil }
+            return switch await session.holds(text) {
+            case true?: true
+            case false?: nil
+            case nil: named ? false : nil
+            }
         }
-        guard confirmed else { throw TVRemoteError.unconfirmed(what: "the text") }
+        guard let held else { throw TVRemoteError.unconfirmed(what: "the text") }
+        return held
     }
 
     func erase(_ count: Int) async throws {
@@ -196,14 +207,37 @@ actor GoogleTVRemote: RemoteConnection {
         return await session.app
     }
 
-    /// A package that isn't installed opens its store page: the TV says nothing either way.
-    func launch(_ appId: String) async throws {
+    /// The TV answers nothing, so what it names in front afterwards is all there is to say. By package it goes through the
+    /// Play Store, which opens many apps no more (D107); one that isn't installed opens its store page.
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
         guard let link = Self.link(for: appId) else {
             throw TVRemoteError.refused(what: "\"\(TVText.clean(appId))\"",
                                         text: "that is neither an Android package name (e.g. com.example.app) nor a link "
                                             + "(e.g. https://example.com/show/1), so Beaver sent nothing")
         }
-        try await act(TVRemoteError.launch(of: TVText.clean(appId)), .appLink) { try await $0.launch(link) }
+        let before = try await foregroundApp(), what = TVRemoteError.launch(of: TVText.clean(appId))
+        return try await act(what, .appLink) { session in
+            try await session.launch(link)
+            return try await self.watch(session, for: appId, inFront: before)
+        }
+    }
+
+    private func watch(_ session: GoogleTVSession, for appId: String, inFront before: String?) async throws -> LaunchSeen {
+        let package = AndroidRemote.isAppId(appId), end = ContinuousClock.now.advanced(by: setup.launchWatch)
+        while true {
+            let app = await session.app, confirmed = package ? app == appId : app != before
+            // A call cancelled meanwhile only waits less: the launch is out.
+            if confirmed || .now >= end || Task.isCancelled {
+                return LaunchSeen(confirmed: confirmed, foreground: app, changed: app != before, hint: package
+                    ? "The Play Store no longer opens many apps by package name. Launch a link the app handles instead (for a Zapp "
+                        + "app its own scheme: scheme_build makes one), or pair the TV as Android TV, whose launch by package works: on "
+                        + "the TV turn on Developer options → Network debugging, then remote_pair(driver: \"\(AndroidRemote.id)\")"
+                    : "Maybe no app on the TV handles this link, or the app in front took it")
+            }
+            guard await session.isOpen else { throw GoogleTVLink.Failure.closed }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     func apps() async throws -> [RemoteApp] { throw Self.needsADB("can't list the apps") }

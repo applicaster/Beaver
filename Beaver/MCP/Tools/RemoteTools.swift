@@ -551,7 +551,7 @@ enum RemoteTools {
     static let type: MCPTool = MCPTool(
         name: "remote_type",
         title: "Type on a TV",
-        description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it; on Android it clears up to 200 characters); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot. The text crosses the local network unencrypted on an Android TV or Fire TV, and on an LG TV that only offers plain ws.",
+        description: "Use to type into the field the TV's on-screen keyboard is open for (focus a text field first, e.g. with remote_press): a search, a sign-in. The text never shows up in results or in Beaver's Agent panel, so a test password stays out of them. replace: true replaces what the field holds (text \"\" clears it; on Android it clears up to 200 characters); submit: true then presses the keyboard's Enter. Text reaches the field only while the TV's own keyboard is open; with no field focused the TV takes the text silently, so success means sent, not typed: check with remote_screenshot. A Google TV can say what its field holds: confirmedByTV. The text crosses the local network unencrypted on an Android TV or Fire TV, and on an LG TV that only offers plain ws.",
         kind: .change,
         inputSchema: ToolSchema.object([
             "text": ToolSchema.string("What to type, at most 1000 characters (16 KB). Never echoed back."),
@@ -589,15 +589,15 @@ enum RemoteTools {
                 instead: "Type without submit, then move to the on-screen keyboard's Done key with remote_press and press OK"),
                 host: host, retry: example("remote_type", host, "text: \"…\""), lead: "Nothing was typed: ", target: target)
         }
-        let before: Int64?
+        let before: Int64?, confirmed: Bool?
         do {
-            before = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
+            (before, confirmed) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
                 // Read once the TV is held, right before the text: earlier events weren't caused by it.
                 let before = try await latestEventId(target, ctx)
-                try await remote.type(text, replace: replace)
-                guard submit else { return before }
+                let confirmed = try await remote.type(text, replace: replace)
+                guard submit else { return (before, confirmed) }
                 do { try await remote.enter() } catch { throw EnterFailed(error: error) }
-                return before
+                return (before, confirmed)
             }
         } catch let failure as EnterFailed {
             let error = failure.error, unconfirmed = isUnconfirmed(error)
@@ -616,14 +616,20 @@ enum RemoteTools {
                                           "host": .string(host)]
         var next = target.can(.screenshot) ? [example("remote_screenshot", host)
             + " to check the field: this means sent, not typed (with no field focused the TV takes the text silently)"] : []
+        if let confirmed {
+            structured["confirmedByTV"] = .bool(confirmed)
+            if !confirmed { next.append("ask the user what the field shows before sending the text again") }
+        }
         if let session = target.session, let before {
             structured["sessionId"] = JSON(session.id)
             structured["afterId"] = JSON(before)
             next.append("logs_wait(sessionId: \(session.id), afterId: \(before), timeoutMs: 15000) for what the app logs")
         }
         return ToolResult(
-            summary: "Typed \(text.count) character(s) on \(target.label)" + (replace ? ", replacing the field" : "")
-                + (submit ? ", then pressed the keyboard's Enter" : "") + ".",
+            summary: (confirmed == false ? "Sent \(text.count) character(s) to " : "Typed \(text.count) character(s) on ") + target.label
+                + (replace ? ", replacing the field" : "") + (submit ? ", then pressed the keyboard's Enter" : "") + "."
+                + (confirmed == false ? " The TV didn't confirm that the field took it: another remote connected to the same TV (a "
+                    + "phone) can hold its keyboard." : ""),
             structured: .object(structured),
             next: next,
             sessionId: target.session?.id
@@ -637,11 +643,11 @@ enum RemoteTools {
     static let app: MCPTool = MCPTool(
         name: "remote_app",
         title: "Launch or close a TV app",
-        description: "Use to launch or close an app on the TV, e.g. to restart the app under test (close, then launch). appId defaults to the app of the session on that TV; with only host, remote_status(host: …, apps: true) lists the ids. Closing the session's app ends its session (not an error); after a launch, beaver_status() shows the new one once the app connects.",
+        description: "Use to launch or close an app on the TV, e.g. to restart the app under test (close, then launch). appId defaults to the app of the session on that TV; with only host, remote_status(host: …, apps: true) lists the ids. Success is the TV's word for having taken the request; a Google TV gives none, so Beaver watches it for a few seconds and confirmed says whether the app came to the front. Closing the session's app ends its session (not an error); after a launch, beaver_status() shows the new one once the app connects.",
         kind: .change,
         inputSchema: ToolSchema.object([
             "action": ToolSchema.string("What to do.", oneOf: ["launch", "close"]),
-            "appId": ToolSchema.string("The TV app's id, e.g. \"com.example.app\". Default: the app of the session on that TV (its appPackage)."),
+            "appId": ToolSchema.string("The TV app's id, e.g. \"com.example.app\"; on a Google TV (googletv) rather a link the app handles, e.g. \"myapp://open\". Default: the app of the session on that TV (its appPackage)."),
             "host": hostSchema,
             "deviceId": ToolSchema.deviceId,
         ], required: ["action"])
@@ -657,9 +663,12 @@ enum RemoteTools {
             throw ToolError("No appId, and no app session comes from the TV at \(host) to take it from. "
                 + "remote_status lists the installed apps' ids. Example: \(example("remote_status", host, "apps: true")).")
         }
+        let seen: LaunchSeen?
         do {
-            try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
-                if action == "launch" { try await remote.launch(appId) } else { try await remote.close(appId) }
+            seen = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
+                if action == "launch" { return try await remote.launch(appId) }
+                try await remote.close(appId)
+                return nil
             }
         } catch {
             throw toolError(error, host: host, retry: example("remote_app", host, "action: \"\(action)\", appId: \"\(appId)\""),
@@ -676,15 +685,30 @@ enum RemoteTools {
             ends = action == "close"
         }
         structured["sessionEnds"] = .bool(ends)
+        if let seen {
+            structured["confirmed"] = .bool(seen.confirmed)
+            structured["foreground"] = JSON(seen.foreground)
+            if !seen.confirmed {
+                let front = seen.foreground.map { $0 + (seen.changed ? " came to the front instead" : " is still in front") }
+                    ?? "the TV names no app in front"
+                return ToolResult(
+                    summary: "Sent the launch of \(appId) to \(target.label), but \(front). \(seen.hint).",
+                    structured: .object(structured),
+                    next: [example("remote_app", host, "action: \"launch\", appId: \"<a link the app handles>\""),
+                           example("remote_status", host) + " for what is in front now"],
+                    sessionId: target.session?.id
+                )
+            }
+        }
         let summary = action == "launch"
-            ? "Launched \(appId) on \(target.label)."
+            ? "Launched \(appId) on \(target.label)" + (seen?.foreground.map { ": \($0) is in front." } ?? ".")
             : "Closed \(appId) on \(target.label)" + (target.session.map { ends ? "; its session #\($0.id) ends." : "." } ?? ".")
         return ToolResult(
             summary: summary,
             structured: .object(structured),
             next: action == "launch"
                 // The TV's answer isn't proof the app is on screen: an id that never came to the front still succeeded.
-                ? (target.knowsForegroundApp ? [example("remote_status", host) + " — its foregroundApp says whether \(appId) "
+                ? (target.knowsForegroundApp && seen == nil ? [example("remote_status", host) + " — its foregroundApp says whether \(appId) "
                        + "came to the front; the TV's answer only says it took the request"] : [])
                    + (target.can(.screenshot) ? [example("remote_screenshot", host)] : [])
                    + ["beaver_status() in a few seconds for its new session, once the app connects"]

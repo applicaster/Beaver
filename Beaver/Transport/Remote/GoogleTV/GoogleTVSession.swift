@@ -39,6 +39,8 @@ actor GoogleTVSession {
     private var hasCounter = false, hasFieldCounter = false
     /// What the focused field holds. Nil once it may hold something else: Beaver changed it, or the TV says it changed.
     private var fieldText: String?
+    /// The text the TV last told of since Beaver sent something, and what the field held before the last `insert`.
+    private var said: String?, before: String?
 
     init(_ link: GoogleTVLink, silence: Duration, requestTimeout: Duration) {
         self.link = link
@@ -94,17 +96,23 @@ actor GoogleTVSession {
             fieldCounter = field?.counter ?? 0
             hasFieldCounter = fieldCounter != 0
             fieldText = hasFieldCounter ? field?.text : nil
+            hear(field?.text)
         case .keyboard(let field):
             guard let field else { break }
             (fieldCounter, hasFieldCounter, fieldText) = (field.counter, true, field.text)
-        case .edit(let counter, let fieldCounter):
+            hear(field.text)
+        case .edit(let counter, let fieldCounter, let text):
             if !hasCounter { self.counter = counter }
             if !hasFieldCounter { self.fieldCounter = fieldCounter }
             fieldText = nil
+            hear(text)
         case .other: break
         }
         return nil
     }
+
+    /// An empty text counts as not said, as for `backspaces`.
+    private func hear(_ text: String?) { if let text, !text.isEmpty { said = text } }
 
     // MARK: - Sent, never acknowledged
 
@@ -125,13 +133,19 @@ actor GoogleTVSession {
     /// Into the field the TV last named; false when it named none.
     func insert(_ text: String) async throws -> Bool {
         let named = namesField
+        before = fieldText
         try await send([GoogleTVWire.insert(text, counter: counter, fieldCounter: fieldCounter)])
         return named
     }
 
+    // ponytail: a field that shows its text as dots, cuts it or changes it reads as one that doesn't hold it. Whether a TV
+    // tells of its field after an insert at all is not known (D107).
+    /// Whether the text of the last `insert` is in the field, as the TV told since; nil when it told nothing.
+    func holds(_ text: String) -> Bool? { said.map { $0 != before && $0.contains(text) } }
+
     private func send(_ messages: [Data]) async throws {
         // Any key can type (a digit, OK on the on-screen keyboard).
-        fieldText = nil
+        (fieldText, said) = (nil, nil)
         active = .now
         try await link.send(messages, by: .now.advanced(by: requestTimeout))
     }

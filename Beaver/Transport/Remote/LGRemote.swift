@@ -258,7 +258,8 @@ actor LGRemote: RemoteConnection {
 
     // §8 item 1, seen on a webOS 4.0 TV: a focused <input> opens the TV's keyboard and the text lands there; with
     // no field focused the TV accepts the text silently, so success means sent, not typed.
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         typed = text
         do {
             _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)],
@@ -266,6 +267,7 @@ actor LGRemote: RemoteConnection {
         } catch {
             throw Self.hiding(text, in: error)
         }
+        return nil
     }
 
     // ponytail: `deleteCharacters` is aiowebostv's and bscpylgtv's; it worked on an LG 32SQ780S-WY (webOS 7.0,
@@ -301,8 +303,10 @@ actor LGRemote: RemoteConnection {
         }
     }
 
-    func launch(_ appId: String) async throws {
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
         _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)], acts: TVRemoteError.launch(of: appId))
+        return nil
     }
 
     func close(_ appId: String) async throws {

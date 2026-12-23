@@ -85,7 +85,8 @@ enum GoogleTVWire {
         case app(package: String, counter: Int, field: Field?)
         /// A text field got focus; nil when the message doesn't describe it.
         case keyboard(Field?)
-        case edit(counter: Int, fieldCounter: Int)
+        /// `text`: what the edit puts into the field, or all it holds then; "" when it doesn't say.
+        case edit(counter: Int, fieldCounter: Int, text: String = "")
         /// Read and left alone: the volume (50), an error (3), and whatever Beaver doesn't know.
         // ponytail: the volume's level is here for the taking once Beaver has an API for it (D107, Later).
         case other
@@ -103,7 +104,9 @@ enum GoogleTVWire {
             return .app(package: app?.string(12) ?? "", counter: app?.number(1) ?? 0, field: try inject.message(2).map(field))
         }
         if let show = try message.message(22) { return .keyboard(try show.message(2).map(field)) }
-        if let edit = try message.message(21) { return .edit(counter: edit.number(1), fieldCounter: edit.number(2)) }
+        if let edit = try message.message(21) {
+            return .edit(counter: edit.number(1), fieldCounter: edit.number(2), text: (try? edit.message(3)?.message(2)?.string(3)) ?? "")
+        }
         if let start = try message.message(40) { return .start(on: start.number(1) != 0) }
         if let ping = try message.message(8) { return .ping(ping.number(1)) }
         return .other

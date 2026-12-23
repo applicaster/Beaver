@@ -229,7 +229,8 @@ actor SamsungRemote: RemoteConnection {
 
     // ponytail: design §8 Samsung 3 — `SendInputString` replacing the field is seen on a 2021 TV and a 2018 one (Tizen 4,
     // which took a string silently with no keyboard open: D104); the ime events on the 2021 TV only. Check Tizen 6.5.
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         try await ensureConnected(by: readyDeadline())
         let whole: String
         switch keyboard {
@@ -257,13 +258,15 @@ actor SamsungRemote: RemoteConnection {
             if !secret { unechoed = unechoed.suffix(31) + [whole] }  // Some TV may echo nothing.
         }
         try await settle("the text")
+        return nil
     }
 
     func erase(_ count: Int) async throws {
         try await ensureConnected(by: readyDeadline())
         guard case .open(let field?, secret: false) = keyboard else {
             // No keyboard, or a field Beaver can't see: adding nothing to it fails the same way, in the same words.
-            return try await type("", replace: false)
+            try await type("", replace: false)
+            return
         }
         try await type(String(field.dropLast(count)), replace: true)
     }
@@ -293,7 +296,11 @@ actor SamsungRemote: RemoteConnection {
         }
     }
 
-    func launch(_ appId: String) async throws { try await appCall("POST", appId, what: TVRemoteError.launch(of: appId)) }
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
+        try await appCall("POST", appId, what: TVRemoteError.launch(of: appId))
+        return nil
+    }
 
     func close(_ appId: String) async throws { try await appCall("DELETE", appId, what: "the close of \(appId)") }
 

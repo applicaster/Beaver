@@ -57,6 +57,7 @@ struct GoogleTVWireTests {
             ("b201081206080912026869", .keyboard(.init(counter: 9, text: "hi"))),
             ("b20100", .keyboard(nil)),
             ("aa010408051007", .edit(counter: 5, fieldCounter: 7)),
+            ("aa010c080510071a0612041a026869", .edit(counter: 5, fieldCounter: 7, text: "hi")),
             ("92030408641032", .other), ("1a020801", .other), ("", .other),
         ] {
             #expect(try GoogleTVWire.message(Data(testHex: sent)) == expected, "\(sent)")

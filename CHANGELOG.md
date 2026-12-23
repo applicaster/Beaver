@@ -110,12 +110,19 @@ does the same for a manual release.
   Google TV phone app uses: no Developer options, no debugging. The TV
   shows a 6-character code (0-9 and A-F); type it into the strip or the TV
   Remote window. A mistyped code is caught on the Mac and can be typed
-  again. Keys, text into the focused field, launching an app by package
-  name or by link, and which app is in front. No screenshot, no app list
-  and it can't close an app: the ADB remote above has those. When a TV
+  again. Keys, text into the focused field, launching an app by a link it
+  handles, and which app is in front. A launch by package name goes
+  through the Play Store, which no longer opens many apps that way. No
+  screenshot, no app list and it can't close an app: the ADB remote above
+  has those, and its launch by package name works. When a TV
   answers both ways Beaver uses ADB; `driver: "googletv"`, or the kind in
   **Add TV…**, chooses this one. A TV holds one pairing: pairing it the
-  other way replaces the first. Checked against a simulated TV only.
+  other way replaces the first.
+  - Agents: `remote_app` watches this TV for a few seconds after a launch
+    and says which app is in front (`confirmed`, `foreground`): "Launched"
+    only when the TV showed it. `remote_type` says "Typed" only when the TV
+    showed the text in its field (`confirmedByTV`), otherwise that the text
+    was sent and not confirmed.
 
 ### Changed
 - **Quick clicks on the TV remote are no longer lost.** Up to five keys

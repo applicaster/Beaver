@@ -244,7 +244,8 @@ actor AppleTVRemote: RemoteConnection {
     }
 
     // ponytail: design §8 Apple TV 5 — the text session (`_tiStart`'s archive, `_tiC` clear then insert) on tvOS 26/27.
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         guard text.utf16.count <= Self.textLimit else {
             throw TVRemoteError.unsupported(what: "The text is too long for an Apple TV's remote", instead: "Type it in parts")
         }
@@ -277,6 +278,7 @@ actor AppleTVRemote: RemoteConnection {
             self.link = nil
             throw unconfirmed
         }
+        return nil
     }
 
     /// The text session inserts and clears, nothing in between.
@@ -310,9 +312,11 @@ actor AppleTVRemote: RemoteConnection {
         return Array(apps.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.prefix(Self.appsLimit))
     }
 
-    func launch(_ appId: String) async throws {
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
         try await ensureConnected(by: readyDeadline())
         try await request("_launchApp", ["_bundleID": .string(appId)], what: TVRemoteError.launch(of: TVText.clean(appId)), acts: true)
+        return nil
     }
 
     func close(_ appId: String) async throws {

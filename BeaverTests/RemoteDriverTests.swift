@@ -631,12 +631,14 @@ final class FakeRemoteDriver: RemoteConnection {
         }
     }
 
-    func type(_ text: String, replace: Bool) async throws {
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
         try await edit(allowed: replace)
         if let bad = log.script.refusedCharacter, text.contains(bad) { throw TVRemoteError.refused(what: "the text", text: "ASCII only") }
         log.record("type")
         if text == log.script.lostText { throw TVRemoteError.unconfirmed(what: "the text") }
         log.edit((replace ? "=" : "+") + text) { $0 = replace ? text : $0 + text }
+        return nil
     }
 
     func erase(_ count: Int) async throws {
@@ -654,7 +656,11 @@ final class FakeRemoteDriver: RemoteConnection {
     func enter() async throws { log.record("enter") }
     func foregroundApp() async throws -> String? { nil }
     func apps() async throws -> [RemoteApp] { [] }
-    func launch(_ appId: String) async throws { log.record("launch") }
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
+        log.record("launch")
+        return nil
+    }
 
     func close(_ appId: String) async throws {
         if log.script.noClose { throw TVRemoteError.unsupported(what: "The \(name)'s remote can't close an app", instead: Self.instead) }

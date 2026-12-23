@@ -483,6 +483,58 @@ struct GoogleTVRemoteTests {
         await remote.disconnect()
     }
 
+    @Test("What the TV says of its field after a text decides: it holds the text, it doesn't, or the TV says nothing")
+    func typedOrNot() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: (7, "old"))] }
+        let app = FakeGoogleTV.app("com.x.y", counter: 6, field: (8, "oldhi")), keyboard = FakeGoogleTV.keyboard(8, "oldhi")
+        for (said, held) in [
+            ([app], true), ([keyboard], true), ([FakeGoogleTV.edit(6, 8, text: "hi")], true),
+            // The last word counts.
+            ([FakeGoogleTV.keyboard(8, "old"), keyboard], true),
+            ([FakeGoogleTV.keyboard(8, "old")], nil), ([keyboard, FakeGoogleTV.keyboard(8, "x")], nil),
+            // No text on the wire: nothing said.
+            ([], false), ([FakeGoogleTV.keyboard(8, ""), FakeGoogleTV.edit(6, 8)], false),
+        ] as [([Data], Bool?)] {
+            setup.tv.update { $0.onText = said }
+            let remote = setup.remote(settle: .milliseconds(500))
+            var result: Bool?
+            let error = await Self.thrown { result = try await remote.type("hi", replace: false) }
+            #expect(result == held && error == (held == nil ? .unconfirmed(what: "the text") : nil), "\(said.map(hex)): \(String(describing: result))")
+            await remote.disconnect()
+        }
+        // The field held it before, and is as it was: nothing went in.
+        setup.tv.update { $0.beforeStart = [keyboard]; $0.onText = [keyboard] }
+        let remote = setup.remote(settle: .milliseconds(500))
+        #expect(await Self.thrown { try await remote.type("hi", replace: false) } == .unconfirmed(what: "the text"))
+        await remote.disconnect()
+    }
+
+    @Test("remote_type says typed only when the TV showed the text in its field")
+    func toolsType() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: (7, ""))]; $0.onText = [FakeGoogleTV.keyboard(7, "s3cret")] }
+        let tools = try setup.tools(settle: .milliseconds(500))
+        let arguments: JSON = ["host": .string(Self.host), "text": "s3cret", "replace": true]
+        let typed = try await tools("remote_type", arguments)
+        #expect(typed["structuredContent"]?["confirmedByTV"] == true)
+        #expect(Self.text(typed).hasPrefix("Typed 6 character(s) on "), "\(Self.text(typed))")
+
+        setup.tv.update { $0.onText = [] }
+        let sent = try await tools("remote_type", arguments)
+        #expect(sent["isError"] == false && sent["structuredContent"]?["confirmedByTV"] == false)
+        #expect(Self.text(sent).hasPrefix("Sent 6 character(s) to ") && !Self.text(sent).contains("Typed"), "\(Self.text(sent))")
+        #expect(Self.text(sent).contains("The TV didn't confirm") && Self.text(sent).contains("another remote"), "\(Self.text(sent))")
+
+        setup.tv.update { $0.onText = [FakeGoogleTV.keyboard(7, "other")] }
+        let lost = try await tools("remote_type", arguments)
+        #expect(lost["isError"] == true)
+        #expect(Self.text(lost).contains(TVRemoteError.unconfirmed(what: "the text").localizedDescription), "\(Self.text(lost))")
+        for result in [typed, sent, lost] { #expect(!result.text.contains("s3cret")) }
+    }
+
     // MARK: Apps and info
 
     @Test("The app in front is the last one the TV named, waited for a moment on a new connection; words that are no package don't count")
@@ -522,6 +574,61 @@ struct GoogleTVRemoteTests {
         try await setup.tv.sync()
         #expect(setup.tv.seen.links.count == 2)
         await remote.disconnect()
+    }
+
+    @Test("A launch is confirmed by the app that comes to the front, and by nothing else")
+    func launchIsWatched() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        func app(_ package: String) -> Data { FakeGoogleTV.app(package, counter: 1, field: nil) }
+        setup.tv.update { $0.beforeStart = [app("com.x.home")] }
+        // One that is confirmed doesn't wait for the end of the watch.
+        for (id, said, confirmed, front) in [
+            ("com.example.app", ["com.x.splash", "com.example.app"], true, "com.example.app"),
+            ("com.example.app", [], false, "com.x.home"), ("com.example.app", ["com.x.store"], false, "com.x.store"),
+            ("https://example.com/1", ["com.example.app"], true, "com.example.app"), ("https://example.com/1", [], false, "com.x.home"),
+            ("https://example.com/1", ["com.x.home"], false, "com.x.home"),
+        ] as [(String, [String], Bool, String)] {
+            setup.tv.update { $0.onLink = said.map(app) }
+            let remote = setup.remote(settle: .milliseconds(200), launchWatch: confirmed ? .seconds(60) : .milliseconds(300))
+            let seen = try await remote.launch(id)
+            #expect(seen?.confirmed == confirmed && seen?.foreground == front && seen?.changed == (front != "com.x.home"), "\(id) \(said): \(String(describing: seen))")
+            await remote.disconnect()
+        }
+
+        let remote = setup.remote(settle: .milliseconds(200), launchWatch: .seconds(60))
+        let links = setup.tv.seen.links.count
+        let launching = Task { await Self.thrown { try await remote.launch("com.example.app") } }
+        _ = try await setup.tv.until("the link") { $0.links.count > links }
+        setup.tv.dropConnections()
+        #expect(await launching.value == .unconfirmed(what: "the launch of com.example.app"))
+        await remote.disconnect()
+    }
+
+    @Test("remote_app says Launched only when the TV showed it, else what is in front and what works instead")
+    func toolsLaunch() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        func app(_ package: String) -> Data { FakeGoogleTV.app(package, counter: 1, field: nil) }
+        setup.tv.update { $0.beforeStart = [app("com.x.home")] }
+        let tools = try setup.tools(settle: .milliseconds(200), launchWatch: .milliseconds(300))
+        func launch(_ id: String) async throws -> JSON {
+            try await tools("remote_app", ["host": .string(Self.host), "action": "launch", "appId": .string(id)])
+        }
+        let nothing = try await launch("com.example.app"), said = Self.text(nothing)
+        #expect(nothing["isError"] == false && nothing["structuredContent"]?["confirmed"] == false)
+        #expect(nothing["structuredContent"]?["foreground"] == "com.x.home")
+        #expect(!said.contains("Launched") && said.contains("com.x.home is still in front"), "\(said)")
+        #expect(said.contains("Play Store") && said.contains("scheme_build") && said.contains("remote_pair(driver: \"androidtv\")"), "\(said)")
+
+        let link = try await launch("https://example.com/1")
+        #expect(link["structuredContent"]?["confirmed"] == false && !Self.text(link).contains("Play Store"), "\(Self.text(link))")
+
+        setup.tv.update { $0.onLink = [app("com.example.app")] }
+        let launched = try await launch("com.example.app")
+        #expect(launched["structuredContent"]?["confirmed"] == true)
+        #expect(Self.text(launched).contains("Launched com.example.app on ") && Self.text(launched).contains(": com.example.app is in front."),
+                "\(Self.text(launched))")
     }
 
     @Test("What the service can't do names the remote that can, and touches no network")
@@ -773,18 +880,37 @@ struct GoogleTVSetup: Sendable {
     static func timing(ready: Duration = .seconds(30)) -> RemoteDriver.Timing { .init(ready: ready, info: .seconds(30), probe: .seconds(30)) }
 
     /// `address`: where the fake is, for a remote whose host is another.
-    func setup(settle: Duration = .milliseconds(20), silence: Duration = .seconds(60), address: String? = nil) -> GoogleTVRemote.Setup {
-        GoogleTVRemote.Setup(pairingPort: tv.pairingPort, port: tv.port, address: address, from: Self.from, settle: settle, requestTimeout: .seconds(30),
+    func setup(settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100), silence: Duration = .seconds(60),
+               address: String? = nil) -> GoogleTVRemote.Setup {
+        GoogleTVRemote.Setup(pairingPort: tv.pairingPort, port: tv.port, address: address, from: Self.from, settle: settle,
+                             launchWatch: launchWatch, requestTimeout: .seconds(30),
                              silence: silence, identity: { FakeGoogleTV.client })
     }
 
-    func remote(ready: Duration = .seconds(30), settle: Duration = .milliseconds(20), silence: Duration = .seconds(60)) -> GoogleTVRemote {
-        GoogleTVRemote(host: Self.host, keys: keys, timing: Self.timing(ready: ready), setup: setup(settle: settle, silence: silence))
+    func remote(ready: Duration = .seconds(30), settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100),
+                silence: Duration = .seconds(60)) -> GoogleTVRemote {
+        GoogleTVRemote(host: Self.host, keys: keys, timing: Self.timing(ready: ready),
+                       setup: setup(settle: settle, launchWatch: launchWatch, silence: silence))
     }
 
-    func remotes(with others: [RemoteDriver] = [], address: String? = nil) -> TVRemotes {
+    func remotes(with others: [RemoteDriver] = [], settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100),
+                 address: String? = nil) -> TVRemotes {
         TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory.appendingPathComponent("googletv-\(UUID().uuidString)"),
-                  drivers: others + [.googleTV(setup(address: address))], infoTimeout: .seconds(30), readyTimeout: .seconds(30), probeTimeout: .seconds(15))
+                  drivers: others + [.googleTV(setup(settle: settle, launchWatch: launchWatch, address: address))], infoTimeout: .seconds(30), readyTimeout: .seconds(30), probeTimeout: .seconds(15))
+    }
+
+    /// Beaver's tools in front of it, with no app connected.
+    func tools(settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100)) throws -> (String, JSON) async throws -> JSON {
+        let store = try LogStore(source: .inMemory)
+        let server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(),
+                                                                            remotes: remotes(settle: settle, launchWatch: launchWatch)),
+                               journal: AgentJournal(store: store))
+        return { tool, arguments in
+            let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": ["name": .string(tool), "arguments": arguments]]).data()
+            let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
+            return try #require(try JSON.parse(data)["result"])
+        }
     }
 
     func stop() { tv.stop() }
@@ -821,6 +947,8 @@ final class FakeGoogleTV: Sendable {
         var beforeStart: [Data] = [], afterStart: [Data] = []
         var onKey: [Int: [Data]] = [:]
         var closesOnText = false
+        /// What it says after a launch, and after a text.
+        var onLink: [Data] = [], onText: [Data] = []
         /// Says every typed text back, in a field's status, an app's name and an error.
         var echoesText = false
     }
@@ -934,7 +1062,15 @@ final class FakeGoogleTV: Sendable {
     static func keyboard(_ counter: Int, _ text: String) -> Data {
         Protobuf.message { $0.message(22) { $0.message(2) { status(&$0, counter, text) } } }
     }
-    static func edit(_ counter: Int, _ field: Int) -> Data { Protobuf.message { $0.message(21) { $0.number(1, counter); $0.number(2, field) } } }
+    static func edit(_ counter: Int, _ field: Int, text: String? = nil) -> Data {
+        Protobuf.message {
+            $0.message(21) {
+                $0.number(1, counter)
+                $0.number(2, field)
+                if let text { $0.message(3) { $0.message(2) { $0.string(3, text) } } }
+            }
+        }
+    }
     private static func status(_ writer: inout Protobuf.Writer, _ counter: Int, _ text: String) {
         writer.number(1, counter)
         writer.string(2, text)
@@ -1111,6 +1247,7 @@ final class FakeGoogleTV: Sendable {
             Self.send(script.onKey[key.number(1)] ?? [], on: c)
         } else if let link = try? message.message(90) {
             record { $0.links.append(link.string(1)) }
+            Self.send(script.onLink, on: c)
         } else if let edit = try? message.message(21), let info = try? edit.message(3), let field = try? info.message(2) {
             let text = field.string(3)
             record {
@@ -1119,6 +1256,7 @@ final class FakeGoogleTV: Sendable {
                 if script.echoesText { $0.echoes += 1 }
             }
             if script.closesOnText { return close(c) }
+            Self.send(script.onText, on: c)
             if script.echoesText {
                 Self.send([Self.app(text, counter: 5, field: (7, text)), Protobuf.message { $0.message(3) { $0.string(2, text) } }], on: c)
             }
