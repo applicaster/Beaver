@@ -295,6 +295,119 @@ struct RemoteStripModelTests {
         #expect(asked.withLock { $0 } == [.seconds(1)])
     }
 
+    // MARK: - Return and held shortcuts (D110)
+
+    /// Return always comes up before a long press would begin.
+    private static let slow = RemoteStripModel.Holds(begins: .seconds(60))
+
+    @Test("Return let go before the half second: one short OK, sent as it comes up")
+    func returnIsAClick() async throws {
+        let model = await holder(Self.slow)
+        model.returnDown()
+        #expect(!model.sending)
+        model.returnUp()
+        #expect(model.sending)
+        // A second up is nobody's.
+        model.returnUp()
+        try await idle(model)
+        #expect(sent == ["press OK"])
+    }
+
+    @Test("Return held: one long press that ends as it comes up, with no short OK, and a mouse's click right after it counts")
+    func returnHeld() async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            let model = await holder()
+            model.returnDown()
+            try await until(["down OK"])
+            model.returnUp()
+            try await until(["down OK", "up OK"])
+            try await idle(model)
+            #expect(sent == ["down OK", "up OK"])
+            // `clickFollows` is a minute here: Return's long press must not wait for a click.
+            model.click(.ok)
+            try await until(["down OK", "up OK", "press OK"])
+        }
+    }
+
+    @Test("The keys lose the keyboard with Return down: no OK if its long press hadn't begun, else that ends", arguments: [true, false])
+    func returnDropped(_ began: Bool) async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            let model = await holder(began ? Self.quick : Self.slow)
+            model.returnDown()
+            if began { try await until(["down OK"]) }
+            model.returnUp(dropped: true)
+            if began { try await until(["down OK", "up OK"]) }
+            // The up arrives after all.
+            model.returnUp()
+            #expect(began || !model.sending)
+            try await idle(model)
+            #expect(sent == (began ? ["down OK", "up OK"] : []))
+        }
+    }
+
+    @Test("Something else pressed or typed before Return is up: OK goes out first, once")
+    func returnRollsOver() async throws {
+        let model = await holder(Self.slow)
+        model.returnDown()
+        model.press(.down)
+        model.returnUp()
+        model.returnDown()
+        model.click(.home)
+        model.returnUp()
+        try await idle(model)
+        model.returnDown()
+        model.type("a")
+        model.returnUp()
+        #expect(model.text == "a")
+        try await idle(model)
+        #expect(sent == ["press OK", "press DOWN", "press OK", "press HOME", "press OK"])
+        #expect(a.log.texts == ["+a"])
+    }
+
+    @Test("A remote that can't hold OK gets it as Return goes down, and its up sends nothing", arguments: [true, false])
+    func returnWithoutHold(_ noneHeld: Bool) async throws {
+        var driver = noneHeld ? FakeRemoteDriver.driver(id: "a", capabilities: [.keys, .text], log: a.log) : a.driver
+        if !noneHeld { driver.unheldKeys = [.ok] }
+        let model = RemoteStripModel(remotes: remotes, host: a.host, driver: driver)
+        await model.refresh()
+        model.returnDown()
+        #expect(model.sending)
+        model.returnUp()
+        try await idle(model)
+        #expect(sent == ["press OK"])
+    }
+
+    @Test("While a text is being typed Return is the TV keyboard's Enter as it goes down, and nothing more")
+    func returnIsEnter() async throws {
+        let model = await holder()
+        model.type("news")
+        model.returnDown()
+        #expect(model.text.isEmpty)
+        // Past when a long press would have begun.
+        try await Task.sleep(for: .milliseconds(100))
+        model.returnUp()
+        try await idle(model)
+        #expect(steps(a) == ["type", "enter"])
+    }
+
+    @Test("A shortcut held down: the volume goes on without piling up, any other key is pressed once")
+    func heldShortcut() async throws {
+        let model = await holder(Self.slow)
+        model.click(.home)
+        for _ in 0..<5 { model.click(.home, repeated: true) }
+        try await idle(model)
+        model.click(.volumeUp)
+        for _ in 0..<5 { model.click(.volumeUp, repeated: true) }
+        try await idle(model)
+        #expect(sent == ["press HOME", "press VOLUMEUP"])
+        // The pace of a held arrow.
+        try await Task.sleep(for: RemoteStripModel.repeatPause)
+        model.click(.home, repeated: true)
+        model.click(.volumeUp, repeated: true)
+        try await idle(model)
+        #expect(sent == ["press HOME", "press VOLUMEUP", "press VOLUMEUP"])
+    }
+
     // MARK: - Text
 
     @Test("Text goes out as typed: letters typed meanwhile go together, an erased one is erased, Enter comes last")

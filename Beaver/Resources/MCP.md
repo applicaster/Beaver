@@ -229,7 +229,13 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    is still one short press. On an LG TV,
    and on an Apple TV's play keys, a button held down is a click when you
    let go; over ADB a hold lasts a second or what the TV picks, whenever
-   you let go. Without touching the mouse, open the TV's
+   you let go. The Mac's keyboard has more (Beaver 4.29.0 or later): ⓘ
+   at the top lists the keys this TV's remote has (Home ⇧⌘H, volume ⌘↑ and
+   ⌘↓, Rewind and Fast forward ⌘← and ⌘→), and Esc closes the list without
+   going Back on the TV. Space is Play and ⇧Space is Pause until a text
+   begins, and Return held for a second is OK's long press. With the
+   cursor in the window's text field ⌘← only moves it. Without touching
+   the mouse, open the TV's
    search with the arrows and Return, type a word, erase a letter with ⌫,
    press ↓ to go to the results. With no keyboard open, an
    Apple TV refuses the text, and so does a Samsung TV once Beaver saw its

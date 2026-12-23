@@ -18,6 +18,8 @@ struct RemoteControlsView: View {
     let layout: Layout
     /// What the window calls the TV: the Power button asks about it by name.
     var title = ""
+    /// The window's list of Mac keys is open: Esc closes it, and isn't the TV's Back.
+    var showsKeyList = Binding.constant(false)
     /// The code the TV shows while pairing; cleared once sent or cancelled.
     @State private var code = ""
     @State private var showsMore = false
@@ -140,7 +142,7 @@ struct RemoteControlsView: View {
             .focusable()
             .focused($keysFocused)
             .onTapGesture { keysFocused = true }
-            .modifier(RemoteKeyboard(model: model, focused: keysFocused))
+            .modifier(RemoteKeyboard(model: model, focused: keysFocused, inWindow: false, showsKeyList: showsKeyList))
             .help("Click, then use the arrow keys, Return (OK) and Esc or ⌫ (Back) to drive the TV; letters type on it")
             .accessibilityLabel("TV remote keyboard")
             .accessibilityAddTraits(.isButton)
@@ -194,6 +196,12 @@ struct RemoteControlsView: View {
                 keysFocused = true
             }
             .onKeyPress(keys: [.upArrow, .downArrow, .escape], phases: .down) { press in
+                // ⌘↑ and ⌘↓ move the cursor (D110).
+                guard !press.modifiers.contains(.command) else { return .ignored }
+                if press.key == .escape, showsKeyList.wrappedValue {
+                    showsKeyList.wrappedValue = false
+                    return .handled
+                }
                 // Up and Down go on to the TV: from a search to its results. Esc only leaves the text.
                 keysFocused = true
                 if press.key != .escape { model.press(press.key == .upArrow ? .up : .down) }
@@ -213,17 +221,19 @@ struct RemoteControlsView: View {
     }
 
     /// Every key of the TV is one of these: a click is a short press, and a mouse button kept down is a long one where the
-    /// TV can hold the key (D109). Elsewhere it is the system's own button.
-    @ViewBuilder
+    /// TV can hold the key (D109). In the window a Mac key clicks it too (D110).
     private func keyButton(_ key: RemoteKey, @ViewBuilder label: () -> some View) -> some View {
-        let button = Button { model.click(key) } label: { label() }
-        if model.driver.canHold(key) {
-            button.buttonStyle(HeldKeyStyle(model: model, key: key, bordered: layout == .window))
-        } else if layout == .strip {
-            button.buttonStyle(.borderless)
-        } else {
-            button
-        }
+        Button { model.click(key, repeated: Self.isKeyRepeat) } label: { label() }
+            .keyboardShortcut(layout == .window
+                ? RemoteStrip.buttonShortcut(for: key, textFocused: textFocused || codeFocused).map(KeyboardShortcut.init) : nil)
+            // Every key, also one this TV can't hold (the model ignores a mouse kept down on it): one look for the whole pad.
+            .buttonStyle(HeldKeyStyle(model: model, key: key, bordered: layout == .window))
+    }
+
+    /// SwiftUI presses a button again for every repeat of its shortcut, and only the event says so.
+    private static var isKeyRepeat: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
     }
 
     private func button(_ symbol: String, _ help: String, _ busy: Bool, action: @escaping () -> Void) -> some View {
@@ -245,7 +255,8 @@ struct RemoteControlsView: View {
                     GridRow { gap; big(.up, "chevron.up", "Up"); gap }
                     GridRow {
                         big(.left, "chevron.left", "Left")
-                        keyButton(.ok) { Text("OK").fontWeight(.semibold).frame(width: 44, height: 36) }.help("OK")
+                        keyButton(.ok) { Text("OK").fontWeight(.semibold).frame(width: 44, height: 36) }
+                            .help(windowHelp("OK", .ok))
                         big(.right, "chevron.right", "Right")
                     }
                     GridRow { gap; big(.down, "chevron.down", "Down"); gap }
@@ -258,6 +269,7 @@ struct RemoteControlsView: View {
                         word(.input, "Input", help: "Input: the TV's next source (leaves the app)")
                         if model.driver.capabilities.contains(.power) {
                             Button { asksPower = true } label: { Text("Power").frame(width: 44, height: 24) }
+                                .buttonStyle(HeldKeyStyle(model: model, key: nil, bordered: true))
                                 .help("Turn the TV off (asks first)")
                         }
                     }
@@ -282,7 +294,7 @@ struct RemoteControlsView: View {
             }
             Text(model.problem ?? model.note ?? (textFocused || model.typing
                 ? "Return \(model.driver.hasEnter ? "= Enter on the TV" : "ends the text") · ⌫ erases · ↑↓ go on"
-                : "Arrows · Return = OK · Esc or ⌫ = Back · letters type"))
+                : "Arrows, Return, Esc or ⌫, letters · all keys: ⓘ"))
                 .font(.caption)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -296,9 +308,11 @@ struct RemoteControlsView: View {
         .focused($keysFocused)
         .focusEffectDisabled()
         .onTapGesture { keysFocused = true }
-        .modifier(RemoteKeyboard(model: model, focused: keysFocused))
+        .modifier(RemoteKeyboard(model: model, focused: keysFocused, inWindow: true, showsKeyList: showsKeyList))
         // The window opened, the TV got paired or an error passed: the keyboard works without a click.
         .onChange(of: model.state, initial: true) { if model.state == .ready, !textFocused { keysFocused = true } }
+        // The list may have taken the keyboard.
+        .onChange(of: showsKeyList.wrappedValue) { _, shown in if !shown, model.state == .ready, !textFocused { keysFocused = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("TV remote")
         .confirmationDialog("Turn off \(title)?", isPresented: $asksPower) {
@@ -325,18 +339,22 @@ struct RemoteControlsView: View {
 
     private func has(_ key: RemoteKey) -> Bool { model.driver.keys.contains(key) }
 
+    private func windowHelp(_ text: String, _ key: RemoteKey) -> String {
+        RemoteStrip.help(text, for: key, holds: model.driver.canHold(key))
+    }
+
     @ViewBuilder
     private func big(_ key: RemoteKey, _ symbol: String, _ help: String) -> some View {
         if has(key) {
             keyButton(key) { Image(systemName: symbol).frame(width: 44, height: 36) }
-                .help(help).accessibilityLabel(help)
+                .help(windowHelp(help, key)).accessibilityLabel(help)
         }
     }
 
     @ViewBuilder
     private func word(_ key: RemoteKey, _ title: String, help: String? = nil) -> some View {
         if has(key) {
-            keyButton(key) { Text(title).frame(width: 44, height: 24) }.help(help ?? title)
+            keyButton(key) { Text(title).frame(width: 44, height: 24) }.help(windowHelp(help ?? title, key))
         }
     }
 
@@ -358,16 +376,18 @@ struct RemoteControlsView: View {
 /// that: the system's say nothing, so this one is drawn to look like `.bordered` and `.borderless`.
 private struct HeldKeyStyle: ButtonStyle {
     let model: RemoteStripModel
-    let key: RemoteKey
+    /// Nil: a button of the pad that is no key of the TV (Power), which only shares the look.
+    let key: RemoteKey?
     let bordered: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         Face(configuration: configuration, bordered: bordered)
             .onChange(of: configuration.isPressed) { _, pressed in
+                guard let key else { return }
                 if pressed { model.keyDown(key) } else { model.keyUp(key) }
             }
             // A button that goes away under the mouse (the strip lays out anew, the view closes) never says it came up.
-            .onDisappear { model.keyUp(key) }
+            .onDisappear { if let key { model.keyUp(key) } }
     }
 
     private struct Face: View {
@@ -396,12 +416,42 @@ private struct HeldKeyStyle: ButtonStyle {
     }
 }
 
+/// What ⓘ in the window shows (D110): the Mac keys this TV's remote answers to.
+struct RemoteKeyList: View {
+    let driver: RemoteDriver
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 5) {
+                ForEach(RemoteStrip.keyList(for: driver), id: \.self) { group in
+                    Text(group.title).font(.headline).padding(.top, 4).accessibilityAddTraits(.isHeader)
+                    ForEach(group.rows, id: \.self) { row in
+                        GridRow {
+                            Text(row.keys)
+                            Text(row.action).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            ForEach(RemoteStrip.keyNotes(for: driver), id: \.self) { note in
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(width: 320, alignment: .leading)
+    }
+}
+
 /// The Mac's arrows, Return and Esc or ⌫ as the TV's keys, while `focused`; plain ones only (D101). A held arrow
 /// repeats. Letters type on the TV, and then ⌫ erases them and Return is its keyboard's Enter (D105), so a person
-/// goes from arrows to text and back without touching the mouse.
+/// goes from arrows to text and back without touching the mouse. In the window Space and ⇧Space are Play and Pause
+/// until a text begins (D110).
 private struct RemoteKeyboard: ViewModifier {
     let model: RemoteStripModel
     let focused: Bool
+    let inWindow: Bool
+    @Binding var showsKeyList: Bool
 
     private static let keys: [KeyEquivalent: RemoteStrip.Keyboard] = [
         .leftArrow: .left, .rightArrow: .right, .upArrow: .up, .downArrow: .down,
@@ -410,7 +460,16 @@ private struct RemoteKeyboard: ViewModifier {
     ]
 
     func body(content: Content) -> some View {
-        content.onKeyPress(phases: [.down, .repeat]) { press in
+        content.onKeyPress(phases: .all) { press in
+            if press.phase == .up {
+                guard press.key == .return else { return .ignored }
+                model.returnUp()
+                return .handled
+            }
+            if focused, press.key == .escape, showsKeyList {
+                showsKeyList = false
+                return .handled
+            }
             // A pairing code is never the TV's text: the keys work only once the TV is paired.
             guard focused, model.state == .ready, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
             let held = press.phase == .repeat
@@ -419,14 +478,18 @@ private struct RemoteKeyboard: ViewModifier {
                     model.type(String(model.text.dropLast()))
                     return .handled
                 }
-                if keyboard == .returnKey, model.typing {
-                    if !held { model.enter() }
-                    return .handled
-                }
                 let key = RemoteStrip.key(for: keyboard)
-                guard model.driver.keys.contains(key) else { return .ignored }
+                guard model.driver.keys.contains(key) || keyboard == .returnKey && model.typing else { return .ignored }
                 // A held Return or Esc would press OK or leave screen after screen.
-                if !held { model.press(key) } else if [.up, .down, .left, .right].contains(key) { model.press(key, repeated: true) }
+                if keyboard == .returnKey {
+                    if !held { model.returnDown() }
+                } else if !held { model.press(key) } else if [.up, .down, .left, .right].contains(key) { model.press(key, repeated: true) }
+                return .handled
+            }
+            if press.key == .space, !press.modifiers.contains(.option),
+               let key = RemoteStrip.spaceKey(shift: press.modifiers.contains(.shift), after: model.text,
+                                              keys: model.driver.keys, inWindow: inWindow) {
+                if !held { model.press(key) }
                 return .handled
             }
             guard model.driver.capabilities.contains(.text),
@@ -434,5 +497,24 @@ private struct RemoteKeyboard: ViewModifier {
             if !held { model.type(model.text + typed) }
             return .handled
         }
+        // Return's up goes to whoever has the keyboard then. Only the key window has it, so any window that stops being
+        // the key one while Return is down here is this one.
+        .onChange(of: focused) { if !focused { model.returnUp(dropped: true) } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in model.returnUp(dropped: true) }
+        .onDisappear { model.returnUp(dropped: true) }
+    }
+}
+
+private extension KeyboardShortcut {
+    init(_ shortcut: RemoteStrip.Shortcut) {
+        var modifiers: EventModifiers = []
+        for modifier in shortcut.modifiers {
+            switch modifier {
+            case .option: modifiers.insert(.option)
+            case .shift: modifiers.insert(.shift)
+            case .command: modifiers.insert(.command)
+            }
+        }
+        self.init(KeyEquivalent(shortcut.key), modifiers: modifiers)
     }
 }

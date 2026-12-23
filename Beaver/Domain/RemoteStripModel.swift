@@ -57,8 +57,8 @@ final class RemoteStripModel {
     @ObservationIgnored private var unsure: String?
     @ObservationIgnored private var lastKey: ContinuousClock.Instant?
     /// The key a finger is on (D109): `wait` ends in its long press, `began` once that is on its way, `clicked` if
-    /// its click came before its up.
-    @ObservationIgnored private var down: (key: RemoteKey, wait: Task<Void, Never>, began: Bool, clicked: Bool)?
+    /// its click came before its up. `byReturn`: the finger is on the Mac's Return (D110).
+    @ObservationIgnored private var down: (key: RemoteKey, wait: Task<Void, Never>, began: Bool, clicked: Bool, byReturn: Bool)?
     /// The long press on its way: cancelling it lets go of the key on the TV.
     @ObservationIgnored private var holding: Task<LongPress, any Error>?
     /// The long press that just ended: the click its finger makes may still come.
@@ -113,6 +113,7 @@ final class RemoteStripModel {
 
     /// `repeated`: the Mac's key is held down. It never queues, so the TV stops when the finger does.
     func press(_ key: RemoteKey, repeated: Bool = false) {
+        returnUp()
         guard state == .ready, queue.count < Self.mostQueued else { return }
         if repeated, work != nil || lastKey.map({ $0.duration(to: .now) < Self.repeatPause }) == true { return }
         queue.append(.key(key))
@@ -133,7 +134,7 @@ final class RemoteStripModel {
             try? await Task.sleep(for: begins)
             if !Task.isCancelled { self?.hold(key) }
         }
-        down = (key, wait, false, false)
+        down = (key, wait, false, false, false)
     }
 
     /// The finger is off `key`, wherever it was let go. True when its long press had begun, which ends now.
@@ -146,13 +147,19 @@ final class RemoteStripModel {
     }
 
     /// A key's button was activated: one short press, unless this is the click that ends a long press. It comes before
-    /// or after `keyUp`, as SwiftUI likes.
-    func click(_ key: RemoteKey) {
+    /// or after `keyUp`, as SwiftUI likes. `repeated`: its Mac shortcut is held down (D110), which only the volume
+    /// follows, as the focus follows a held arrow: nobody holds Home for ten of them.
+    func click(_ key: RemoteKey, repeated: Bool = false) {
+        if repeated {
+            if [.volumeUp, .volumeDown].contains(key) { press(key, repeated: true) }
+            return
+        }
+        returnUp()
         if let was = down, was.key == key {
             letGo()
             if was.began {
                 // Its `keyUp` is still to come, and says that there was a long press.
-                down = (key, was.wait, true, true)
+                down = (key, was.wait, true, true, false)
                 return
             }
         } else if let was = ended, was.key == key {
@@ -160,6 +167,26 @@ final class RemoteStripModel {
             if .now < was.until { return }
         }
         press(key)
+    }
+
+    // MARK: - Return (D110)
+
+    /// Return went down on the remote's keys. It is the TV keyboard's Enter while a text is being typed, else OK. Where the
+    /// remote can hold OK nothing goes out yet: this may be a long press.
+    func returnDown() {
+        if typing { return enter() }
+        guard driver.canHold(.ok) else { return press(.ok) }
+        keyDown(.ok)
+        down?.byReturn = true
+    }
+
+    /// Return came up: one short OK, unless its long press had begun, which ends. Whatever else is pressed or typed while
+    /// Return is down ends it too, so that OK goes out before what came after it. `dropped`: the keys lost the keyboard
+    /// with Return down, so nobody will hear it come up, and no OK is sent. Does nothing when Return isn't waited for.
+    func returnUp(dropped: Bool = false) {
+        guard down?.byReturn == true else { return }
+        // No click follows Return, so a mouse's click right after it is its own.
+        if keyUp(.ok) { ended = nil } else if !dropped { press(.ok) }
     }
 
     private func hold(_ key: RemoteKey) {
@@ -181,6 +208,7 @@ final class RemoteStripModel {
     /// The text field changed: the TV's field follows, a step at a time, always towards the newest text.
     func type(_ new: String) {
         guard new != text else { return }
+        returnUp()
         text = new
         if new.isEmpty { (kept, unsure, problem) = (false, nil, nil) }
         sync()

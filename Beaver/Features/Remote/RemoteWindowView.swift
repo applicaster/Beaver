@@ -30,6 +30,7 @@ struct RemoteWindowView: View {
     @State private var editing: RemoteTVSheet.Edit?
     @State private var forgetting: SavedTV?
     @State private var problem: String?
+    @State private var showsKeyList = false
 
     private var tv: SavedTV? { tvs?.first { $0.host == selected } }
     /// Changes when the window drives another TV, or the same address as another kind of TV.
@@ -42,7 +43,7 @@ struct RemoteWindowView: View {
                 Text(subtitle(tv)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if let model, model.host == tv.host, model.driver.id == tv.driver, model.state != nil {
                     // Another TV is another view: text typed for the last one (often a password) doesn't follow.
-                    RemoteControlsView(model: model, layout: .window, title: tv.title).id(shownKey)
+                    RemoteControlsView(model: model, layout: .window, title: tv.title, showsKeyList: $showsKeyList).id(shownKey)
                 }
             } else if tvs != nil {
                 ContentUnavailableView {
@@ -126,6 +127,11 @@ struct RemoteWindowView: View {
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuIndicator(.hidden).fixedSize().disabled(tv == nil)
                 .help("Rename, change the address of or forget this TV").accessibilityLabel("This TV")
+            let driver = tv.flatMap { RemoteDriver.named($0.driver) }
+            Button { showsKeyList.toggle() } label: { Image(systemName: "info.circle") }
+                .buttonStyle(.borderless).disabled(driver == nil)
+                .help("Keyboard shortcuts").accessibilityLabel("Keyboard shortcuts")
+                .popover(isPresented: $showsKeyList, arrowEdge: .bottom) { if let driver { RemoteKeyList(driver: driver) } }
             Toggle(isOn: $onTop) { Image(systemName: onTop ? "pin.fill" : "pin") }
                 .toggleStyle(.button)
                 .help("Keep this window above other windows").accessibilityLabel("Keep on top")

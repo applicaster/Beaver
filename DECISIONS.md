@@ -4558,17 +4558,20 @@ moved up from D107's "Later". Checked against the fake TVs only.
       press, and the click that ends a long press is not one more press,
       whichever of the two SwiftUI delivers first.
     - Only a `ButtonStyle` sees the mouse go down, and the system's say
-      nothing: where a key can be held its button has a style of Beaver's
-      own, drawn to look like the system's. Elsewhere (an LG TV, the
-      Apple TV's play keys) the system's button stays.
+      nothing: the keys' buttons have a style of Beaver's own, drawn to
+      look like the system's. Every key has it, also one this TV can't
+      hold (an LG TV's, the Apple TV's play keys), and so does Power: a
+      pad with two looks side by side reads as broken. On a key that
+      can't be held the mouse kept down does nothing more than a click.
     - Letting go before Beaver has reached the TV sends nothing, and a
       note says so.
     - The hold also ends when the TV is unpaired, another TV is chosen,
       the window closes, the button goes away or another key goes down.
-- **Not checked by hand:** the buttons' own style on screen (compared
-  with the system's in off-screen renders only: the strip the same, the
-  window a few hundred pixels apart), how the half second feels, VoiceOver
-  on those buttons.
+- **Not checked by hand:** the buttons' own style on screen. Off screen
+  it was compared with the system's twice: one render showed the two
+  alike, another showed the system's bordered button white beside
+  Beaver's grey, which is why every button of the pad now has the one
+  style. Also how the half second feels, and VoiceOver on those buttons.
 - **Only a TV can tell:** that each TV's app sees one long press and not
   two events; what a Samsung TV does with a `Press` that gets no
   `Release` when the connection drops; whether `START_LONG` repeats the
@@ -4579,3 +4582,119 @@ moved up from D107's "Later". Checked against the fake TVs only.
   that stops); repeating short presses on LG (wrong events in the app);
   a fixed "long" with no time (apps differ in what they call long).
 - **Later:** a hold in the middle of a sequence; holding two keys.
+
+## D110. The TV Remote window is driven from the Mac's keyboard
+
+**Status:** Accepted (2026-12-23). Adds to D105; uses D108's `INPUT` and
+D109's hold. The key table and the Return timing are tested; the window
+itself was not run (see "Not checked").
+
+- **Decision:** while the TV Remote window is in front, the keys of the
+  pad a person reaches for have a Mac key: all but Power, Exit, Stop, the
+  channels, the digits and the colors. What D105 gave
+  stays: arrows (a held one repeats), Return = OK, Esc or ⌫ = Back, and
+  letters type on the TV. New:
+
+  | TV key | Mac key |
+  |---|---|
+  | Home | ⇧⌘H (as in Apple's Simulator) |
+  | Menu | ⇧⌘M |
+  | Info | ⌘I |
+  | Input | ⇧⌘I |
+  | Volume up, down | ⌘↑, ⌘↓ |
+  | Mute | ⌥⌘↓ (as in Music) |
+  | Rewind, fast forward | ⌘←, ⌘→ |
+  | Play | Space, while no text is being typed |
+  | Pause | ⇧Space, the same |
+  | Long OK | hold Return for half a second, where the remote can hold (D109) |
+
+- **Why:** a person driving a TV from the Mac had to go back to the mouse
+  for Home, the volume and the play keys.
+- **How:**
+  - **Only in the TV Remote window.** The shortcuts belong to its buttons,
+    so they exist while that window is the key window and nowhere else:
+    not in the main window, and not in the Log feed's strip, whose buttons
+    get none. Plain letters stay text for the TV, so the new keys carry ⌘,
+    except Space.
+  - **None of them is taken.** Beaver uses ⌘F, ⌘G, ⇧⌘G, ⌘K, ⌘R, ⌘1–9,
+    ⇧⌘C, ⌥⌘R, ⌥⌘F, ⌥⌘P, ⌥⌘N, ⌥⌘← and ⌥⌘→; macOS ⌘H, ⌘M, ⌘W, ⌘Q and
+    the Edit menu's. A test holds the table against that list.
+  - **A key the TV's remote lacks does nothing**: its button isn't shown
+    (D104), and the shortcut goes with the button.
+  - **While the window's text field has the focus** the shortcuts work,
+    except those macOS uses inside a text: ⌘ with an arrow moves the
+    cursor there, and Space is a space. AppKit offers a key to the
+    window's buttons before the focused field gets it, so a button's
+    shortcut would win: Beaver takes ⌘←, ⌘→, ⌘↑ and ⌘↓ off their buttons
+    for as long as the field has the focus. ⇧⌘H, ⇧⌘M, ⌘I, ⇧⌘I and ⌥⌘↓
+    stay on. The rule is in the table the tests cover.
+  - **Space is Play only when no text is being typed.** Once a text has
+    begun, a space belongs to it (D105: a space alone starts no text, so
+    until then it was a key with no use).
+  - **Return, where the remote can hold a key.** OK goes out when Return
+    is let go, not when it goes down: Beaver has to know whether it will
+    be a long press. Held for half a second, it becomes D109's hold, and
+    letting go ends it (5 s at most; over ADB the TV gets one second or a
+    length of its own, D109). The Log feed's strip gets the same Return,
+    since it shares the handler and has D109's mouse hold; it gets none
+    of the other new keys. If the window stops being in front
+    while Return is down, a hold that has begun is ended and a press that
+    hasn't is dropped. Where the remote can't hold (LG), and while text
+    is being typed (Return is the TV keyboard's Enter), Return acts on the
+    way down, as before.
+    *Cost:* on those remotes a short OK is later by the length of the
+    key press, some tens of milliseconds.
+    - *Another key, or text, before Return is up:* OK goes out at that
+      moment, first. Otherwise ↓ would reach the TV before the OK it
+      followed.
+    - *Known limit:* macOS delivers no key-up while ⌘ is down. Return let
+      go with ⌘ held is missed: its long press runs until another key, a
+      change of focus or the 5 s.
+  - **A held shortcut fires once**, except the volume, which repeats at
+    the held arrow's pace. SwiftUI presses a button again for every
+    repeat of its shortcut: ten Homes from one long ⇧⌘H are nobody's
+    wish.
+  - **In the text field, ⌘↑ and ⌘↓ no longer go to the TV as Up and
+    Down** (plain ↑ and ↓ still do, D105): they move the cursor.
+  - **A person can find them:** an ⓘ button in the window's top row,
+    next to the pin, opens the list of keys for the selected TV, in three
+    groups (moving, playback and volume, the rest), with only what that
+    TV's remote has. It says that ⌘ with arrows edits the text while the
+    text field has the focus, and that Power has no key on purpose. While
+    it is open its Esc closes it and doesn't reach the TV as Back. Each
+    button's tooltip names its key too, and the line under the pad keeps
+    the basics and points at ⓘ.
+  - **One table** (`RemoteStrip`, pure) gives the buttons their
+    shortcuts, the tooltips their text and the ⓘ list its rows, so the
+    three can't drift apart, and one test covers them.
+  - **Agents need nothing new:** `remote_press` has every one of these
+    keys.
+- **Not checked:** the window with these keys under a hand. Beaver's
+  build wasn't launched (the installed app was running). The table and
+  the Return timing are tested without a window. The view was run off
+  screen once, in a test process of its own with key events handed to
+  its window (never posted to the system): every shortcut, Space,
+  Return's key-up and the ⓘ list's Esc behaved as written here; that
+  check isn't kept, since the package's tests can't build the views.
+  Only a hand at the window can tell:
+  - each ⌘ shortcut presses its button with the pad in focus, and none
+    does anything in the main window;
+  - with the text field in focus, ⌘ with an arrow moves the cursor and
+    the TV gets nothing, while ⇧⌘H, ⇧⌘M, ⌘I, ⇧⌘I and ⌥⌘↓ still work;
+  - Space and ⇧Space are Play and Pause before a text begins, and a
+    space inside a text is a space;
+  - a short Return is one OK (sent when the key comes up), a held one is
+    one long press that ends when the key comes up, and one held while
+    another window comes to the front doesn't stay down;
+  - macOS takes none of them first (⇧⌘H and ⌥⌘↓ are the ones to watch,
+    and ⇧⌘M, which is also Terminal's "Open man Page" service for a
+    selected text);
+  - after Return in the text field the keyboard is back on the pad (⌘←
+    rewinds), and after the ⓘ list closes too, without a click;
+  - the tooltips and the line under the pad read right.
+- **Alternatives:** plain letters (taken by typing); F-keys (the Mac's
+  own media keys go to Music, and F-keys need Fn on most keyboards);
+  shortcuts in the app's menu (they would work in every window, and send
+  keys to a TV from the Log feed); a mode key that turns letters into
+  remote keys (one more thing to be in the wrong state of).
+- **Later:** digits and colors.

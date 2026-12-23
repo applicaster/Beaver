@@ -42,6 +42,15 @@ does the same for a manual release.
   second, or on Android 14 and older a length it picks itself.
   - Agents use `remote_press(keys: ["OK"], holdMs: 1000)`, 500 to 5000 ms
     with one key, where `remote_status` lists `hold`.
+- **More keys of the TV Remote window from the Mac's keyboard.** With the
+  window in front: Home ⇧⌘H, Menu ⇧⌘M, Info ⌘I, Input ⇧⌘I, volume ⌘↑ and
+  ⌘↓, Mute ⌥⌘↓, Rewind ⌘← and Fast forward ⌘→. Space is Play and ⇧Space
+  is Pause until you start typing. The ⓘ button at the top lists the keys
+  your TV's remote has, and each button's tooltip names its own. While the
+  cursor is in the window's text field, ⌘ with an arrow moves it as usual.
+  - Hold Return for half a second for a long press of OK, in the window or
+    the strip, where the TV's remote can hold a key. A short Return goes
+    out there when you let go.
 - **Agents call a TV by its name:** `host: "Living room"` works in every
   `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
   saves, moves and forgets TVs.

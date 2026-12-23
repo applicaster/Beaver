@@ -65,7 +65,21 @@ public enum RemoteStrip {
     }
 
     /// The Mac keys the strip takes while it has keyboard focus. Nothing else.
-    public enum Keyboard: Sendable { case left, right, up, down, returnKey, escape, delete }
+    public enum Keyboard: CaseIterable, Sendable {
+        case left, right, up, down, returnKey, escape, delete
+
+        var label: String {
+            switch self {
+            case .left: "←"
+            case .right: "→"
+            case .up: "↑"
+            case .down: "↓"
+            case .returnKey: "Return"
+            case .escape: "Esc"
+            case .delete: "⌫"
+            }
+        }
+    }
 
     public static func key(for keyboard: Keyboard) -> RemoteKey {
         switch keyboard {
@@ -76,5 +90,113 @@ public enum RemoteStrip {
         case .returnKey: .ok
         case .escape, .delete: .back
         }
+    }
+
+    // MARK: - The TV Remote window's other keys (D110)
+
+    /// The Mac key of a key of the TV.
+    public struct Shortcut: Hashable, Sendable {
+        /// In the order a Mac's menu shows them.
+        public enum Modifier: CaseIterable, Sendable { case option, shift, command }
+
+        /// An arrow is AppKit's function key, which is also what SwiftUI calls it.
+        public let key: Character
+        public let modifiers: Set<Modifier>
+        /// Whether it works while the window's text field has the focus. ⌘ with an arrow moves the cursor there, and the
+        /// window's buttons get a key before the field does, so Beaver has to take it off them.
+        public let inText: Bool
+
+        init(_ key: Character, _ modifiers: Set<Modifier>, inText: Bool = true) {
+            (self.key, self.modifiers, self.inText) = (key, modifiers, inText)
+        }
+
+        static let up: Character = "\u{F700}", down: Character = "\u{F701}"
+        static let left: Character = "\u{F702}", right: Character = "\u{F703}"
+
+        /// "⇧⌘H"
+        public var label: String {
+            let signs: [Modifier: String] = [.option: "⌥", .shift: "⇧", .command: "⌘"]
+            let names: [Character: String] = [Self.up: "↑", Self.down: "↓", Self.left: "←", Self.right: "→", " ": "Space"]
+            return Modifier.allCases.filter(modifiers.contains).compactMap { signs[$0] }.joined() + (names[key] ?? key.uppercased())
+        }
+    }
+
+    /// Power, the digits and the colors have none. Nor do EXIT, STOP and the channels.
+    public static let shortcuts: [RemoteKey: Shortcut] = [
+        .home: .init("h", [.shift, .command]),
+        .menu: .init("m", [.shift, .command]),
+        .info: .init("i", [.command]),
+        .input: .init("i", [.shift, .command]),
+        .mute: .init(Shortcut.down, [.option, .command]),
+        .volumeUp: .init(Shortcut.up, [.command], inText: false),
+        .volumeDown: .init(Shortcut.down, [.command], inText: false),
+        .rewind: .init(Shortcut.left, [.command], inText: false),
+        .fastForward: .init(Shortcut.right, [.command], inText: false),
+        .play: .init(" ", [], inText: false),
+        .pause: .init(" ", [.shift], inText: false),
+    ]
+
+    /// What the key's button in the window answers to; nil while that key belongs to the text field. Never Space: a button
+    /// would take it out of any text (`spaceKey`).
+    public static func buttonShortcut(for key: RemoteKey, textFocused: Bool) -> Shortcut? {
+        shortcuts[key].flatMap { $0.modifiers.contains(.command) && ($0.inText || !textFocused) ? $0 : nil }
+    }
+
+    /// The key Space or ⇧Space is while the window's keys have the keyboard, until a text begins: then it is a space.
+    /// `keys` are the remote's.
+    public static func spaceKey(shift: Bool, after text: String, keys: [RemoteKey], inWindow: Bool) -> RemoteKey? {
+        guard inWindow, text.isEmpty else { return nil }
+        return keys.first { shortcuts[$0] == Shortcut(" ", shift ? [.shift] : [], inText: false) }
+    }
+
+    /// What a person presses on the Mac for `key`: the tooltips and the list both say it.
+    static func macKey(for key: RemoteKey) -> String? {
+        let plain = Keyboard.allCases.filter { self.key(for: $0) == key }.map(\.label)
+        return plain.isEmpty ? shortcuts[key]?.label : plain.joined(separator: " or ")
+    }
+
+    /// A window button's tooltip: what it does, and its Mac key if it has one. `holds`: the remote can hold this key.
+    public static func help(_ text: String, for key: RemoteKey, holds: Bool) -> String {
+        guard let mac = macKey(for: key) else { return text }
+        return "\(text) · \(mac)" + (key == .ok && holds ? ", hold for a long press" : "")
+    }
+
+    public struct KeyRow: Hashable, Sendable { public let keys: String; public let action: String }
+    public struct KeyGroup: Hashable, Sendable { public let title: String; public let rows: [KeyRow] }
+
+    /// The window's list of Mac keys (ⓘ): only what this kind of remote has.
+    public static func keyList(for driver: RemoteDriver) -> [KeyGroup] {
+        func row(_ key: RemoteKey, _ action: String) -> KeyRow? {
+            driver.keys.contains(key) ? macKey(for: key).map { KeyRow(keys: $0, action: action) } : nil
+        }
+        let arrows = [RemoteKey.up, .down, .left, .right].filter(driver.keys.contains).compactMap(macKey).joined(separator: " ")
+        let types = driver.capabilities.contains(.text), enter = Keyboard.returnKey.label
+        let groups: [(String, [KeyRow?])] = [
+            ("Moving", [
+                arrows.isEmpty ? nil : KeyRow(keys: arrows, action: "Move (hold to repeat)"),
+                row(.ok, "OK"),
+                driver.canHold(.ok) ? KeyRow(keys: "Hold \(enter)", action: "Long press of OK") : nil,
+                row(.back, "Back"),
+            ]),
+            ("Playback and volume", [
+                row(.play, "Play"), row(.pause, "Pause"), row(.rewind, "Rewind"), row(.fastForward, "Fast forward"),
+                row(.volumeUp, "Volume up"), row(.volumeDown, "Volume down"), row(.mute, "Mute"),
+            ]),
+            ("The rest", [
+                row(.home, "Home"), row(.menu, "Menu"), row(.info, "Info"), row(.input, "Input"),
+                types ? KeyRow(keys: "Letters", action: "Type on the TV") : nil,
+                types ? KeyRow(keys: "\(Keyboard.delete.label) while typing", action: "Erase") : nil,
+                types && driver.hasEnter ? KeyRow(keys: "\(enter) while typing", action: "Enter on the TV") : nil,
+            ]),
+        ]
+        return groups.map { KeyGroup(title: $0.0, rows: $0.1.compactMap { $0 }) }.filter { !$0.rows.isEmpty }
+    }
+
+    /// What the list can't say in a row.
+    public static func keyNotes(for driver: RemoteDriver) -> [String] {
+        var notes: [String] = []
+        if driver.capabilities.contains(.text) { notes.append("While the cursor is in the text field, ⌘ with an arrow moves it, and Space is a space.") }
+        if driver.capabilities.contains(.power) { notes.append("Power has no key on purpose: Beaver can't turn the TV back on.") }
+        return notes
     }
 }
