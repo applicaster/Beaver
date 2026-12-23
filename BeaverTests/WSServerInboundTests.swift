@@ -11,13 +11,12 @@ struct WSServerInboundTests {
     /// `.disconnected`) has no session and is lost.
     @Test("Frames sent the moment a client connects arrive after .connected")
     func framesAreBracketedByConnectAndDisconnect() async throws {
-        let server = WSServer(port: 19_081)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
 
         // The race is narrow on loopback: with reading started before
         // `.connected` is yielded, only a few rounds in 200 reorder.
         for round in 0..<200 {
-            let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19081")!)
+            let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
             client.resume()
             // Sent without waiting for the handshake, like an SDK flushing
             // what it buffered while disconnected.
@@ -53,10 +52,9 @@ struct WSServerInboundTests {
     /// close frame must still end its session.
     @Test("A client that ends its stream without a close frame is disconnected")
     func endOfStreamDisconnects() async throws {
-        let server = WSServer(port: 19_087)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
 
-        let client = try await connect(toLocalPort: 19_087)
+        let client = try await connect(toLocalPort: port)
         let upgrade = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         client.send(content: Data(upgrade.utf8), completion: .idempotent)
@@ -87,8 +85,7 @@ struct WSServerInboundTests {
     /// to go on until a callback brought no data.
     @Test("Frames that arrive with the client's close are all kept, before .disconnected")
     func framesBeforeCloseAreKept() async throws {
-        let server = WSServer(port: 19_506)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         let upgrade = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         // Client frames are masked; a zero key leaves the payload as is.
@@ -98,7 +95,7 @@ struct WSServerInboundTests {
         let frames = frame(0x1, Array("first".utf8)) + frame(0x1, Array("second".utf8)) + frame(0x8, [0x03, 0xE8])
 
         for round in 0..<1_000 {
-            let client = try await connect(toLocalPort: 19_506)
+            let client = try await connect(toLocalPort: port)
             client.send(content: Data(upgrade.utf8), completion: .idempotent)
             // The 101: from here on the bytes are WebSocket frames.
             _ = try await client.read("round \(round): no 101 from the server")
@@ -137,10 +134,9 @@ struct WSServerInboundTests {
 
     @Test("Two clients stay connected, frames say who sent them, commands reach the right one")
     func twoClients() async throws {
-        let server = WSServer(port: 19_084)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         func connect() async throws -> URLSessionWebSocketTask {
-            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19084")!)
+            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
             c.resume()
             _ = try await c.receive() // handshake
             return c
@@ -189,10 +185,9 @@ struct WSServerInboundTests {
 
     @Test("disconnect(_:) closes one client and leaves the other connected")
     func disconnectOne() async throws {
-        let server = WSServer(port: 19_085)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         func connect() async throws -> URLSessionWebSocketTask {
-            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19085")!)
+            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
             c.resume()
             _ = try await c.receive() // handshake
             return c

@@ -162,15 +162,14 @@ struct TVConnectTests {
 
     @Test("Connect: register, the TV's lines, a page reload re-registers, Disconnect stops the bridge")
     func endToEnd() async throws {
-        let server = WSServer(port: 19_400)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         let inbound = Inbox()
         let drain = Task { for await item in server.inbound { inbound.add(item) } }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
 
         let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort),
-                                  beaver: URL(string: "ws://127.0.0.1:19400")!, retryDelay: .milliseconds(100),
+                                  beaver: URL(string: "ws://127.0.0.1:\(port)")!, retryDelay: .milliseconds(100),
                                   ping: .milliseconds(100), timeout: .seconds(2))
         try await bridge.start()
         #expect(await bridge.isRunning)
@@ -274,13 +273,12 @@ struct TVConnectTests {
 
     @Test("A TV that stops answering pings is found again: the bridge reattaches when it wakes")
     func sleepingTV() async throws {
-        let server = WSServer(port: 19_402)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         let inbound = Inbox()
         let drain = Task { for await item in server.inbound { inbound.add(item) } }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
-        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19402")!,
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!,
                                   retryDelay: .milliseconds(100), ping: .milliseconds(100), timeout: .seconds(2))
         try await bridge.start()
         try await until { tv.methods.count == 2 }
@@ -300,12 +298,11 @@ struct TVConnectTests {
 
     @Test("Cancelling a Connect after the bridge started stops it: no TV appears")
     func cancelStops() async throws {
-        let server = WSServer(port: 19_403)
-        try await server.startListening()
+        let (server, port) = try await listeningServer()
         let drain = Task { for await _ in server.inbound {} }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
-        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19403")!)
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!)
         let connect = Task { try await bridge.connect(wait: .seconds(30)) { nil } }
         try await until { await bridge.isRunning }
         connect.cancel()
