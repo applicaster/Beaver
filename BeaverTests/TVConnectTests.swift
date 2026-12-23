@@ -300,6 +300,31 @@ struct TVConnectTests {
         await server.stop()
     }
 
+    @Test("A page that logs and closes is a close: a ping that fails on the closed socket isn't a TV that stopped answering")
+    func closeWhileReading() async throws {
+        let server = WSServer(port: 19_404)
+        try await server.start()
+        _ = await race(timeout: .seconds(10)) {
+            for await state in server.state { if case .listening = state { return } }
+        }
+        let inbound = Inbox()
+        let drain = Task { for await item in server.inbound { inbound.add(item) } }
+        let tv = try await FakeTV.start()
+        defer { drain.cancel(); tv.stop() }
+        // A ping every millisecond, with 30 s for its answer: none times out, and the bridge needs far
+        // longer than that to read what the page sent, so a ping goes out onto the closed socket first.
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19404")!,
+                                  ping: .milliseconds(1), timeout: .seconds(30))
+        try await bridge.start()
+        try await until { tv.methods.count == 2 }
+
+        tv.closePage(afterLogging: 2_000)
+        let end = try await inbound.first { $0.event?.category == "bridge" && $0.event?.message.hasSuffix("— reconnecting") == true }
+        #expect(end.event?.message.contains("stopped answering") == false, "\(end.event?.message ?? "")")
+        await bridge.stop()
+        await server.stop()
+    }
+
     @Test("Cancelling a Connect after the bridge started stops it: no TV appears")
     func cancelStops() async throws {
         let server = WSServer(port: 19_403)
@@ -548,9 +573,11 @@ private final class FakeTV: Sendable {
         }
     }
 
-    private static func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode = .text, on c: NWConnection) {
+    private static func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode = .text, on c: NWConnection,
+                             then sent: (@Sendable () -> Void)? = nil) {
         let context = NWConnection.ContentContext(identifier: "cdp", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)])
-        c.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        let completion: NWConnection.SendCompletion = if let sent { .contentProcessed { _ in sent() } } else { .idempotent }
+        c.send(content: data, contentContext: context, isComplete: true, completion: completion)
     }
 
     /// A CDP notification from the TV.
@@ -561,4 +588,15 @@ private final class FakeTV: Sendable {
 
     /// The app reloads: its page's socket closes.
     func closePage() { state.withLock { $0.page }?.cancel() }
+
+    /// The app logs `lines` lines and goes at once, as on a reload or a crash: its page's socket is
+    /// closed while the bridge still has most of them to read.
+    func closePage(afterLogging lines: Int) {
+        guard let c = state.withLock({ $0.page }) else { return }
+        func line(_ n: Int) -> Data {
+            Data(#"{"method":"Runtime.consoleAPICalled","params":{"type":"log","args":[{"type":"string","value":"last words \#(n)"}]}}"#.utf8)
+        }
+        for n in 1..<lines { Self.send(line(n), on: c) }
+        Self.send(line(lines), on: c) { c.cancel() }
+    }
 }
