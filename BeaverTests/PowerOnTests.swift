@@ -245,7 +245,9 @@ struct PowerOnTests {
         defer { listener.stop() }
         log.update { $0.isGone = true }
         for (remotes, says) in [(Self.fake(log, wakes: true, mac: nil, network: listener.network(knowsMAC: false)), "doesn't know its MAC address yet"),
-                                (Self.fake(log, wakes: true), "isn't on this Mac's network")] {
+                                (Self.fake(log, wakes: true), "isn't on this Mac's network"),
+                                // With no MAC address either: none is ever learned for such an address.
+                                (Self.fake(log, wakes: true, mac: nil), "isn't on this Mac's network")] {
             #expect(await !remotes.canTurnOn(Self.host, answering: false))
             do {
                 _ = try await remotes.powerOn(Self.host)
@@ -384,10 +386,10 @@ struct PowerOnTests {
     }
     private static let powerState = "ssap://com.webos.service.tvpower/power/getPowerState"
 
-    @Test("LG: on unless it names an off state; one that refuses the question is on", arguments: [
-        ("Active", true), ("Screen Off", true), (nil, true), ("Active Standby", false), ("Suspend", false), ("Power Off", false),
-    ])
-    func lgStates(_ state: String?, _ on: Bool) async throws {
+    @Test("LG: on unless it names an off state; one that refuses the question says neither", arguments: [
+        ("Active", true), ("Screen Off", true), (nil, nil), ("Active Standby", false), ("Suspend", false), ("Power Off", false),
+    ] as [(String?, Bool?)])
+    func lgStates(_ state: String?, _ on: Bool?) async throws {
         let tv = try await FakeLGTV.start()
         defer { tv.stop() }
         tv.register = .acceptsKey("K1")
@@ -610,7 +612,7 @@ struct PowerOnTests {
         #expect(model.problem?.hasPrefix("Sent; no answer yet: check ") == true, "\(model.problem ?? "")")
         #expect(model.power == nil)
 
-        let stuck = Self.fake(log, mac: nil)
+        let stuck = Self.fake(log, mac: nil, network: listener.network(knowsMAC: false))
         let other = RemoteStripModel(remotes: stuck, host: Self.host, driver: stuck.drivers[0])
         await other.refresh()
         other.powerOn()

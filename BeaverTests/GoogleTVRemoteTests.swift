@@ -588,6 +588,8 @@ struct GoogleTVRemoteTests {
             ("com.example.app", [], false, "com.x.home"), ("com.example.app", ["com.x.store"], false, "com.x.store"),
             ("https://example.com/1", ["com.example.app"], true, "com.example.app"), ("https://example.com/1", [], false, "com.x.home"),
             ("https://example.com/1", ["com.x.home"], false, "com.x.home"),
+            // In front already: true at once, and `changed` says that no launch was seen.
+            ("com.x.home", [], true, "com.x.home"),
         ] as [(String, [String], Bool, String)] {
             setup.tv.update { $0.onLink = said.map(app) }
             let remote = setup.remote(settle: .milliseconds(200), launchWatch: confirmed ? .seconds(60) : .milliseconds(300))
@@ -595,6 +597,14 @@ struct GoogleTVRemoteTests {
             #expect(seen?.confirmed == confirmed && seen?.foreground == front && seen?.changed == (front != "com.x.home"), "\(id) \(said): \(String(describing: seen))")
             await remote.disconnect()
         }
+
+        // No app named before the launch: the first one named may have been there all along.
+        setup.tv.update { ($0.beforeStart, $0.onLink) = ([], [app("com.x.home")]) }
+        let unnamed = setup.remote(settle: .milliseconds(200), launchWatch: .milliseconds(300))
+        let late = try await unnamed.launch("https://example.com/1")
+        #expect(late?.confirmed == false && late?.changed == false && late?.foreground == "com.x.home", "\(String(describing: late))")
+        await unnamed.disconnect()
+        setup.tv.update { $0.beforeStart = [app("com.x.home")] }
 
         let remote = setup.remote(settle: .milliseconds(200), launchWatch: .seconds(60))
         let links = setup.tv.seen.links.count
@@ -827,6 +837,18 @@ struct GoogleTVRemoteTests {
 
         let again = try await pair([:])
         #expect(again["structuredContent"]?["outcome"] == "alreadyPaired" && again["structuredContent"]?["replaced"] == nil)
+    }
+
+    @Test("The window's quiet power check as one kind leaves a pairing as the other kind waiting for its code")
+    func quietCheckKeepsPairing() async throws {
+        let setup = try await GoogleTVSetup.start(paired: false)
+        let adb = try await FakeADB.start()
+        defer { setup.stop(); adb.stop() }
+        let remotes = setup.remotes(with: [.androidTV(port: adb.port)])
+        _ = try await remotes.pair(Self.host, driver: "googletv", code: nil, timeout: .seconds(10))
+        #expect(await remotes.power(of: Self.host, driver: "androidtv") == .unknown)
+        _ = try await remotes.pair(Self.host, driver: "googletv", code: setup.tv.code, timeout: .seconds(10))
+        #expect(setup.keys.load(Self.host)?.driver == "googletv")
     }
 
     @Test("remote_pair with a 6-character code: a mistyped one leads back to the second call, the right one pairs, neither is said")

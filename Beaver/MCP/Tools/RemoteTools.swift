@@ -723,7 +723,9 @@ enum RemoteTools {
             }
         }
         let summary = action == "launch"
-            ? "Launched \(appId) on \(target.label)" + (seen?.foreground.map { ": \($0) is in front." } ?? ".")
+            ? (seen.map { $0.changed } == false
+                ? "Sent the launch of \(appId) to \(target.label): it is in front, and may have been already (Beaver saw no change)."
+                : "Launched \(appId) on \(target.label)" + (seen?.foreground.map { ": \($0) is in front." } ?? "."))
             : "Closed \(appId) on \(target.label)" + (target.session.map { ends ? "; its session #\($0.id) ends." : "." } ?? ".")
         return ToolResult(
             summary: summary,

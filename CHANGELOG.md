@@ -43,7 +43,8 @@ does the same for a manual release.
   for one TV `power`: `on`, `off` or `unknown`.
 - **The TV Remote window says whether the TV is on:** a dot and **On**,
   **Off** or **No answer** beside its address, kept up to date while the
-  window can be seen. Asking shows nothing on the TV and doesn't wake it.
+  window can be seen. Asking doesn't wake the TV and never makes it prompt;
+  a Google TV keeps Beaver's connection while the window shows it.
 - **A line around the TV Remote window** shows when the Mac's keys go to
   the TV.
 - **Hold a key of the TV remote.** Keep the mouse button down on a key for

@@ -209,7 +209,8 @@ actor LGRemote: RemoteConnection {
             throw TVRemoteError.unreachable(host: host, reason: "it didn't say whether it is on, and a power off can turn on a TV in "
                 + "standby, so Beaver sent none; try again")
         }
-        guard on == true else { return false }
+        // One that doesn't say is taken to be on (D108).
+        guard on != false else { return false }
         _ = try await request("ssap://system/turnOff", acts: "power off")
         return true
     }
@@ -229,9 +230,9 @@ actor LGRemote: RemoteConnection {
             reply = connecting ? try await request(uri, ready: deadline, replyBy: deadline)
                 : try await requestOnce(uri, nil, acts: nil, ready: .now, replyBy: deadline)
         } catch TVRemoteError.refused {
-            return true
+            return nil
         }
-        return reply["state"]?.string.map(Self.offStates.contains) != true
+        return reply["state"]?.string.map { !Self.offStates.contains($0) }
     }
 
     /// Registering again could make a TV that forgot Beaver show its prompt, so without a connection this only sees whether
@@ -241,7 +242,7 @@ actor LGRemote: RemoteConnection {
     func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower {
         guard let credential = credentials.load(host) else { return .unknown }
         do {
-            return try await isOn(by: deadline, connecting: false) == true ? .on : .off
+            return switch try await isOn(by: deadline, connecting: false) { case true?: .on; case false?: .off; case nil: .answers }
         } catch TVRemoteError.noAnswer {
             // Kept, a connection the TV went away on would never answer again.
             closeSockets()

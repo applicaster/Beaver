@@ -49,7 +49,8 @@ public enum LongPress: Sendable, Equatable {
 
 /// What a TV showed after a launch it answers nothing to (D107).
 public struct LaunchSeen: Sendable, Equatable {
-    /// The app asked for came to the front; for a link, any other app did.
+    /// The app asked for is in front (`changed` false: it was there already, and no launch was seen); for a link, another
+    /// app than before is.
     public var confirmed: Bool
     /// The app in front at the end, as the TV names it, and whether it is another than before.
     public var foreground: String?

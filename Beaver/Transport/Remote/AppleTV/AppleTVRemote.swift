@@ -61,6 +61,8 @@ actor AppleTVRemote: RemoteConnection {
 
     /// The verified session, once brought up.
     private var link: CompanionConnection?
+    /// It left "are you on?" unanswered on a session it had just taken (`isOn`).
+    private var silentOnAttention = false
     /// A pair-setup the TV showed a code for: its socket and the TV's M2, until the call with the code.
     // ponytail: design §8 Apple TV 2 — how long a TV keeps its code up on this socket (one that showed none hung up
     // after ~30 s), and that a wrong code is M4 error 2; check with a stopwatch at the TV.
@@ -350,22 +352,28 @@ actor AppleTVRemote: RemoteConnection {
     /// Its attention state (pyatv's `SystemStatus`): 1 asleep, 2 screensaver, 3 awake, 4 idle. One that is asleep answers
     /// everything else too (tvOS 27.2.1), so only this says that it is on; newer ones may refuse the question.
     func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? {
-        let kept = link
-        try await ensureConnected(by: deadline)
-        let link = try await liveLink()
-        do {
-            let reply = try await exchange(link, "FetchAttentionState", by: min(deadline, .now.advanced(by: .seconds(1))))
-            return switch reply["state"]?.int { case 1: false; case 2, 3, 4: true; default: nil }
-        } catch TVRemoteError.refused {
-            return nil
-        } catch CompanionConnection.Failure.timedOut where link !== kept {
-            return nil   // It took the session a moment ago, and leaves this unanswered.
-        } catch {
-            // Silent on a connection kept from before: the TV may be gone. One that is there takes a new one.
-            let failure = await gaveUp(error, what: "whether it is on", acts: false)
-            guard kept != nil else { throw failure }
+        var kept = link
+        while true {
             try await ensureConnected(by: deadline)
-            return nil
+            guard !silentOnAttention else { return nil }
+            let link = try await liveLink()
+            do {
+                let reply = try await exchange(link, "FetchAttentionState", by: min(deadline, .now.advanced(by: .seconds(1))))
+                return switch reply["state"]?.int { case 1: false; case 2, 3, 4: true; default: nil }
+            } catch TVRemoteError.refused {
+                return nil
+            } catch CompanionConnection.Failure.timedOut where link !== kept {
+                // It took the session a moment ago, and leaves this unanswered: asked no more, or every check of the
+                // window's would cost the connection.
+                silentOnAttention = true
+                return nil
+            } catch {
+                // Silent on a connection kept from before: the TV may be gone. One that is there takes a new one, and is
+                // asked on it.
+                let failure = await gaveUp(error, what: "whether it is on", acts: false)
+                guard kept != nil else { throw failure }
+                kept = nil
+            }
         }
     }
 

@@ -226,10 +226,11 @@ actor GoogleTVRemote: RemoteConnection {
     private func watch(_ session: GoogleTVSession, for appId: String, inFront before: String?) async throws -> LaunchSeen {
         let package = AndroidRemote.isAppId(appId), end = ContinuousClock.now.advanced(by: setup.launchWatch)
         while true {
-            let app = await session.app, confirmed = package ? app == appId : app != before
+            // With no app named before, one named now may be the one that was there all along.
+            let app = await session.app, changed = before != nil && app != before, confirmed = package ? app == appId : changed
             // A call cancelled meanwhile only waits less: the launch is out.
             if confirmed || .now >= end || Task.isCancelled {
-                return LaunchSeen(confirmed: confirmed, foreground: app, changed: app != before, hint: package
+                return LaunchSeen(confirmed: confirmed, foreground: app, changed: changed, hint: package
                     ? "The Play Store no longer opens many apps by package name. Launch a link the app handles instead (for a Zapp "
                         + "app its own scheme: scheme_build makes one), or pair the TV as Android TV, whose launch by package works: on "
                         + "the TV turn on Developer options → Network debugging, then remote_pair(driver: \"\(AndroidRemote.id)\")"

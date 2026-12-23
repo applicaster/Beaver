@@ -529,6 +529,7 @@ public actor TVRemotes {
                     on = try await isOn(host, remote)
                 }
                 if on == true {
+                    toldOff[host] = nil   // Seen on: the next power off goes out.
                     result.outcome = .alreadyOn
                     return result
                 }
@@ -600,9 +601,11 @@ public actor TVRemotes {
         if RemoteHost.simulatorUDID(host) != nil {
             return .cantTurnOn(host: host, why: "it is a simulator that isn't running: boot it with `xcrun simctl boot \(host)`")
         }
-        if record(host)?.mac != nil, !reachable {
-            return .cantTurnOn(host: host, why: "it isn't on this Mac's network, and only a TV on the same network can be turned on. "
-                + "Connect the Mac to the TV's network, or turn the TV on with its own remote")
+        // Without a MAC address too: one is only ever learned for such an address.
+        if !reachable {
+            return .cantTurnOn(host: host, why: "it isn't on this Mac's network, and only a TV there, saved by its IPv4 address, can be "
+                + "turned on: the packet that wakes it crosses no router or VPN. Connect the Mac to the TV's network, or turn the TV on "
+                + "with its own remote")
         }
         return .cantTurnOn(host: host, why: "Beaver doesn't know its MAC address yet. Turn it on with its own remote once: "
             + "Beaver learns the address the next time it reaches the TV, and can turn it on from then on")
@@ -622,12 +625,16 @@ public actor TVRemotes {
     public func power(of host: String, driver id: String) async -> TVPower? {
         guard let host = RemoteHost.normalize(host), let driver = drivers.first(where: { $0.id == id }) else { return .unknown }
         return try? await holding(host, wait: false) {
+            // Another kind's remote is kept there (a pairing waiting for its code, a connection in use): asking as this
+            // kind would end it.
+            if let kept = remotes[host], kept.driver != driver.id { return .unknown }
             checking.insert(host)
             defer { checking.remove(host) }
             let remote = await remote(for: host, driver)
             await remote.beginHold()
             let power = await remote.quietPower(by: .now.advanced(by: timing.probe))
-            if [.on, .off, .answers].contains(power) { learnMAC(host) }
+            // Not on `.answers`: a port that takes a connection isn't known to be the TV's.
+            if power == .on || power == .off { learnMAC(host) }
             return power
         }
     }

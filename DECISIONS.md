@@ -3581,15 +3581,17 @@ D91 (Beaver #57) stays rejected.
     again on the same socket, without the signature and with the signed
     block's permissions asked for in the open, as aiowebostv does since
     its PR 729. Signed first, because older firmware grants more with it.
-    The remote remembers that the TV refused, while Beaver runs: later
-    connections to it register once. A TV that refuses both manifests is
+    The remote remembers that the TV refused, for as long as Beaver keeps
+    it (until 5 minutes without a call, D101): later connections to it
+    register once. A TV that refuses both manifests is
     quoted (`refused`, with its own words) and the signed one goes first
     again; "declined" is said only after a prompt was shown. A TV that
     hangs up after refusing gets the unsigned one on the next connection
     (tester-army registers again on a new socket; the TV this was seen on
     took the second register on the same one).
-    *Cost:* the first connection to such a TV after Beaver starts sends
-    one refused register. And Beaver 4.26.0 and 4.27.0 can't pair with
+    *Cost:* the first connection to such a TV after Beaver starts, or
+    after 5 idle minutes, sends one refused register; a TV that hangs up
+    on refusing fails that one call. And Beaver 4.26.0 and 4.27.0 can't pair with
     such a TV at all.
   - **The 60 s limit.** No tool call runs longer than 60 s (D53's ceiling,
     so clients' timeouts stay above it; a client that gives up and retries
@@ -4423,7 +4425,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     names in front for 4 s (`Setup.launchWatch`) and says what it saw
     (`LaunchSeen`: `confirmed`, `foreground`): for a package, that app in
     front; for a link, any other app than before. "Launched" is said only
-    then. Otherwise the result is "Sent the launch … but <app> is still
+    then, and only for a change Beaver saw: an app that was in front
+    already, or a TV that had named no app before, reads "it is in front,
+    and may have been already" (`confirmed` true, since it is in front).
+    Otherwise the result is "Sent the launch … but <app> is still
     in front", not an error, and says why and what works: the Play Store
     no longer opens many apps by package, so launch a link the app
     handles (a Zapp app's own scheme, from `scheme_build`) or pair the TV
@@ -4955,7 +4960,20 @@ to an Apple TV and an Android TV comes from protocol knowledge.
   - **No way to turn it on is an error that says what to do:** no MAC yet
     (Beaver learns it the next time it reaches the TV while it is on:
     turn it on by its remote once), or the TV isn't on this Mac's
-    network.
+    network. The second is said whether or not a MAC is stored: a MAC is
+    only ever learned for an IPv4 address on one of the Mac's subnets, so
+    a TV saved by host name, or reached across a router or a VPN, would
+    be promised something that never comes. The MAC is taken when the TV
+    itself said on or off, not when a port merely took a connection: at
+    a TV's old address that may be another device.
+  - **"On" is the TV's word.** `isOn` is nil when the TV answers and
+    doesn't say: an LG that refuses `getPowerState` (the unsigned
+    manifest may not carry the permission, D101) or names no state, a
+    Samsung from before 2019 that names no `PowerState`. Power off takes
+    nil for on, as D108 did. Power on doesn't: such a TV gets the packets
+    and the result is "sent", not "says it is on already", and
+    `remote_status` reads `power: "unknown"`. The window shows On for
+    one that answers.
   - **The 20 s after a power off (D108) are about toggles; an explicit
     "on" works inside them.** It never sends a toggle. A TV told to turn
     off a moment ago that still says it
@@ -4991,7 +5009,17 @@ to an Apple TV and an Android TV comes from protocol knowledge.
       No answer is No answer; an answer is On, unless the indicator
       already says Off.
       *Cost:* an LG turned off by its own remote, in a standby that keeps
-      the network up (Quick Start+), reads On until a key is sent.
+      the network up (Quick Start+), reads On until a key is sent; one
+      Beaver turned off and its own remote turned on reads Off until
+      then, and so does an Android TV over ADB, whose connection Beaver
+      dropped with the power off.
+    - *A remote of another kind kept for that address* (a pairing waiting
+      for its code, a connection in use after the TV was added as another
+      kind): nothing is asked. Asking would make the registry let go of
+      that remote, and the TV would take its code down.
+    - *An Apple TV that leaves the question unanswered* on a session it
+      has just taken isn't asked again while Beaver keeps that remote:
+      every check would otherwise cost the connection keys use.
     - *Android over ADB:* only over a connection that is signed in.
       Never a bare connect to port 5555 (D104: a Fire TV seemed to stop
       serving after one). With none, nothing is asked or shown.

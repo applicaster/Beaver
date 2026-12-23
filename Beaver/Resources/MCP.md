@@ -255,11 +255,17 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    **Turn Off** then turns it off. The strip in the Log feed has neither.
    **Is it on** (Beaver 4.28.0 or later): beside the TV's address a green
    dot says **On**, a gray one **Off** or **No answer**. While the window
-   can be seen it asks the selected TV every 10 s, without showing anything
-   on the TV or waking it. It says nothing for a TV that can't be asked
-   that way: one that isn't paired (a Samsung TV can be asked all the
-   same), one over ADB before the first key, an Apple TV that doesn't tell.
-   An LG TV turned off by its own remote may read On until you press a key.
+   can be seen it asks the selected TV every 10 s (every 30 s a Google TV
+   or Apple TV that gives no answer), without waking it and without a
+   prompt. A Google TV keeps Beaver's connection for as long as the window
+   shows it, so one that puts "Use keyboard on mobile device screen" in
+   place of its own keyboard does so all that time. It says nothing for a
+   TV that can't be asked that way: one that isn't paired (a Samsung TV
+   can be asked all the same), one over ADB before the first key, an Apple
+   TV that doesn't tell, a TV being paired or driven as another kind.
+   An LG TV turned off by its own remote may read On until you press a
+   key; an LG or an Android TV over ADB that Beaver turned off and its own
+   remote turned on again may read Off until you press one.
    **Turn On**, beside Off and No answer and always in ⋯, turns the TV on:
    the window says "Turning on…" for up to 30 s, then "On after 5 s" or
    what to check. Both must be on one network, the TV's settings must allow
@@ -687,8 +693,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    package id, or a link (`https://…`); a package that isn't installed
    opens its store page. This TV answers no launch, so Beaver watches
    which app comes to the front for 4 s: `confirmed` says whether the one
-   you asked for did (for a link: whether another app did), `foreground`
-   which app is in front. A launch by package id goes through the Play
+   you asked for is in front (for a link: whether another app came),
+   `foreground` which app is in front. An app that was in front already
+   is `confirmed: true` at once, and the summary says Beaver saw no
+   change. A launch by package id goes through the Play
    Store, which no longer opens many apps that way: with `confirmed: false`
    launch a link the app handles instead (a Zapp app's own scheme, from
    `scheme_build`), or pair the TV as `androidtv`, whose launch by package
@@ -757,7 +765,12 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
     setting: Samsung "Power On with Mobile", LG "Turn on via Wi-Fi" (Mobile
     TV On), Android TV "Remote start" or a network standby. "Doesn't know
     its MAC address yet": the user turns the TV on by its remote once, and
-    any `remote_status` that reaches it is enough for the next time. The
+    any `remote_status` that reaches it is enough for the next time. "Isn't
+    on this Mac's network": the TV must be saved by its IPv4 address on the
+    Mac's own network (not a host name, not across a router or a VPN);
+    nothing is learned or sent otherwise. An LG or older Samsung TV that
+    doesn't say whether it is on reads `power: "unknown"`, and "on" sends
+    it the packets all the same (outcome `sent`). The
     app under test doesn't come back by itself: `remote_app(action:
     "launch", appId: …)`.
 
