@@ -196,7 +196,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      If Beaver says the TV accepts a connection and closes it at once, turn
      that debugging setting off and on again on the TV, and check that no
      other computer's `adb` is connected to it.
-   - **Android TV / Google TV with nothing turned on** (Beaver 4.29.0 or
+   - **Android TV / Google TV with nothing turned on** (Beaver 4.28.0 or
      later): the strip shows this kind for an app on a TV that has no
      Network debugging, or one paired this way. **Pair…** makes the TV
      show a code of 6 characters (0-9 and A-F); type it into the strip's
@@ -221,7 +221,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    nothing shows on its screen. **Pair…**, then as in 20. A TV paired
    before is already on the list. Click ▼ quickly five times: the TV moves
    five steps, one after another. Hold ↓ on the Mac's keyboard: the focus
-   moves until you let go. On any TV but an LG (Beaver 4.29.0 or later):
+   moves until you let go. On any TV but an LG (Beaver 4.28.0 or later):
    keep the mouse button down on OK for a second, over something that has a
    long-press menu in the TV's app: the menu opens once, and letting go
    doesn't press OK again. Keep it down on ► in a player that seeks on a
@@ -229,7 +229,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    is still one short press. On an LG TV,
    and on an Apple TV's play keys, a button held down is a click when you
    let go; over ADB a hold lasts a second or what the TV picks, whenever
-   you let go. The Mac's keyboard has more (Beaver 4.29.0 or later): ⓘ
+   you let go. The Mac's keyboard has more (Beaver 4.28.0 or later): ⓘ
    at the top lists the keys this TV's remote has (Home ⇧⌘H, volume ⌘↑ and
    ⌘↓, Rewind and Fast forward ⌘← and ⌘→), and Esc closes the list without
    going Back on the TV. Space is Play and ⇧Space is Pause until a text
@@ -528,7 +528,7 @@ over the Chrome DevTools Protocol. The TV's developer mode must be on.
 Five kinds of remote under the same tools: LG webOS (Beaver 4.26.0 or
 later), Samsung Tizen, Android TV / Fire TV and Apple TV (Beaver 4.28.0
 or later), and a second one for Android TV and Google TV that needs
-nothing turned on at the TV (Beaver 4.29.0 or later). The TV is found by `host` (its IP address, or its name on Beaver's
+nothing turned on at the TV (Beaver 4.28.0 or later). The TV is found by `host` (its IP address, or its name on Beaver's
 list), or by `deviceId`: the address a TV app connects from. No app has to
 be connected. Nothing is installed on the TV. A tvOS simulator on this Mac
 is an Apple TV whose `host` is its UDID: step 10.
@@ -603,7 +603,7 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    connecting, or a screenshot). A call whose client dropped stops between
    keys: the keys already sent stay sent, so after a dropped call check the
    screen before repeating anything.
-   **A long press** (Beaver 4.29.0 or later): `remote_press(host:
+   **A long press** (Beaver 4.28.0 or later): `remote_press(host:
    "192.168.1.68", keys: ["OK"], holdMs: 1000)` holds the key for that long,
    500 to 5000 ms, with exactly one key per call. Use it for what an app
    does on a long OK or a held arrow (a context menu, seeking); short

@@ -129,7 +129,7 @@ struct RemoteWindowView: View {
                 .help("Rename, change the address of or forget this TV").accessibilityLabel("This TV")
             let driver = tv.flatMap { RemoteDriver.named($0.driver) }
             Button { showsKeyList.toggle() } label: { Image(systemName: "info.circle") }
-                .buttonStyle(.borderless).disabled(driver == nil)
+                .disabled(driver == nil)
                 .help("Keyboard shortcuts").accessibilityLabel("Keyboard shortcuts")
                 .popover(isPresented: $showsKeyList, arrowEdge: .bottom) { if let driver { RemoteKeyList(driver: driver) } }
             Toggle(isOn: $onTop) { Image(systemName: onTop ? "pin.fill" : "pin") }
