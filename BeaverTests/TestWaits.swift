@@ -210,4 +210,19 @@ struct TestClientTests {
 
         try await connect(toLocalPort: port.rawValue).cancel()
     }
+
+    @Test("A test server whose port is taken gets the next one")
+    func takenPortIsSkipped() async throws {
+        let (holder, taken) = try await listeningServer()
+        // The first try is made on the holder's port, as when another run's process id falls in this run's range.
+        let tries = Mutex(0)
+        let (server, port) = try await listeningServer { port in
+            WSServer(port: tries.withLock { n in defer { n += 1 }; return n == 0 } ? taken : port)
+        }
+        #expect(port != taken)
+        #expect(tries.withLock { $0 } == 2)
+        try await connect(toLocalPort: port).cancel()
+        await server.stop()
+        await holder.stop()
+    }
 }
