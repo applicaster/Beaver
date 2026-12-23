@@ -21,6 +21,7 @@ struct RemoteControlsView: View {
     @State private var showsMore = false
     @FocusState private var keysFocused: Bool
     @FocusState private var textFocused: Bool
+    @FocusState private var codeFocused: Bool
 
     var body: some View {
         switch layout {
@@ -84,22 +85,29 @@ struct RemoteControlsView: View {
 
     /// The TV shows a code: the person types it here. It goes to the TV once, and nowhere else.
     private func codeLine(_ model: RemoteStripModel) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Type the code the TV shows").font(.caption).lineLimit(2)
-            Spacer(minLength: 8)
-            TextField("Code", text: $code)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .frame(width: 80)
-                .onSubmit { sendCode(model) }
-                .accessibilityLabel("The code the TV shows")
-            Button("Pair") { sendCode(model) }
-                .controlSize(.small).disabled(code.isEmpty).help("Pair with the code the TV shows")
-            Button("Cancel") {
-                code = ""
-                model.cancelPairing()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Type the code the TV shows").font(.caption).lineLimit(2)
+                Spacer(minLength: 8)
+                TextField("Code", text: $code)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 80)
+                    .focused($codeFocused)
+                    // The person clicked Pair…, or the code they typed was wrong: they type here next.
+                    .onAppear { codeFocused = true }
+                    .onSubmit { sendCode(model) }
+                    .accessibilityLabel("The code the TV shows")
+                Button("Pair") { sendCode(model) }
+                    .controlSize(.small).disabled(code.isEmpty).help("Pair with the code the TV shows")
+                Button("Cancel") {
+                    code = ""
+                    model.cancelPairing()
+                }
+                .controlSize(.small).help("Stop pairing with the TV")
             }
-            .controlSize(.small).help("Stop pairing with the TV")
+            // The window says it under its keys, right above this.
+            if layout == .strip, let problem = model.problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
         }
     }
 
@@ -333,7 +341,8 @@ private struct RemoteKeyboard: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onKeyPress(phases: [.down, .repeat]) { press in
-            guard focused, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
+            // A pairing code is never the TV's text: the keys work only once the TV is paired.
+            guard focused, model.state == .ready, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
             let held = press.phase == .repeat
             if let keyboard = Self.keys[press.key], !press.modifiers.contains(.option) {
                 if keyboard == .delete, !model.text.isEmpty {

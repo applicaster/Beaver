@@ -196,6 +196,17 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      If Beaver says the TV accepts a connection and closes it at once, turn
      that debugging setting off and on again on the TV, and check that no
      other computer's `adb` is connected to it.
+   - **Android TV / Google TV with nothing turned on** (Beaver 4.29.0 or
+     later): the strip shows this kind for an app on a TV that has no
+     Network debugging, or one paired this way. **Pair…** makes the TV
+     show a code of 6 characters (0-9 and A-F); type it into the strip's
+     field and click **Pair**. A mistyped code is caught on the Mac: read
+     it again and type it. Keys, text into a focused field; no camera and
+     no Exit key. While Beaver is connected (up to 5 minutes after the
+     last key), some TVs show "Use keyboard on mobile device screen" in
+     place of their own keyboard. A TV holds one pairing: pairing it the
+     other way (in the TV Remote window, **Add TV…** with the other kind)
+     replaces the first.
    - **Apple TV:** **Pair…** makes the TV show a 4-digit code; type it
      into the strip's field and click **Pair** (**Cancel** takes the code
      off the TV). Arrows, OK, Back, Home and the play keys; text while a
@@ -271,12 +282,12 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `scheme_build` | Build a deep link into a Zapp app (Scheme Generator): open, present, web page, layout, X-Ray, native and plugin hosts, with the app's scheme from its storage; fill the form on screen, copy it, save its QR code |
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
-| `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and every TV on Beaver's list (saved or paired), with its `name` and `model`. Never pairs |
-| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code`, which is never echoed; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
+| `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Android TV / Google TV with no debugging on, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and every TV on Beaver's list (saved or paired), with its `name` and `model`. Never pairs |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key |
-| `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, an Apple TV has no Enter. The text never appears in results or the journal |
-| `remote_app` | Launch or close an app on the TV (an Apple TV only launches); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
-| `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV; a Samsung TV and an Apple TV answer what to use instead |
+| `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, a `googletv` TV inserts at the cursor, an Apple TV has no Enter. The text never appears in results or the journal |
+| `remote_app` | Launch or close an app on the TV (an Apple TV and a `googletv` TV only launch; `googletv` takes a link too); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
+| `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV (`androidtv`); a Samsung TV, an Apple TV and a `googletv` TV answer what to use instead |
 | `remote_tv` | Change Beaver's list of TVs (the TV Remote window shows it): `save` adds or names one, `move` gives it a new address and keeps its pairing (not a simulator: its UDID never changes), `forget` removes it and deletes its key. `host` is required: never the connected app's TV by default. Nothing shows on the TV |
 | `beaver_guide` | These recipes, by topic |
 
@@ -496,9 +507,10 @@ over the Chrome DevTools Protocol. The TV's developer mode must be on.
 
 ### remote — drive a TV like its remote
 
-Four kinds of TV under the same tools: LG webOS (Beaver 4.26.0 or
-later), and Samsung Tizen, Android TV / Fire TV and Apple TV (Beaver 4.28.0
-or later). The TV is found by `host` (its IP address, or its name on Beaver's
+Five kinds of remote under the same tools: LG webOS (Beaver 4.26.0 or
+later), Samsung Tizen, Android TV / Fire TV and Apple TV (Beaver 4.28.0
+or later), and a second one for Android TV and Google TV that needs
+nothing turned on at the TV (Beaver 4.29.0 or later). The TV is found by `host` (its IP address, or its name on Beaver's
 list), or by `deviceId`: the address a TV app connects from. No app has to
 be connected. Nothing is installed on the TV. A tvOS simulator on this Mac
 is an Apple TV whose `host` is its UDID: step 10.
@@ -508,11 +520,20 @@ platform, else from what that address was paired as, else by asking the
 address. Pass `driver` to `remote_status` or `remote_pair` when it can't
 tell, or says several kinds answer.
 
+An Android TV has two kinds. `androidtv` (ADB) needs Network debugging and
+does everything; `googletv` needs nothing turned on and has keys, text,
+launch and the foreground app. For an Android TV app's session Beaver uses
+the kind the TV is paired as; with no pairing, the one that answers there,
+and `androidtv` when both do. `driver: "googletv"` chooses the other. A TV
+holds one pairing: pairing it as the other kind replaces the first, and
+going back means pairing again. A Fire TV has only `androidtv`.
+
 | TV (`driver`) | before pairing | pairing | its remote can't |
 |---|---|---|---|
 | LG webOS (`lg`) | nothing | Accept on the TV's prompt | — |
 | Samsung Tizen, 2018 or newer (`samsung`) | the TV on (not in standby), on the Mac's subnet | Allow on the TV's prompt | take a screenshot; say which app is in front; list apps (2020 and newer); add to a field's text it hasn't seen |
 | Android TV, Fire TV (`androidtv`) | Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging) | "Allow USB debugging?" with **Always allow from this computer** ticked | press EXIT; type anything but printable ASCII; give app titles (ids only) |
+| Android TV, Google TV with no debugging on (`googletv`) | nothing: it is the remote the Google TV phone app uses (ports 6466 and 6467) | a 6-character code the TV shows (0-9 and A-F), in two calls | take a screenshot; list apps; close an app; press EXIT |
 | Apple TV (`appletv`) | an Apple TV on the Mac's network, or a booted tvOS simulator on this Mac | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks; a simulator doesn't list its apps either |
 
 What a TV's remote can't do answers "unsupported" with what to use instead:
@@ -536,7 +557,13 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    instead and the call returns `codeNeeded` at once: ask the user for the
    code and call `remote_pair(host: "192.168.1.68", code: "1234", driver:
    "appletv")` right away (the TV keeps a code up only briefly; a wrong code
-   or a late one means starting again). Once per TV; later calls say
+   or a late one means starting again). A TV paired as `googletv` shows a
+   6-character code (0-9 and A-F) the same way: `remote_pair(host:
+   "192.168.1.68", driver: "googletv")`, then `remote_pair(host:
+   "192.168.1.68", driver: "googletv", code: "4A7F0C")`, the code as a
+   string. A mistyped code is refused on the Mac and nothing is sent: the
+   TV still shows its code, so ask for it again and send it. A code the TV
+   refuses means starting again. Once per TV; later calls say
    "already paired". The code never appears in results or the Agent panel.
 3. `remote_press(host: "192.168.1.68", keys: ["DOWN", "DOWN", "OK"],
    collectLogsMs: 3000)` — the keys in order, 500 ms apart (`delayMs`; 1000–1200
@@ -569,6 +596,12 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    - Android TV / Fire TV: printable ASCII only (other text is refused
      before anything is sent: use the TV's on-screen keyboard through
      `remote_press`). `replace: true` clears up to 200 characters.
+   - Google TV (`googletv`): the text goes in at the cursor of the focused
+     field, any characters; `replace: true` clears the field with
+     Backspace keys first. If the TV hasn't named a text field since
+     Beaver connected, the text is sent and the call says it may not have
+     landed: check in the app's logs. Some TVs show "Use keyboard on
+     mobile device screen" while Beaver is connected.
    - Apple TV: only while a text field has focus (otherwise the call says
      so). No Enter: `submit: true` is refused before anything is typed, so
      leave it out and move to the keyboard's Done key with `remote_press`.
@@ -576,8 +609,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    1920×1080 JPEG in 3–4 s on a webOS 4.0 TV; a PNG from Android), also
    saved under Beaver's caches folder (`path`). Unprotected video is
    captured; protected video may be black. LG and Android TV / Fire TV
-   only: on a Samsung TV or an Apple TV read the screen through the app
-   instead (its X-Ray `ui` toolbox, `toolboxes_list()`).
+   only: on a Samsung TV, an Apple TV or a `googletv` TV read the screen
+   through the app instead (its X-Ray `ui` toolbox, `toolboxes_list()`).
 6. `remote_app(host: "192.168.1.68", action: "close")` then
    `remote_app(host: "192.168.1.68", action: "launch")` — restart the app
    under test (`appId` defaults to the app of the session from that TV; with
@@ -589,7 +622,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    id is the package id on Android, the store's numeric id or the Tizen
    `<package>.<name>` id on Samsung, the bundle id on Apple TV. An Apple TV
    can't close an app: `remote_press(keys: ["HOME"])` leaves it, and the
-   app's own `app` toolbox restarts it.
+   app's own `app` toolbox restarts it. A `googletv` TV only launches: a
+   package id, or a link (`https://…`); a package that isn't installed
+   opens its store page. Closing and the app list answer "unsupported"
+   and name `driver: "androidtv"`.
 7. "It may have gone through": the request went out and the TV's answer
    never came. Look first (`remote_screenshot`, `remote_status`'s
    `foregroundApp`, or `beaver_status()` for the app's session; on a

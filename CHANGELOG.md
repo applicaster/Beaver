@@ -63,10 +63,21 @@ does the same for a manual release.
     has focus, launching apps. No screenshot, and it can't close an app.
     A tvOS simulator on this Mac is driven the same way (above).
 - **Agents:** `remote_status` and `remote_pair` take and return `driver`
-  (`lg`, `samsung`, `androidtv`, `appletv`) and list what each TV's remote
+  (`lg`, `samsung`, `androidtv`, `googletv`, `appletv`) and list what each TV's remote
   can do (`capabilities`, `keys`). An Apple TV pairs in two calls:
   `remote_pair` answers `codeNeeded`, then `remote_pair(code:)`. What a
   remote can't do answers "unsupported" with what to use instead.
+- **A second remote for Android TV and Google TV, with nothing to turn on
+  at the TV.** Kind **Google TV** (`driver: "googletv"`) is the remote the
+  Google TV phone app uses: no Developer options, no debugging. The TV
+  shows a 6-character code (0-9 and A-F); type it into the strip or the TV
+  Remote window. A mistyped code is caught on the Mac and can be typed
+  again. Keys, text into the focused field, launching an app by package
+  name or by link, and which app is in front. No screenshot, no app list
+  and it can't close an app: the ADB remote above has those. When a TV
+  answers both ways Beaver uses ADB; `driver: "googletv"`, or the kind in
+  **Add TV…**, chooses this one. A TV holds one pairing: pairing it the
+  other way replaces the first. Checked against a simulated TV only.
 
 ### Changed
 - **Quick clicks on the TV remote are no longer lost.** Up to five keys

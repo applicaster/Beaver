@@ -19,17 +19,25 @@ struct RemoteStripView: View {
     @AppStorage(RemoteStrip.visibleKey) private var enabled = true
     @State private var platform: String?
     @State private var host: String?
+    /// The kind of remote found for the TV `target` names.
+    @State private var found: (target: String, driver: RemoteDriver)?
     @State private var model: RemoteStripModel?
 
     private var liveSessionId: Int64? {
         env.viewingSessionId.flatMap { env.isLive($0) ? $0 : nil }
     }
 
-    /// The TV the strip drives, and its kind; nil when it doesn't show.
-    private var shown: (host: String, driver: RemoteDriver)? {
+    /// The viewed app's TV, by address and platform; nil when there is none to drive.
+    private var target: String? {
         guard RemoteStrip.isShown(enabled: enabled, isLive: liveSessionId != nil, platform: platform, host: host),
-              let host, let driver = RemoteDriver.forPlatform(platform) else { return nil }
-        return (host, driver)
+              let host, let platform else { return nil }
+        return "\(platform) \(host)"
+    }
+
+    /// The TV the strip drives, and its kind; nil when it doesn't show, or the kind isn't known yet.
+    private var shown: (host: String, driver: RemoteDriver)? {
+        guard let target, let host, let found, found.target == target else { return nil }
+        return (host, found.driver)
     }
 
     /// Changes when the strip drives another TV, or the same address as another kind of TV.
@@ -63,7 +71,22 @@ struct RemoteStripView: View {
                 if case .sessionUpdated(let session) = change, session.id == id { platform = session.platform }
             }
         }
-        // Showing touches no network: the first state is the key store's.
+        // Showing never prompts. It touches the network only for a platform with two kinds of remote and neither stored for
+        // the TV (Android TV, D107): one probe of those two says which.
+        .task(id: target) {
+            guard let target, let host else { return }
+            // Subscribed before the probe, so nothing falls between them.
+            let changes = env.remotes.changes()
+            if let driver = await env.remotes.driver(forSession: platform, at: host), !Task.isCancelled { found = (target, driver) }
+            // Paired the other way, in the TV Remote window or by an agent: the strip follows. Only what is stored counts
+            // here: a probe could disturb the pairing the TV shows a code for.
+            for await _ in changes {
+                if let driver = try? await env.remotes.driver(for: host, platform: platform, explicit: nil), !Task.isCancelled {
+                    found = (target, driver)
+                }
+            }
+        }
+        // The first state is the key store's.
         .task(id: shownKey) {
             model?.stop()
             model = nil

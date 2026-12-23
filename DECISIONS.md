@@ -4225,3 +4225,163 @@ Remote window; the two ship together.
   list (a second way to reach the device with its own failures; an agent
   on a Mac with a simulator has a shell, and the error hands it the
   command).
+
+## D107. A second Android TV remote: the Android TV Remote service, for a TV with no ADB
+
+**Status:** Accepted (2026-12-23). Adds to D104: the ADB driver stays.
+Built on D104–D106 and checked against a fake TV only; no TV has been
+driven with it.
+
+- **Decision:** a fifth driver, `googletv` ("Google TV"), speaks the
+  Android TV Remote protocol v2, the one the Google TV phone app uses: TLS
+  on ports 6467 (pairing) and 6466 (commands). Nothing has to be turned on
+  at the TV: no developer options, no debugging. It presses keys, types,
+  launches an app by package name or by link, and says which app is in
+  front. It has no screenshot, no app list and no close: those answer
+  `unsupported` and name the ADB driver. The ADB driver (`androidtv`)
+  stays for what only it has, and for Fire TV, which most likely has no
+  such service.
+- **Why:** a Google TV may offer only Android 11's "Wireless debugging",
+  which the ADB driver doesn't speak (D104), while its ports 6466 and 6467
+  are open. A tester's own TV usually has no debugging on at all.
+- **How:**
+  - **Ported from tronikos/androidtvremote2 0.3.3** (Apache-2.0:
+    `pairing.py`, `remote.py`, `polo.proto`, `remotemessage.proto`), as the
+    Apple TV driver is from pyatv. Its code was read, not run. Messages are
+    protobuf with a length in front; the dozen Beaver needs are written and
+    read by hand (`Beaver/Transport/Remote/GoogleTV/`), like OPACK and
+    TLV8. No new dependency.
+  - **Beaver's certificate is the credential.** For each TV Beaver makes
+    an RSA-2048 key and a self-signed certificate over it, and keeps both
+    in the TV's credential (the Keychain item of D101); Forget deletes
+    them. The certificate has the shape of the reference's, which TVs
+    take: X.509 v3, the name "Beaver", CA with path length 0, the name as
+    a SAN. Its dates are fixed (2020 to 2049), not "from now", so a TV
+    whose clock is off takes it too.
+  - **The identity is made in memory.** Network.framework wants a
+    `SecIdentity`, and macOS has no public call that makes one from a key
+    and a certificate outside a keychain. Beaver wraps the two in a
+    PKCS#12 it writes itself and imports that with
+    `kSecImportToMemoryOnly`: no keychain item, no prompt, no private API
+    (`ClientIdentity`). What the import takes was found by trying: the key
+    3DES-encrypted (a plain one is ignored without an error), a SHA-1 MAC,
+    a passphrase, and the same `localKeyID` on both bags. The container
+    never leaves the process, so its passphrase and old ciphers protect
+    nothing and needn't.
+    *Cost if wrong:* a later macOS that stops importing this shape breaks
+    pairing and every command of this driver, with an error that says so;
+    `ClientIdentityTests` fails on that macOS first.
+  - **Pairing is two calls and a code, as on an Apple TV**, but the code
+    is 6 characters, 0–9 and A–F. The first call makes the TV show it; the
+    second brings it. What Beaver sends then is SHA-256 over its own key,
+    the TV's key and the code's last four characters, and the code's first
+    two are that hash's first byte. So Beaver checks a typed code before it
+    sends anything: a mistyped one is refused on this Mac
+    (`codeMistyped`), the TV keeps showing its code and the person types
+    it again. A code the TV refuses ends the pairing (`wrongCode`). The
+    same hash is why a TV someone stands in for can't be paired: its key
+    is in it.
+  - **The TV's certificate is pinned from the pairing connection** (D101's
+    rule), and checked on every command connection before anything is
+    sent.
+    *Cost if wrong:* if a TV shows another certificate on 6466 than on
+    6467, every command fails with "a different certificate" right after
+    pairing. The fix is to pin on the first command connection instead.
+  - **A command connection is ready when the TV says so**, not when TLS
+    is up: with TLS 1.3 a client the server doesn't accept still gets a
+    finished handshake, and the refusal comes after it (seen against a
+    local server). Beaver answers the TV's `remote_configure` and
+    `remote_set_active`, waits for `remote_start`, and answers the TV's
+    pings (about every 5 s; a TV drops a remote after three unanswered). A
+    TV that closes before its first message no longer knows Beaver's
+    certificate: `notPaired`. A TV silent for 16 s (the reference's
+    figure) is let go, and the next call connects again. A stored
+    credential that can't be read is removed; one the TV turns away stays
+    until a new pairing replaces it.
+  - **Keys** are Android's keycodes, the ADB driver's table. The TV
+    answers nothing per key.
+  - **Text is inserted at the cursor** through the TV's remote keyboard
+    (`remote_ime_batch_edit`), with the counters the TV sent for the
+    focused field. It is "sent", never "typed": the TV confirms nothing.
+    When the TV has named no text field on this connection the call says
+    `unconfirmed`. Backspace and `replace` are keys, as with ADB: DEL, and
+    MOVE_END then DEL once per character the TV says the field holds (200
+    when it doesn't say, says it is empty, or anything was sent since it
+    said). Enter is the Enter key.
+  - **The TV gets 300 ms to say what follows** (`Setup.settle`, a guess):
+    after it is ready, to name the app in front and the focused field,
+    before the first text or foreground-app read on a connection; after
+    the clearing keys, to send the field's new counters; after a text, to
+    show that it had closed the connection. A `replace` with text takes
+    about 0.6 s.
+    *Cost if wrong:* a slower TV reads "no app yet" or `unconfirmed` on
+    the first call of a connection; the second call is right.
+  - **The foreground app** is what the TV last named, if it reads as a
+    package name. Anything else the TV puts there is dropped.
+  - **Beaver asks for the keyboard feature**, because typing and the
+    foreground app need it. The reference warns that some TVs then show
+    "Use keyboard on mobile device screen" in place of their own keyboard
+    while a remote is connected. Beaver's connection stays up for 5
+    minutes after the last call (D101).
+  - **Launch** sends `market://launch?id=<package>`, or a link as given
+    (anything with a scheme). The TV answers nothing; a package that isn't
+    installed opens its store page.
+  - **Which of the two Android drivers:**
+    - *Both answer at an address* (a TV with Network debugging on): ADB,
+      which does more. `driver: "googletv"` chooses this one. A driver
+      names the ones it yields to (`RemoteDriver.yieldsTo`).
+    - *A live Android TV app's session:* its platform fits both. The TV's
+      stored credential or saved kind decides, if it is one of the two;
+      otherwise the one that answers there (a probe of these two only,
+      ADB first), and ADB when neither does, so the error says what to
+      turn on. The tools, the strip and the window ask the same way
+      (`TVRemotes.driver(forSession:at:)`), and share one answer: it is
+      remembered for 30 s, or until that TV is paired, saved or
+      forgotten.
+      *Cost:* a TV whose debugging was just turned on, or that was asleep
+      when asked, reads as the other kind for up to 30 s; `driver` names
+      the kind at once. And D101's and D105's "showing the strip or the
+      window touches no network" now has this one probe as its exception.
+      It never prompts and shows nothing on the TV.
+    - *The strip, once shown,* follows only what is stored: when the TV
+      is paired the other way (in the window, by an agent) it becomes
+      that kind's strip. It doesn't probe again: a probe while the TV
+      shows a code could disturb that pairing. A TV that is forgotten
+      keeps its strip's kind until the strip is shown anew.
+    - *An address that holds another kind's key* (DHCP moved the TVs) is
+      not driven as that kind for an Android TV app's session: the two
+      Android kinds are asked instead.
+    - *One credential per address* (D101). Pairing a TV the other way
+      replaces it, and going back means pairing again: ADB shows "Allow
+      USB debugging?" for a new key, this driver a new code.
+      *Cost:* a tester who wants screenshots (ADB) and a quick check of
+      this driver on one TV pairs twice.
+- **Only a TV can tell:** that the certificate's shape is taken; how long
+  the code stays up; whether 6466 and 6467 show one certificate; what a TV
+  that forgot Beaver does on 6466; whether the TV names the focused field,
+  and its text, to a remote that connects after the field got focus;
+  whether DEL keys reach a field while the remote keyboard has it, and
+  whether an insert right after them is taken; the "keyboard on mobile
+  device" notice; whether the foreground app is told on connect or only
+  when it changes; app links other than `market://`.
+- **Alternatives:** Home Assistant's integration or the Python library
+  beside Beaver (a second runtime to install and keep; Beaver's own Swift
+  drivers stay); a protobuf library (a dependency for a dozen small
+  messages); `SecIdentityCreate` (three lines, private API in a notarized
+  app); the key in a keychain (a keychain item per TV and, for a build
+  signed differently, a prompt); ADB's Wireless debugging (developer
+  options, and its own pairing each time the TV forgets); one certificate
+  for every TV (Forget would leave Beaver able to reconnect).
+- **Later**, with Roku and Vizio (D105):
+  - *Exact volume.* Samsung: UPnP RenderingControl on port 9197, no
+    authentication (`GetVolume`, `SetVolume`, `GetMute`, `SetMute`). LG has
+    its own call. A Google TV reports level, maximum and mute to this
+    driver already.
+  - *Power.* Samsung: `KEY_POWER` turns it off, Wake-on-LAN turns it on
+    (the TV's "Power On with Mobile" must be on). A Google TV says whether
+    it is on.
+  - *Long press.* Samsung: Press and Release. Here: `START_LONG` and
+    `END_LONG`.
+  - **Not taken:** TVShot, a screenshot app for Samsung from
+    getuliobr/samsung-tv-remote: it is installed on the TV, uses private
+    Samsung libraries and serves the screen to anyone on the network.

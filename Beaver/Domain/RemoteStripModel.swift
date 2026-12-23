@@ -28,6 +28,7 @@ final class RemoteStripModel {
     /// What the person types on the TV; its field follows (`type`).
     private(set) var text = ""
     /// Why the TV didn't take the text (no keyboard open on it). The keys still work: they are how to open one.
+    /// In `codeEntry`: why the code typed last can't be the TV's, which still waits for it.
     private(set) var problem: String?
     /// `.pairing` is checking a code the person typed, not waiting on the TV.
     private(set) var checkingCode = false
@@ -204,6 +205,7 @@ final class RemoteStripModel {
         if state == .pairing {
             work?.cancel()
         } else if state == .codeEntry, work == nil {
+            problem = nil
             work = Task {
                 defer { work = nil }
                 await remotes.cancelPairing(host)
@@ -214,6 +216,7 @@ final class RemoteStripModel {
 
     private func pairing(code: String?) {
         state = .pairing
+        problem = nil
         checkingCode = code != nil
         work = Task {
             defer { work = nil }
@@ -225,7 +228,14 @@ final class RemoteStripModel {
                     await refresh()
                 } else if case .codeNeeded = outcome { state = .codeEntry } else { state = .ready }
             } catch {
-                if Task.isCancelled { await refresh() } else { state = Self.failed(error) }
+                if Task.isCancelled {
+                    await refresh()
+                } else if case .codeMistyped? = error as? TVRemoteError {
+                    // Nothing was sent, so the TV goes on showing its code: only the typing is done again.
+                    (state, problem) = (.codeEntry, error.localizedDescription)
+                } else {
+                    state = Self.failed(error)
+                }
             }
         }
     }

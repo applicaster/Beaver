@@ -171,16 +171,19 @@ enum RemoteTools {
             rows.append(Row(host: tv.host, driver: try await ctx.remotes.driver(for: tv.host, platform: nil, explicit: nil), tv: tv))
         }
         // An app whose address is this Mac's has no TV: not probed.
-        let probed = await withTaskGroup(of: (String, Bool, String?).self) { group in
+        let probed = await withTaskGroup(of: (String, RemoteDriver?, Bool, String?).self) { group in
             for row in rows {
                 guard let host = row.host, row.session == nil || !RemoteHost.isThisMac(host) else { continue }
-                let driver = row.driver?.id
                 group.addTask {
-                    (host, await ctx.remotes.isPaired(host, driver: driver), await ctx.remotes.unreachableReason(host, driver: driver))
+                    // Here and not above: where a platform has two kinds of remote, it may take a probe.
+                    var driver = row.driver
+                    if let session = row.session { driver = await ctx.remotes.driver(forSession: session.platform, at: host) }
+                    return (host, driver, await ctx.remotes.isPaired(host, driver: driver?.id),
+                            await ctx.remotes.unreachableReason(host, driver: driver?.id))
                 }
             }
-            var found: [String: (paired: Bool, problem: String?)] = [:]
-            for await (host, paired, problem) in group { found[host] = (paired, problem) }
+            var found: [String: (driver: RemoteDriver?, paired: Bool, problem: String?)] = [:]
+            for await (host, driver, paired, problem) in group { found[host] = (driver, paired, problem) }
             return found
         }
         guard !rows.isEmpty else {
@@ -220,7 +223,7 @@ enum RemoteTools {
             o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil)
             if let problem = state.problem {
                 o["problem"] = .string(problem)
-                problems.append((problem, host, RemoteDriver.texts(of: row.driver?.id ?? "").check))
+                problems.append((problem, host, RemoteDriver.texts(of: state.driver?.id ?? "").check))
             }
             json.append(.object(o))
             tvs.append((row.tv.flatMap { $0.name == nil && $0.model == nil ? nil : described($0) } ?? host) + "\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
@@ -271,7 +274,7 @@ enum RemoteTools {
         idempotent: true,
         inputSchema: ToolSchema.object([
             "timeoutMs": ToolSchema.integer("How long the call may take, connecting and waiting for Accept included. Default and max 50000."),
-            "code": ToolSchema.string("The code the TV shows, for a TV that pairs with a code: the first remote_pair call makes it show one. Never echoed back."),
+            "code": ToolSchema.string("For the second call, to a TV that pairs with a code: the code it shows since the first call, as a string — an Apple TV's 4 digits (\"0427\"), a Google TV's 6 characters 0-9 and A-F (\"04A1F3\"). Never echoed back."),
             "driver": driverSchema,
             "name": ToolSchema.string("What to call the TV on Beaver's list from now on, e.g. \"Living room\"; every remote_* tool then takes it as host. Default: the name it has, or none."),
             "host": hostSchema,
@@ -317,7 +320,8 @@ enum RemoteTools {
             let simulator = RemoteHost.simulatorUDID(host) != nil
             let read = "`xcrun simctl io \(host) screenshot <file>`, then read the picture"
             return ToolResult(
-                summary: "The \(shown.label) shows a code" + (simulator
+                // What the code looks like is the driver's to say: a person reads it out, or an agent off a picture.
+                summary: "The \(shown.label) shows a code (\(RemoteDriver.texts(of: shown.driver).pairHow))" + (simulator
                     ? " on the simulator's screen, a second or two after this call. Read it from a screenshot (\(read)) or ask the user, then call remote_pair again with it."
                     : ". Ask the user for it, then call remote_pair again with it."),
                 structured: ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
@@ -754,7 +758,7 @@ enum RemoteTools {
         let host: String
         let session: ResolvedSession?
         /// The kind of remote, as far as the caller, the session's platform and the key store say (D104 §3.2, rules
-        /// 1–3); nil until a probe says.
+        /// 1–3) or, for an app's session, the kind that answers there; else nil until a probe says.
         var driver: RemoteDriver?
         /// The target came from a device whose platform is known and is no kind of TV Beaver drives (design §4.2):
         /// what to say instead of "pair it", and an example call with `host`.
@@ -799,6 +803,11 @@ enum RemoteTools {
             guard case .unknownDriver(_, let known) = error else { throw error }
             throw ToolError("\(error.localizedDescription) Example: "
                 + "\(example(tool, target.host, [rest, "driver: \"\(known.first ?? "")\""].filter { !$0.isEmpty }.joined(separator: ", "))).")
+        }
+        // The session's platform has several kinds of remote and none of them is stored: never the one of another kind
+        // that is (DHCP moved the TVs).
+        if target.driver == nil, let session = target.session {
+            target.driver = await ctx.remotes.driver(forSession: session.session.platform, at: target.host)
         }
         return target
     }
@@ -912,6 +921,10 @@ enum RemoteTools {
                 + "Call again in a moment. Example: \(retry).")
         case .notPaired, .pairingTimedOut, .pairingDeclined, .certificateChanged, .keyNotKept, .wrongCode, .noPairingWaiting:
             return ToolError("\(lead)\(error.localizedDescription) Example: \(example("remote_pair", host)).")
+        case .codeMistyped(_, let driver):
+            // The second call again: without a code the TV would drop this pairing and show a new one.
+            return ToolError("\(lead)\(error.localizedDescription) Example: "
+                + "\(example("remote_pair", host, "code: \"<the 6 characters>\", driver: \"\(driver)\"")).")
         case .unconfirmed:
             return ToolError("\(error.localizedDescription) Example: \(check ?? Self.check(target)).")
         case .unsupported:

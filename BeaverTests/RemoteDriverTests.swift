@@ -178,6 +178,67 @@ struct RemoteDriverTests {
         #expect(stuck.calls.filter { $0 == "disconnect" }.count == 2)
     }
 
+    // MARK: - A platform with two kinds of remote (D107)
+
+    /// Two kinds for one platform, `second` yielding to `first`, and a third of another platform.
+    private struct TwoKinds {
+        let first = FakeRemoteDriver.Log(), second = FakeRemoteDriver.Log(), other = FakeRemoteDriver.Log()
+        let remotes: TVRemotes
+
+        init(memory: Duration = TVRemotes.answerMemory) {
+            var second = FakeRemoteDriver.driver(id: "two-second", platforms: ["two_tv"], log: second)
+            second.yieldsTo = ["two-first"]
+            remotes = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [
+                FakeRemoteDriver.driver(id: "two-other", platforms: ["other_tv"], log: other), second,
+                FakeRemoteDriver.driver(id: "two-first", platforms: ["two_tv"], log: first),
+            ], answerMemory: memory)
+        }
+
+        func kind(at host: String = host) async -> String? { await remotes.driver(forSession: "two_tv", at: host)?.id }
+        var probes: [Int] { [first, second, other].map { $0.calls.filter { $0 == "probe" }.count } }
+    }
+
+    @Test("Only the platform's kinds are probed, once for everyone who asks meanwhile; one still yields to the other")
+    func sessionProbesItsOwnKinds() async throws {
+        let tv = TwoKinds()
+        async let strip = tv.kind(), window = tv.kind(), agent = tv.kind()
+        #expect(await [strip, window, agent] == ["two-first", "two-first", "two-first"])
+        #expect(await tv.kind() == "two-first")
+        #expect(tv.probes == [1, 1, 0])
+        #expect(tv.other.calls.isEmpty)
+
+        // Nobody answers: the platform's first in the registry's order, and that is remembered too.
+        let silent = TwoKinds()
+        for log in [silent.first, silent.second] { log.update { $0.answers = false } }
+        #expect(await silent.kind() == "two-second")
+        #expect(await silent.kind() == "two-second")
+        #expect(silent.probes == [1, 1, 0])
+    }
+
+    @Test("What a probe found is asked again once it lapses, or the TV's record or key changed; another TV's change keeps it")
+    func sessionAnswerIsForgotten() async throws {
+        let short = TwoKinds(memory: .zero)
+        _ = await short.kind()
+        _ = await short.kind()
+        #expect(short.probes == [2, 2, 0])
+
+        let tv = TwoKinds()
+        tv.first.update { $0.answers = false }
+        #expect(await tv.kind() == "two-second")
+        tv.first.update { $0.answers = true }
+        try await tv.remotes.save("192.0.2.9", driver: "two-other")
+        #expect(await tv.kind() == "two-second")
+        #expect(tv.probes == [1, 1, 0])
+
+        // Paired and forgotten: while something is stored it decides, and afterwards the TV is asked again.
+        _ = try await tv.remotes.pair(Self.host, driver: "two-second", timeout: .seconds(5))
+        #expect(await tv.kind() == "two-second")
+        #expect(tv.probes == [1, 1, 0])
+        try await tv.remotes.forget(Self.host)
+        #expect(await tv.kind() == "two-first")
+        #expect(tv.probes == [2, 2, 0])
+    }
+
     // MARK: - Pairing with a code
 
     @Test("Code pairing: the TV shows a code, a second call finishes it; the code is in no result or journal entry")
@@ -428,6 +489,8 @@ final class FakeRemoteDriver: RemoteConnection {
             var answers = true
             /// The code a `.code` TV shows.
             var code = "1234"
+            /// A code that can't be one of this TV's: the driver says so by itself, and the pairing goes on waiting.
+            var mistyped: String?
             var pressDelay: Duration = .zero
             /// `close` is something this remote can't do.
             var noClose = false
@@ -521,6 +584,7 @@ final class FakeRemoteDriver: RemoteConnection {
             waiting.withLock { $0 = true }
             return .codeShown
         case (.code, let code?):
+            if code == log.script.mistyped, waiting.withLock({ $0 }) { throw TVRemoteError.codeMistyped(host: host) }
             guard waiting.withLock({ w in defer { w = false }; return w }) else { throw TVRemoteError.noPairingWaiting(host: host) }
             guard code == log.script.code else { throw TVRemoteError.wrongCode(host: host) }
         case (.prompt, _):

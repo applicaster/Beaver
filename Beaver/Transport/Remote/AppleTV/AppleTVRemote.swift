@@ -144,9 +144,12 @@ actor AppleTVRemote: RemoteConnection {
     }
 
     /// The TV shows four digits; one sent as a number (`code: 427`) lost its zeros.
-    static func padded(_ code: String) -> String {
-        guard code.count < 4, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return code }
-        return String(repeating: "0", count: 4 - code.count) + code
+    static func padded(_ code: String) -> String { padded(code, to: 4) }
+
+    /// The same for a code of another length (a Google TV's has 6 characters).
+    static func padded(_ code: String, to length: Int) -> String {
+        guard code.count < length, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return code }
+        return String(repeating: "0", count: length - code.count) + code
     }
 
     static func stored(_ credential: RemoteCredential) -> Stored? {

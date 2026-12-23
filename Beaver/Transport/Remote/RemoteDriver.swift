@@ -36,7 +36,7 @@ public struct RemoteDriver: Sendable {
     /// The registry probes on a remote made for that alone, whose `ready` is the probe's budget too.
     public struct Timing: Sendable { public var ready: Duration; public var info: Duration; public var probe: Duration }
 
-    /// "lg" | "samsung" | "androidtv" | "appletv": what credentials, `driver` arguments and errors name.
+    /// "lg" | "samsung" | "androidtv" | "googletv" | "appletv": what credentials, `driver` arguments and errors name.
     public let id: String
     /// "LG TV": how results name a TV whose model isn't known.
     public let name: String
@@ -53,21 +53,28 @@ public struct RemoteDriver: Sendable {
     /// Whether this kind of remote drives a simulator on this Mac, whose `host` is its UDID (D106). No other driver
     /// is ever pointed at one.
     public var drivesSimulators = false
+    /// The kinds that do more on a TV where both answer: probing leaves this one out there (D107).
+    public var yieldsTo: Set<String> = []
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
 
     /// Every kind of TV Beaver drives.
-    public static let all: [RemoteDriver] = [.lg(), .samsung(), .androidTV(), .appleTV()]
+    public static let all: [RemoteDriver] = [.lg(), .samsung(), .androidTV(), .googleTV(), .appleTV()]
 
     public static func named(_ id: String) -> RemoteDriver? { all.first { $0.id == id } }
 
     public static func forPlatform(_ platform: String?) -> RemoteDriver? { forPlatform(platform, among: all) }
 
-    /// Platforms are compared lowercased: a tvOS app's session says "tvOS".
+    /// The first of `all(for:among:)`: enough to know that there is one.
     static func forPlatform(_ platform: String?, among drivers: [RemoteDriver]) -> RemoteDriver? {
-        guard let platform = platform?.lowercased() else { return nil }
-        return drivers.first { $0.platforms.contains(platform) }
+        all(for: platform, among: drivers).first
+    }
+
+    /// Android TV has two (D107). Platforms are compared lowercased: a tvOS app's session says "tvOS".
+    static func all(for platform: String?, among drivers: [RemoteDriver]) -> [RemoteDriver] {
+        guard let platform = platform?.lowercased() else { return [] }
+        return drivers.filter { $0.platforms.contains(platform) }
     }
 
     /// "LG TV", "LG TV and Samsung TV", "LG TV, Samsung TV and Apple TV".

@@ -5,7 +5,8 @@
 //  D105: the TV Remote window. A list of TVs, the selected one's remote,
 //  and nothing about sessions: it works with no app connected. Only the
 //  person's click reaches a TV; opening the window or choosing a TV
-//  touches no network.
+//  touches no network, but for one probe (never a prompt) of a connected
+//  Android TV app's TV that isn't on the list: which kind it is (D107).
 //
 
 import SwiftUI
@@ -155,12 +156,16 @@ struct RemoteWindowView: View {
         let sessions = (try? await env.store.sessions()) ?? []
         var found: [SavedTV] = []
         for id in env.live.sessionIds {
-            guard let driver = RemoteDriver.forPlatform(sessions.first(where: { $0.id == id })?.platform),
+            let platform = sessions.first(where: { $0.id == id })?.platform
+            guard RemoteDriver.forPlatform(platform) != nil,
                   let host = await env.host(of: id).flatMap(RemoteHost.normalize), !RemoteHost.isThisMac(host),
-                  tvs?.contains(where: { $0.host == host }) != true, !found.contains(where: { $0.host == host }) else { continue }
+                  tvs?.contains(where: { $0.host == host }) != true, !found.contains(where: { $0.host == host }),
+                  let driver = await env.remotes.driver(forSession: platform, at: host) else { continue }
             found.append(SavedTV(host: host, driver: driver.id))
         }
-        connected = found
+        guard !Task.isCancelled else { return }
+        // Again: a probe takes a while, and the TV may be on the list by now.
+        connected = found.filter { live in tvs?.contains { $0.host == live.host } != true }
     }
 
     private func change(_ body: @escaping () async throws -> Void) {

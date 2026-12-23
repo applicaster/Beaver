@@ -90,6 +90,8 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     case unsupported(what: String, instead: String)
     /// The code given isn't the one the TV showed: that pairing is over.
     case wrongCode(host: String)
+    /// The code given can't be the one the TV shows. Beaver sent nothing: that pairing still waits for the right one.
+    case codeMistyped(host: String, driver: String = "googletv")
     /// A code came, but no pairing waits for one at that TV.
     case noPairingWaiting(host: String)
     /// A `driver` argument no kind of remote has.
@@ -146,6 +148,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
             [what, instead].map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
         case .wrongCode(let host):
             "The TV at \(host) didn't take that code, so the pairing is over. Pair again: the TV shows a new code."
+        case .codeMistyped(let host, _):
+            "That isn't the code the TV at \(host) shows: it has 6 characters, 0-9 and A-F. "
+                + "Beaver sent nothing, so the TV still shows its code: read it again and send it."
         case .noPairingWaiting(let host):
             "No pairing with the TV at \(host) is waiting for a code: none was started, it timed out, Beaver restarted, "
                 + "or the TV took its code off the screen. Start again: pair without a code, and the TV shows a new one."

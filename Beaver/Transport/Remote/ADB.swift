@@ -95,10 +95,10 @@ struct ADBKey: Sendable {
         var error: Unmanaged<CFError>?
         guard let publicKey = SecKeyCopyPublicKey(key),
               let der = SecKeyCopyExternalRepresentation(publicKey, &error) as Data?,
-              let numbers = Self.rsaPublicKey(der) else {
+              let (modulus, exponent) = Self.rsaPublicKey(der), modulus.count == 256, exponent.count <= 4 else {
             throw Failure(errorDescription: "Beaver couldn't read its key's public half: \(Self.describe(error))")
         }
-        return numbers
+        return (modulus, exponent.reduce(0) { $0 << 8 | UInt32($1) })
     }
 
     /// Android's `RSAPublicKey` (libcrypto_utils/android_pubkey): word count, n0inv, n, R² mod n, e — 524 bytes,
@@ -117,7 +117,7 @@ struct ADBKey: Sendable {
         return data
     }
 
-    private static func privateKey(_ der: Data) throws -> SecKey {
+    static func privateKey(_ der: Data) throws -> SecKey {
         let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
                                          kSecAttrKeyClass as String: kSecAttrKeyClassPrivate]
         var error: Unmanaged<CFError>?
@@ -128,8 +128,9 @@ struct ADBKey: Sendable {
         return key
     }
 
-    /// PKCS#1 `RSAPublicKey ::= SEQUENCE { n INTEGER, e INTEGER }`, the only DER Security hands out here.
-    private static func rsaPublicKey(_ der: Data) -> (Data, UInt32)? {
+    /// PKCS#1 `RSAPublicKey ::= SEQUENCE { n INTEGER, e INTEGER }`, the only DER Security hands out here. Any RSA size
+    /// (a TV's certificate has its own); both numbers are big-endian, without leading zeros.
+    static func rsaPublicKey(_ der: Data) -> (modulus: Data, exponent: Data)? {
         var bytes = [UInt8](der)[...]
         func element(_ tag: UInt8) -> ArraySlice<UInt8>? {
             guard bytes.count >= 2, bytes.removeFirst() == tag else { return nil }
@@ -146,12 +147,12 @@ struct ADBKey: Sendable {
         }
         guard let sequence = element(0x30) else { return nil }
         bytes = sequence
-        guard let n = element(0x02)?.drop(while: { $0 == 0 }), n.count == 256,
-              let e = element(0x02)?.drop(while: { $0 == 0 }), (1...4).contains(e.count) else { return nil }
-        return (Data(n), e.reduce(0) { $0 << 8 | UInt32($1) })
+        guard let n = element(0x02)?.drop(while: { $0 == 0 }), !n.isEmpty,
+              let e = element(0x02)?.drop(while: { $0 == 0 }), !e.isEmpty else { return nil }
+        return (Data(n), Data(e))
     }
 
-    private static func describe(_ error: Unmanaged<CFError>?) -> String {
+    static func describe(_ error: Unmanaged<CFError>?) -> String {
         error.map { ($0.takeRetainedValue() as Error).localizedDescription } ?? "no reason given"
     }
 }
@@ -436,7 +437,7 @@ actor ADBConnection {
     }
 
     /// A connection that didn't open: refused means nothing listens on the port.
-    private static func failure(_ error: NWError) -> Failure {
+    static func failure(_ error: NWError) -> Failure {
         switch error {
         case .posix(.ECONNREFUSED):
             return .refused

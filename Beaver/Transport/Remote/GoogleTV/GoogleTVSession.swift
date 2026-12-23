@@ -1,0 +1,131 @@
+//
+//  GoogleTVSession.swift
+//  Beaver
+//
+//  D107: a command connection the TV took Beaver on: the TV's half of the
+//  conversation. It answers what the TV asks (the features, its pings) for
+//  as long as the connection is open, also between calls, and keeps what the
+//  TV says unasked: the app in front and the text field that has focus.
+//  Ported from tronikos/androidtvremote2 0.3.3 (Apache-2.0), `remote.py`.
+//
+
+import Foundation
+
+actor GoogleTVSession {
+    /// A TV pings every 5 s or so when nothing else goes on; one silent this long lost power or the network. The
+    /// reference's figure.
+    static let silence = Duration.seconds(16)
+
+    private let link: GoogleTVLink
+    private let silence: Duration
+    private let requestTimeout: Duration
+
+    /// Something came from the TV: it knows Beaver's certificate.
+    private(set) var heard = false
+    private var started = false
+    /// When the TV said it takes commands.
+    private(set) var ready = ContinuousClock.now
+    /// The last word either way.
+    private var active = ContinuousClock.now
+    /// Beaver's own until the TV says what it supports, then what both do.
+    private(set) var features = GoogleTVWire.Features.asked
+    private(set) var model: String?
+    /// The app in front, as the TV last named it.
+    private(set) var app: String?
+
+    private var counter = 0, fieldCounter = 0
+    private var hasCounter = false, hasFieldCounter = false
+    /// What the focused field holds. Nil once it may hold something else: Beaver changed it, or the TV says it changed.
+    private var fieldText: String?
+
+    init(_ link: GoogleTVLink, silence: Duration, requestTimeout: Duration) {
+        self.link = link
+        self.silence = silence
+        self.requestTimeout = requestTimeout
+    }
+
+    var isOpen: Bool { get async { await link.isOpen } }
+    func close() async { await link.close() }
+
+    /// Returns once the TV takes commands (`remote_start`); from then on it is listened to until the connection ends.
+    func start(by deadline: ContinuousClock.Instant) async throws {
+        while !started { try await hear(by: deadline) }
+        ready = .now
+        Task { await self.listen() }
+    }
+
+    private func listen() async {
+        while true {
+            do {
+                try await hear(by: active.advanced(by: silence))
+            } catch GoogleTVLink.Failure.timedOut where active.advanced(by: silence) > .now {
+                // The TV doesn't ping while keys keep coming.
+            } catch {
+                return await link.close()
+            }
+        }
+    }
+
+    private func hear(by deadline: ContinuousClock.Instant) async throws {
+        let data = try await link.next(by: deadline)
+        heard = true
+        active = .now
+        // One that can't be read costs only itself: the frame's end is known.
+        guard let message = try? GoogleTVWire.message(data), let answer = answer(to: message) else { return }
+        try await link.send([answer], by: .now.advanced(by: requestTimeout))
+    }
+
+    private func answer(to message: GoogleTVWire.Message) -> Data? {
+        switch message {
+        case .configure(let offered, let model):
+            features.formIntersection(offered)
+            self.model = model.isEmpty ? nil : TVText.clean(model)
+            return GoogleTVWire.configure(features)
+        case .setActive: return GoogleTVWire.setActive(features)
+        case .ping(let value): return GoogleTVWire.pong(value)
+        case .start: started = true
+        case .app(let package, let counter, let field):
+            // Only what can be a package: the TV's words could be anything, typed text too.
+            if AndroidRemote.isAppId(package) { app = package }
+            // It replaces all that was known: with no counter in it, `edit` may fill it in.
+            (self.counter, hasCounter) = (counter, counter != 0)
+            fieldCounter = field?.counter ?? 0
+            hasFieldCounter = fieldCounter != 0
+            fieldText = hasFieldCounter ? field?.text : nil
+        case .keyboard(let field):
+            guard let field else { break }
+            (fieldCounter, hasFieldCounter, fieldText) = (field.counter, true, field.text)
+        case .edit(let counter, let fieldCounter):
+            if !hasCounter { self.counter = counter }
+            if !hasFieldCounter { self.fieldCounter = fieldCounter }
+            fieldText = nil
+        case .other: break
+        }
+        return nil
+    }
+
+    // MARK: - Sent, never acknowledged
+
+    /// Backspaces that empty the field; nil when the TV didn't say what it holds, or it may have changed since. An empty
+    /// text counts as not said: on the wire it looks like no text at all. One a Unicode scalar: never too few, and one
+    /// too many finds the field empty.
+    var backspaces: Int? { fieldText.flatMap { $0.isEmpty ? nil : $0.unicodeScalars.count } }
+
+    func press(_ codes: [Int]) async throws { try await send(codes.map(GoogleTVWire.key)) }
+
+    func launch(_ link: String) async throws { try await send([GoogleTVWire.launch(link)]) }
+
+    /// Into the field the TV last named; false when it named none.
+    func insert(_ text: String) async throws -> Bool {
+        let named = hasFieldCounter || fieldCounter != 0
+        try await send([GoogleTVWire.insert(text, counter: counter, fieldCounter: fieldCounter)])
+        return named
+    }
+
+    private func send(_ messages: [Data]) async throws {
+        // Any key can type (a digit, OK on the on-screen keyboard).
+        fieldText = nil
+        active = .now
+        try await link.send(messages, by: .now.advanced(by: requestTimeout))
+    }
+}

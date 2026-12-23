@@ -249,6 +249,37 @@ struct RemoteStripModelTests {
         #expect(model.typing)
     }
 
+    @Test("A mistyped code is typed again: the code field stays, a line says why without the code, and the right one pairs")
+    func mistypedCode() async throws {
+        let log = FakeRemoteDriver.Log(), host = "192.0.2.4"
+        log.update { $0.code = "04A1F3"; $0.mistyped = "04A1FE" }
+        let driver = FakeRemoteDriver.driver(id: "strip-coded", pairing: .code, log: log)
+        let model = RemoteStripModel(remotes: TVRemotes(keys: keys, drivers: [driver]), host: host, driver: driver)
+        await model.refresh()
+        func mistype() async throws {
+            model.pair()
+            try await idle(model)
+            #expect(model.state == .codeEntry && model.problem == nil)
+            model.pair(code: "04A1FE")
+            try await idle(model)
+            #expect(model.state == .codeEntry)
+            #expect(model.problem == TVRemoteError.codeMistyped(host: host).localizedDescription)
+            #expect(model.problem?.contains("04A1FE") == false)
+        }
+        // Given up: the line goes with the pairing.
+        try await mistype()
+        model.cancelPairing()
+        try await idle(model)
+        #expect(model.state == .unpaired && model.problem == nil)
+
+        try await mistype()
+        model.pair(code: "04A1F3")
+        #expect(model.problem == nil)
+        try await idle(model)
+        #expect(model.state == .ready)
+        #expect(log.calls.filter { $0 == "pair" }.count == 2, "only Pair… starts a pairing")
+    }
+
     @Test("A TV that takes only a whole text gets the whole text at every step")
     func wholeText() async throws {
         a.log.update { $0.wholeTextOnly = true }

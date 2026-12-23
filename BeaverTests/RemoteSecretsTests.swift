@@ -18,6 +18,8 @@ struct RemoteSecretsTests {
         let echoes: @Sendable () -> Int
         /// The fake answers like a TV again.
         var stopEchoing: @Sendable () -> Void = {}
+        /// The code the TV shows and the one it refuses, for a TV that takes only codes of its own making.
+        var codes: @Sendable () -> (right: String, wrong: String) = { (rightCode, wrongCode) }
         let stop: @Sendable () -> Void
     }
 
@@ -26,7 +28,7 @@ struct RemoteSecretsTests {
         let typing: @Sendable () async throws -> Stage
         /// An app id this kind of TV takes.
         let app: String
-        /// Not paired: the TV shows `rightCode`, and refuses any other with words that quote `wrongCode`. Only for the
+        /// Not paired: the TV shows `codes().right`, and refuses any other with words that quote `codes().wrong`. Only for the
         /// drivers that pair with a code.
         var pairing: (@Sendable () async throws -> Stage)?
     }
@@ -82,7 +84,34 @@ struct RemoteSecretsTests {
             setup.tv.update { $0.code = rightCode; $0.echoInSetupM3 = wrongCode }
             return try stage(setup)
         }),
+        "googletv": Case(typing: {
+            let setup = try await GoogleTVSetup.start()
+            setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: (7, "old"))]; $0.echoesText = true }
+            return try stage(setup, wrong: "")
+        }, app: "com.x.y", pairing: {
+            let setup = try await GoogleTVSetup.start(paired: false)
+            // Beaver sends only a code that fits both certificates: these do, with another nonce each. Mostly letters, so
+            // neither is part of a number.
+            let wrong = FakeGoogleTV.code([0xFA, 0xDE])
+            setup.tv.update { $0.nonce = [0xBE, 0xDA]; $0.refusal = wrong }
+            return try stage(setup, wrong: wrong)
+        }),
     ]
+
+    private static func stage(_ setup: GoogleTVSetup, wrong: String) throws -> Stage {
+        let store = try LogStore(source: .inMemory)
+        let server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: setup.remotes()),
+                               journal: AgentJournal(store: store))
+        return Stage(store: store, call: { tool, arguments in
+            let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": ["name": .string(tool), "arguments": arguments]]).data()
+            let data = try #require(await server.handle(body, client: "claude-code/2.1", protocolVersion: "2025-06-18"))
+            // Commands are sent, not answered: the TV has read them, and Beaver its echoes, once both are in step.
+            if setup.tv.seen.active.count > 0 { try await setup.tv.sync() }
+            return try #require(try JSON.parse(data)["result"])
+        }, received: { text in setup.tv.seen.edits.contains { $0.text == text } }, echoes: { setup.tv.seen.echoes },
+        stopEchoing: { setup.tv.update { $0.refusal = nil } }, codes: { (setup.tv.code, wrong) }, stop: { setup.stop() })
+    }
 
     private static func stage(_ setup: AppleTVSetup) throws -> Stage {
         let store = try LogStore(source: .inMemory)
@@ -149,17 +178,18 @@ struct RemoteSecretsTests {
         defer { stage.stop() }
         let start: JSON = ["host": .string(Self.host), "driver": .string(driver)]
         func finish(_ code: String) -> JSON { ["host": .string(Self.host), "driver": .string(driver), "code": .string(code)] }
-        var results = [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(Self.wrongCode))]
+        let (right, wrong) = stage.codes()
+        var results = [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(wrong))]
         #expect(results[0]["structuredContent"]?["outcome"] == "codeNeeded", "\(results[0].text)")
         #expect(results[0]["structuredContent"]?["driver"]?.string == driver)
         // The TV's words with the code in them came with the very answer that says it is wrong.
         #expect(results[1].text.contains(TVRemoteError.wrongCode(host: Self.host).localizedDescription), "\(results[1].text)")
         #expect(stage.echoes() > 0)
         stage.stopEchoing()
-        results += [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(Self.rightCode))]
+        results += [try await stage.call("remote_pair", start), try await stage.call("remote_pair", finish(right))]
         #expect(results[2]["structuredContent"]?["outcome"] == "codeNeeded", "\(results[2].text)")
         #expect(results[3]["structuredContent"]?["outcome"] == "paired", "\(results[3].text)")
         #expect(results[3]["structuredContent"]?["driver"]?.string == driver)
-        try await Self.expectNone(of: Self.forms(Self.rightCode, Self.wrongCode), in: results, stage)
+        try await Self.expectNone(of: Self.forms(right, wrong), in: results, stage)
     }
 }

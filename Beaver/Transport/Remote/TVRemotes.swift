@@ -28,6 +28,9 @@ public actor TVRemotes {
     static let busyWait = Duration.seconds(5)
     /// Each kind of remote's answer to a probe (D101). The registry gives up on a probe 1 s after it.
     static let probeTimeout = Duration.seconds(3)
+    // ponytail: a TV whose debugging was just turned on reads as the other kind for up to 30 s; `driver:` names it at once.
+    /// How long `driver(forSession:at:)` remembers which kind answered at an address.
+    static let answerMemory = Duration.seconds(30)
 
     /// The kinds of remote this registry drives: `RemoteDriver.all`, or a test's.
     public nonisolated let drivers: [RemoteDriver]
@@ -46,6 +49,10 @@ public actor TVRemotes {
     /// The TVs a person or an agent saved (D105). `tvs()` adds the paired ones without a record.
     private var saved: [SavedTV]
     private let storage: SavedTV.Storage
+    /// By host, the kind that answered there (nil: none did) or the probe still finding out: the strip, the window and an
+    /// agent ask at the same moment, when an app connects.
+    private nonisolated let answers = Mutex<[String: (kind: Task<RemoteDriver?, Never>, until: ContinuousClock.Instant)]>([:])
+    private let answerMemory: Duration
     private nonisolated let observers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
     /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`.
@@ -63,12 +70,13 @@ public actor TVRemotes {
     }
 
     /// Tests: these drivers and no others. Their names and texts become what errors and labels with their ids say.
-    /// `probeTimeout` shortens a probe's budget.
+    /// `probeTimeout` shortens a probe's budget, `answerMemory` how long what it found is remembered.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
          readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout,
-         storage: SavedTV.Storage = .memory) {
+         answerMemory: Duration = TVRemotes.answerMemory, storage: SavedTV.Storage = .memory) {
         RemoteDriver.register(drivers)
+        self.answerMemory = answerMemory
         self.storage = storage
         saved = storage.load().flatMap { try? JSONDecoder().decode([SavedTV].self, from: $0) } ?? []
         self.drivers = drivers
@@ -171,6 +179,7 @@ public actor TVRemotes {
                 keys.remove(host)
             }
             saved.removeAll { $0.host == host }
+            changed(host)
             put(moved)
             await remotes.removeValue(forKey: host)?.remote.disconnect()
             return moved
@@ -184,7 +193,7 @@ public actor TVRemotes {
         try await holding(host, wait: true) {
             saved.removeAll { $0.host == host }
             keys.remove(host)
-            persist()
+            persist(host)
             await remotes.removeValue(forKey: host)?.remote.disconnect()
         }
     }
@@ -198,7 +207,9 @@ public actor TVRemotes {
         }
     }
 
-    private nonisolated func changed() {
+    /// The credential or the record of the TV at `host` changed: what a probe found there may no longer hold.
+    private nonisolated func changed(_ host: String) {
+        answers.withLock { $0[host] = nil }
         for observer in observers.withLock({ Array($0.values) }) { observer.yield() }
     }
 
@@ -207,39 +218,70 @@ public actor TVRemotes {
     private func put(_ tv: SavedTV) {
         saved.removeAll { $0.host == tv.host }
         saved.append(tv)
-        persist()
+        persist(tv.host)
     }
 
-    private func persist() {
+    private func persist(_ host: String) {
         if let data = try? JSONEncoder().encode(saved) { storage.save(data) }
-        changed()
+        changed(host)
     }
 
     /// What a driver's remote sees of the key store.
     private nonisolated func view(of driver: RemoteDriver) -> DriverKeys {
-        DriverKeys(base: keys, driver: driver.id) { [weak self] in self?.changed() }
+        DriverKeys(base: keys, driver: driver.id) { [weak self] in self?.changed($0) }
     }
 
     // MARK: - Which driver (design §3.2)
 
     /// Rules 1–3: the caller's `explicit` id, else the session's `platform`, else the stored credential's driver, else
     /// the kind it was saved as (D105).
+    /// A platform with several kinds of remote (Android TV, D107) names none by itself: the credential's or the saved one
+    /// does, if it is one of them.
     /// Nil when none says (rule 4 is `detect`). Touches no network; an unknown `explicit` id throws, listing the ids.
     /// A simulator's UDID as `host` (D106) is the simulator driver's whatever else says, and no other driver's.
     public func driver(for host: String, platform: String?, explicit: String?) throws -> RemoteDriver? {
         if let explicit = explicit?.trimmingCharacters(in: .whitespaces).lowercased(), !explicit.isEmpty {
             return try registered(explicit, for: host)
         }
-        return simulatorDriver(host) ?? RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host) ?? savedDriver(host)
+        if let simulator = simulatorDriver(host) { return simulator }
+        let kept = [credentialDriver(host), savedDriver(host)].compactMap(\.self)
+        let fitting = RemoteDriver.all(for: platform, among: drivers)
+        switch fitting.count {
+        case 0: return kept.first
+        case 1: return fitting[0]
+        default: return kept.first { kind in fitting.contains { $0.id == kind.id } }
+        }
     }
 
-    /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order.
+    /// The kind of remote for the TV a live app's session comes from: `driver(for:platform:explicit:)`, and where that
+    /// leaves several, the first of them that answers there (a probe of these alone, never a prompt; remembered for
+    /// `answerMemory`). When none does, the platform's first: its errors say what to turn on.
+    public func driver(forSession platform: String?, at host: String) async -> RemoteDriver? {
+        if let known = try? driver(for: host, platform: platform, explicit: nil) { return known }
+        let fitting = RemoteDriver.all(for: platform, among: drivers)
+        guard fitting.count > 1, let host = RemoteHost.normalize(host) else { return fitting.first }
+        let asked = answers.withLock { answers in
+            if let kept = answers[host], kept.until > .now { return kept.kind }
+            let kind = Task { await probeAll(host, among: fitting).found.first }
+            answers[host] = (kind, .now.advanced(by: answerMemory))
+            return kind
+        }
+        let answered = await asked.value
+        // Again: the probe took a while, and the TV may have been paired meanwhile.
+        if let known = try? driver(for: host, platform: platform, explicit: nil) { return known }
+        return fitting.first { $0.id == answered?.id } ?? fitting[0]
+    }
+
+    /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order, without
+    /// one that yields to another found there (`RemoteDriver.yieldsTo`).
     /// A probe never pairs, prompts or shows a code.
     public func detect(_ host: String) async -> [RemoteDriver] { await probeAll(host).found }
 
     /// `detect`, and what a TV that took a probe's connection and closed it says: when no kind answers, that is why. Only a
     /// refused connection counts: another refusal (Samsung's, of a page too long) may come from something that is no TV.
-    private func probeAll(_ host: String) async -> (found: [RemoteDriver], refusal: TVRemoteError?) {
+    /// `kinds` nil: all of them.
+    private func probeAll(_ host: String, among kinds: [RemoteDriver]? = nil) async -> (found: [RemoteDriver], refusal: TVRemoteError?) {
+        let drivers = kinds ?? drivers
         guard let host = RemoteHost.normalize(host) else { return ([], nil) }
         // A UDID is no network name: a driver that drives no simulator would look it up in DNS.
         let simulator = RemoteHost.simulatorUDID(host) != nil
@@ -252,7 +294,8 @@ public actor TVRemotes {
                 if problem == nil { answered.insert(i) }
                 if case .refused(what: "the connection", _)? = problem { refusal = problem }
             }
-            return (drivers.indices.filter(answered.contains).map { drivers[$0] }, refusal)
+            let found = drivers.indices.filter(answered.contains).map { drivers[$0] }, ids = Set(found.map(\.id))
+            return (found.filter { $0.yieldsTo.isDisjoint(with: ids) }, refusal)
         }
     }
 
@@ -535,11 +578,11 @@ public actor TVRemotes {
 private struct DriverKeys: RemoteKeyStore {
     let base: any RemoteKeyStore
     let driver: String
-    /// Tells `TVRemotes.changes()` that a TV was paired, or its key dropped.
-    let changed: @Sendable () -> Void
+    /// Tells `TVRemotes` that the TV at this address was paired, or its key dropped.
+    let changed: @Sendable (_ host: String) -> Void
 
     func load(_ host: String) -> RemoteCredential? { base.load(host).flatMap { $0.driver == driver ? $0 : nil } }
-    func save(_ credential: RemoteCredential, for host: String) { base.save(credential, for: host); changed() }
-    func remove(_ host: String) { if load(host) != nil { base.remove(host); changed() } }
+    func save(_ credential: RemoteCredential, for host: String) { base.save(credential, for: host); changed(host) }
+    func remove(_ host: String) { if load(host) != nil { base.remove(host); changed(host) } }
     func hosts() -> [String] { base.hosts() }
 }

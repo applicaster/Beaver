@@ -14,6 +14,11 @@ import Foundation
 import Synchronization
 
 enum RemoteTLS {
+    /// The SHA-256 of a certificate in DER, as credentials keep it.
+    static func fingerprint(_ certificate: Data) -> String {
+        SHA256.hash(data: certificate).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// The TLS rule (trust on first use): the hash to store with the key,
     /// nil when there's nothing new to store (plain `ws`, or the same
     /// certificate); a different certificate throws before anything is sent.
@@ -96,7 +101,7 @@ final class SessionDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
               RemoteHost.normalize(space.host) == host,
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
         else { return completionHandler(.performDefaultHandling, nil) }
-        let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+        let hash = RemoteTLS.fingerprint(SecCertificateCopyData(leaf) as Data)
         do {
             _ = try RemoteTLS.checkCertificate(stored: keys.load(host)?.certSHA256, presented: hash, host: host)
             state.withLock { $0.presented = hash }

@@ -87,8 +87,12 @@ extension WSServer {
 /// address, and a client to 127.0.0.1 then reaches the wrong one; and once
 /// the server stops, its port goes to some client, after which nothing can
 /// listen on it for 30 s (`TIME_WAIT`), which the rebind tests need to.
+///
+/// A run must not take more than `perProcess`: past it the numbers start over,
+/// and a fake on 127.0.0.1 gets the clients of a `WSServer` still on that
+/// port. A whole run takes about 110.
 enum TestPort {
-    private static let first = 20_000, perProcess = 100
+    private static let first = 20_000, perProcess = 200
     private static let taken = Mutex(0)
 
     /// The next port of this process's range.
