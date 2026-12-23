@@ -28,8 +28,10 @@ struct BeaverApp: App {
     @AppStorage(AgentAccess.enabledKey) private var agentAccessEnabled = true
     private let agentAccess: AgentAccess
 
-    /// View → TV Remote (D101): the Log feed's remote strip, on by default.
+    /// View → TV Remote in Log Feed (D101): the Log feed's remote strip, on by default.
     @AppStorage(RemoteStrip.visibleKey) private var tvRemoteVisible = true
+    /// The TV Remote window's pin (D105).
+    @AppStorage(RemoteWindowView.onTopKey) private var tvRemoteOnTop = false
 
     /// Serializes `applyAgentAccess()` calls so a quick off→on toggle
     /// doesn't race the previous stop against the next start.
@@ -165,9 +167,20 @@ struct BeaverApp: App {
                 .disabled(env.agentAccessPort == nil)
             }
             CommandGroup(after: .toolbar) {
-                Toggle("TV Remote", isOn: $tvRemoteVisible)
+                Toggle("TV Remote in Log Feed", isOn: $tvRemoteVisible)
             }
         }
+
+        // D105: a remote with no app connected. macOS lists it in the Window menu.
+        Window("TV Remote", id: RemoteWindowView.id) {
+            RemoteWindowView().environment(env)
+        }
+        .keyboardShortcut("r", modifiers: [.command, .option])
+        .windowResizability(.contentSize)
+        .windowLevel(tvRemoteOnTop ? .floating : .normal)
+        .defaultPosition(.topTrailing)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
 
         // D92 (amends D62): Beaver → Settings… (⌘,) and the sidebar's gear.
         Settings {

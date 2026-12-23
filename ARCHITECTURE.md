@@ -98,7 +98,7 @@ this document gets updated.
 | `WSServer`            | `actor`                  | Owns `NWListener` + current `NWConnection`. Inbound frames published as `AsyncStream<Inbound>`, bracketed by `.connected` / `.disconnected`. |
 | `ProtocolDecoder`     | Free function / struct   | Pure. Stateless. Called from WSServer's consumer task. |
 | `TVBridge`            | `actor`                  | Connect a TV… (D94): reads a smart TV over the Chrome DevTools Protocol and is a `register` client of our own WSServer (ws://127.0.0.1:9080), so the TV takes the inbound path above. `CDP` holds the pure mapping. Stops when WSServer closes its connection. |
-| `TVRemotes`           | `actor`                  | D101: every TV Beaver drives like its remote, by address (`Transport/Remote/`). One instance in `AppEnvironment`, shared by the `remote_*` tools and the Log feed's remote strip; one sequence at a time per TV; connects lazily, closes after 5 idle minutes. `LGRemote` (the SSAP driver, an actor) implements `TVRemote`; keys live in the Keychain (`RemoteKeyStore`). |
+| `TVRemotes`           | `actor`                  | D101, D104: every TV Beaver drives like its remote, by address (`Transport/Remote/`). One instance in `AppEnvironment`, shared by the `remote_*` tools, the Log feed's remote strip and the TV Remote window (D105); one sequence at a time per TV; connects lazily, closes after 5 idle minutes. It picks a `RemoteDriver` per TV (the caller's `driver`; a tvOS simulator's UDID, always the Apple TV's (D106); the session's platform; the stored credential; the saved kind; else a probe) from `RemoteDriver.all`: `lg` (`LGRemote`, SSAP), `samsung` (`SamsungRemote`, the Tizen channel), `androidtv` (`AndroidRemote`, ADB spoken natively), `appletv` (`AppleTVRemote`, the Companion protocol). Each remote is an actor implementing `TVRemote`; credentials live in the Keychain (`RemoteKeyStore`), one per address, shown only to the driver that made it. D105: it also keeps the list of TVs (`SavedTV`, in `UserDefaults`) and tells its views of changes (`changes()`). |
 | `LogStore`            | `actor`                  | Owns a single GRDB `DatabaseQueue`. All reads and writes go through it. Publishes `AsyncStream<StoreChange>` notifications. |
 | `LogFeedViewModel`    | `@MainActor @Observable` | Subscribes to `LogStore` snapshots, owns visible-window state, manages follow-tail/auto-pause. Owned by `MainWindow` (see D32), keyed by `env.viewingSessionId`. |
 | `StoragesViewModel`   | `@MainActor @Observable` | Owns selected tab + current snapshot. Triggers `storage.list` on activation. Same ownership model as `LogFeedViewModel` — lives on `MainWindow`, not on `StoragesView`. |
@@ -444,11 +444,19 @@ Beaver/
 │   ├── Transport/
 │   │   ├── WSServer.swift
 │   │   ├── ProtocolDecoder.swift
-│   │   └── Remote/                 # D101: a TV driven like its remote
-│   │       ├── TVRemote.swift      (the driver protocol, RemoteKey, TVRemoteError, RemoteHost)
+│   │   └── Remote/                 # D101, D104: a TV driven like its remote
+│   │       ├── TVRemote.swift      (what a remote does, RemoteKey, TVRemoteError, RemoteHost)
+│   │       ├── RemoteDriver.swift  (D104: one kind of remote as a value; RemoteDriver.all)
+│   │       ├── RemoteTLS.swift     (the certificate rule LG and Samsung share)
 │   │       ├── LGRemote.swift      (LG webOS over SSAP)
-│   │       ├── RemoteKeyStore.swift (pairing keys in the Keychain)
-│   │       └── TVRemotes.swift     (the registry actor the tools and the strip share)
+│   │       ├── SamsungRemote.swift (Samsung Tizen: the remote channel and REST on 8002)
+│   │       ├── ADB.swift           (Android's debug bridge on TCP 5555: packets, key, connection)
+│   │       ├── AndroidRemote.swift (Android TV and Fire TV over ADB)
+│   │       ├── AppleTV/            (Companion: OPACK, TLV8, SRP, HAP pairing, text plists, the remote)
+│   │       ├── Simulators.swift    (D106: booted simulators from the process table; a tvOS one is an Apple TV by its UDID)
+│   │       ├── RemoteKeyStore.swift (pairing credentials in the Keychain)
+│   │       ├── SavedTV.swift       (D105: a TV on the list: address, kind, name)
+│   │       └── TVRemotes.swift     (the registry actor the tools and both views share)
 │   ├── Features/
 │   │   ├── LogFeed/
 │   │   │   ├── LogFeedView.swift
@@ -472,7 +480,8 @@ Beaver/
 │   │   │   └── PlayerControlsView.swift  # D99: player block, pinned under the pane
 │   │   ├── Remote/
 │   │   │   ├── RemoteStripView.swift     # D101: TV remote strip, above the player block
-│   │   │   └── RemoteStripModel.swift    (its rules for tests: Domain/RemoteStrip.swift)
+│   │   │   ├── RemoteWindowView.swift    # D105: the TV Remote window and its list of TVs
+│   │   │   └── RemoteControlsView.swift  # the keys both show (their model: Domain/RemoteStripModel.swift)
 │   │   └── Shared/
 │   │       ├── JSONSyntaxText.swift   (D18 colour palette + row builder)
 │   │       └── Toast.swift            (D33 ToastCenter + ToastPresenter)

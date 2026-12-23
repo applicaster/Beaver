@@ -876,6 +876,7 @@ extension WSServer.State {
 private struct ConnectionPlaceholder: View {
     let state: WSServer.State
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         ContentUnavailableView {
@@ -890,6 +891,7 @@ private struct ConnectionPlaceholder: View {
             switch state {
             case .listening, .clientDisconnected:
                 Button("TV? Connect a TV…") { env.showingConnectTV = true }
+                Button("TV Remote") { openWindow(id: RemoteWindowView.id) }
             case .stopped, .clientConnected, .failed:
                 EmptyView()
             }

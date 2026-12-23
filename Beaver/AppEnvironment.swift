@@ -17,7 +17,7 @@ public final class AppEnvironment {
     public let server: WSServer
 
     /// The TVs Beaver drives like their remote (D101); the tools and the strip share it.
-    public let remotes = TVRemotes(keys: KeychainRemoteKeyStore())
+    public let remotes = TVRemotes(keys: KeychainRemoteKeyStore(), storage: .userDefaults)
 
     /// Connected devices: which connection writes which live session (D73).
     /// Drives where inbound events get appended.
@@ -199,8 +199,10 @@ extension AppEnvironment: DeviceLink {
     }
 
     nonisolated public func host(of sessionId: Int64) async -> String? {
-        guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }) else { return nil }
-        return await server.peerHost(connection)
+        guard let connection = await MainActor.run(body: { self.live.connection(for: sessionId) }),
+              let peer = await server.peer(connection) else { return nil }
+        // D106: an app in a tvOS simulator on this Mac is driven at its simulator, which goes by its UDID.
+        return Simulators.host(ofPeer: peer.host, port: peer.port, server: server.listeningPort)
     }
 
     nonisolated public func connectTV(host: String, port: Int, name: String?) async throws -> Int64 {

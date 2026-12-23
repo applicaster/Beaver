@@ -25,8 +25,12 @@ public struct MCPServer: Sendable {
         commands_send): they cover the whole session, check the app applied a change and show it to the user. \
         The app's logs.* only add what it logged before connecting; its storage.set sends values with spaces. \
         A smart TV has no SDK: connect it with devices_connect_tv (its IP and DevTools port); it only \
-        sends logs. An LG TV can be driven like its remote (keys, text, apps, a screenshot) with the \
-        remote_* tools; pair it once with remote_pair while someone accepts the prompt on the TV. \
+        sends logs. A TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))) can be driven like its remote (keys, \
+        text, apps, a screenshot where its remote has one) with the remote_* tools; pair it once with remote_pair: \
+        someone accepts the prompt on the TV, or the TV shows a code you pass back as code. A TV's name on Beaver's list works as host. remote_status says what \
+        each TV's remote can do; "unsupported" names what to use instead, so don't retry it. A tvOS app in a \
+        simulator on this Mac is driven the same way (deviceId, or host: the simulator's UDID); its pairing code is \
+        on the simulator's screen: read it with xcrun simctl io <UDID> screenshot <file>. \
         If no device is connected you can still read past sessions \
         (sessions_list) and log files the user has (sessions_import). For what's broken in a session, \
         issues_list: its warnings and errors grouped by signature, each with a filter for its events. When it works in one session and \

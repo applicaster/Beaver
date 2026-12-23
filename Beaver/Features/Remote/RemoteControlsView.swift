@@ -1,0 +1,359 @@
+//
+//  RemoteControlsView.swift
+//  Beaver
+//
+//  D105: the TV remote's keys, text field and camera, and the line that
+//  says why they don't work yet (not paired, a code to type, an error).
+//  Two layouts of one view: the Log feed's strip (D101) and the TV Remote
+//  window. D104: the TV's driver says how it pairs, and what its remote
+//  can't do isn't shown.
+//
+
+import SwiftUI
+
+struct RemoteControlsView: View {
+    enum Layout { case strip, window }
+
+    let model: RemoteStripModel
+    let layout: Layout
+    /// The code the TV shows while pairing; cleared once sent or cancelled.
+    @State private var code = ""
+    @State private var showsMore = false
+    @FocusState private var keysFocused: Bool
+    @FocusState private var textFocused: Bool
+
+    var body: some View {
+        switch layout {
+        case .strip:
+            if model.state == .ready { stripKeys } else { statusLine }
+        case .window:
+            VStack(spacing: 14) {
+                // The keys stay in place while a line explains why they don't work, so the window keeps its size.
+                pad.disabled(model.state != .ready)
+                if model.state != .ready { statusLine }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        switch model.state {
+        case .unpaired:
+            line("\(model.driver.name) at \(model.host) isn't paired", button: "Pair…",
+                 help: "Pair with the TV: \(Self.pairHow(model))") { model.pair() }
+        case .pairing:
+            line(model.checkingCode ? "Checking the code…" : model.driver.texts.pairingLine, button: "Cancel",
+                 help: model.driver.pairing == .prompt ? "Stop waiting for the TV's prompt" : "Stop pairing with the TV") {
+                model.cancelPairing()
+            }
+        case .codeEntry:
+            codeLine(model)
+        case .error(let reason, .pair):
+            line(reason, button: "Pair…", help: "Pair with the TV again: \(Self.pairHow(model))") { model.pair() }
+        case .error(let reason, .retry):
+            line(reason, button: "Retry", help: "Dismiss this and try again") { Task { await model.refresh() } }
+        case .ready, nil:
+            EmptyView()
+        }
+    }
+
+    private var stripKeys: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Two rows in the usual pane; one when it's wide enough, three when it's narrowest.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { label(model); nav(model); media(model); textRow(model) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { label(model); nav(model); media(model) }
+                    textRow(model)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { label(model); nav(model) }
+                    media(model)
+                    textRow(model)
+                }
+            }
+            if let note = model.problem ?? model.note {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private static func pairHow(_ model: RemoteStripModel) -> String {
+        model.driver.pairing == .prompt ? "accept the prompt it shows" : "type the code it shows"
+    }
+
+    /// The TV shows a code: the person types it here. It goes to the TV once, and nowhere else.
+    private func codeLine(_ model: RemoteStripModel) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("Type the code the TV shows").font(.caption).lineLimit(2)
+            Spacer(minLength: 8)
+            TextField("Code", text: $code)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 80)
+                .onSubmit { sendCode(model) }
+                .accessibilityLabel("The code the TV shows")
+            Button("Pair") { sendCode(model) }
+                .controlSize(.small).disabled(code.isEmpty).help("Pair with the code the TV shows")
+            Button("Cancel") {
+                code = ""
+                model.cancelPairing()
+            }
+            .controlSize(.small).help("Stop pairing with the TV")
+        }
+    }
+
+    private func sendCode(_ model: RemoteStripModel) {
+        let typed = code.trimmingCharacters(in: .whitespaces)
+        code = ""
+        model.pair(code: typed)
+    }
+
+    private func line(_ text: String, button: String, help: String, action: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).font(.caption).lineLimit(3).help(text)
+            Spacer(minLength: 8)
+            Button(button, action: action).controlSize(.small).help(help)
+        }
+    }
+
+    // MARK: - Keys
+
+    /// Click it, then the Mac's arrows, Return and Esc/⌫ drive the TV. Only
+    /// this label takes them: the text field and the Log feed keep their keys.
+    private func label(_ model: RemoteStripModel) -> some View {
+        Text("TV")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(keysFocused ? Color.accentColor : .secondary)
+            .padding(.horizontal, 4)
+            .focusable()
+            .focused($keysFocused)
+            .onTapGesture { keysFocused = true }
+            .modifier(RemoteKeyboard(model: model, focused: keysFocused))
+            .help("Click, then use the arrow keys, Return (OK) and Esc or ⌫ (Back) to drive the TV; letters type on it")
+            .accessibilityLabel("TV remote keyboard")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { keysFocused = true }
+    }
+
+    private func nav(_ model: RemoteStripModel) -> some View {
+        HStack(spacing: 2) {
+            key(.left, "chevron.left", "Left", model)
+            key(.up, "chevron.up", "Up", model)
+            key(.down, "chevron.down", "Down", model)
+            key(.right, "chevron.right", "Right", model)
+            if model.driver.keys.contains(.ok) {
+                Button { model.press(.ok) } label: {
+                    Text("OK").font(.caption.weight(.semibold)).frame(minWidth: 24, minHeight: 22)
+                }
+                .buttonStyle(.borderless).help("OK").accessibilityLabel("OK")
+            }
+            key(.back, "arrow.uturn.backward", "Back", model)
+            key(.home, "house", "Home (leaves the app)", model)
+        }
+    }
+
+    private func media(_ model: RemoteStripModel) -> some View {
+        HStack(spacing: 2) {
+            key(.rewind, "backward.fill", "Rewind", model)
+            key(.play, "play.fill", "Play", model)
+            key(.pause, "pause.fill", "Pause", model)
+            key(.fastForward, "forward.fill", "Fast forward", model)
+        }
+    }
+
+    /// The text goes to the TV as it is typed, into the field its keyboard is open for; Return is that keyboard's Enter.
+    /// Only what the driver's remote can do: no text field without `text`, no camera without `screenshot`.
+    private func textRow(_ model: RemoteStripModel) -> some View {
+        HStack(spacing: 4) {
+            if model.driver.capabilities.contains(.text) { textField(model) }
+            if model.driver.capabilities.contains(.screenshot) {
+                button("camera", "Copy a screenshot of the TV", model.sending) { model.screenshot() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func textField(_ model: RemoteStripModel) -> some View {
+        TextField("Type on the TV…", text: .init(get: { model.text }, set: { model.type($0) }))
+            .textFieldStyle(.roundedBorder)
+            .controlSize(layout == .strip ? .small : .regular)
+            .frame(minWidth: 120, idealWidth: 180)
+            .focused($textFocused)
+            .onSubmit {
+                model.enter()
+                keysFocused = true
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow, .escape], phases: .down) { press in
+                // Up and Down go on to the TV: from a search to its results. Esc only leaves the text.
+                keysFocused = true
+                if press.key != .escape { model.press(press.key == .upArrow ? .up : .down) }
+                return .handled
+            }
+            .help("Types into the field the TV's on-screen keyboard is open for, as you type. Return is its Enter")
+            .accessibilityLabel("Text to type on the TV")
+        if model.driver.hasEnter { button("return", "Enter on the TV's keyboard", model.sending) { model.enter() } }
+    }
+
+    /// A key the driver's remote lacks isn't shown.
+    @ViewBuilder
+    private func key(_ key: RemoteKey, _ symbol: String, _ help: String, _ model: RemoteStripModel) -> some View {
+        if model.driver.keys.contains(key) { button(symbol, help, false) { model.press(key) } }
+    }
+
+    private func button(_ symbol: String, _ help: String, _ busy: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 22, height: 22)
+        }
+        .buttonStyle(.borderless)
+        .disabled(busy)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    // MARK: - The window's layout
+
+    private var pad: some View {
+        VStack(spacing: 14) {
+            HStack(alignment: .center, spacing: 18) {
+                Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                    GridRow { gap; big(.up, "chevron.up", "Up"); gap }
+                    GridRow {
+                        big(.left, "chevron.left", "Left")
+                        Button { model.press(.ok) } label: { Text("OK").fontWeight(.semibold).frame(width: 44, height: 36) }.help("OK")
+                        big(.right, "chevron.right", "Right")
+                    }
+                    GridRow { gap; big(.down, "chevron.down", "Down"); gap }
+                }
+                Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                    GridRow { word(.back, "Back"); word(.home, "Home", help: "Home (leaves the app)") }
+                    GridRow { word(.menu, "Menu"); word(.info, "Info") }
+                    GridRow { word(.exit, "Exit", help: "Exit (leaves the app)"); word(.mute, "Mute") }
+                }
+            }
+            HStack(spacing: 6) {
+                big(.rewind, "backward.fill", "Rewind")
+                big(.play, "play.fill", "Play")
+                big(.pause, "pause.fill", "Pause")
+                big(.stop, "stop.fill", "Stop")
+                big(.fastForward, "forward.fill", "Fast forward")
+            }
+            HStack(spacing: 6) {
+                big(.volumeDown, "speaker.minus.fill", "Volume down")
+                big(.volumeUp, "speaker.plus.fill", "Volume up")
+                big(.channelDown, "minus.rectangle", "Channel down")
+                big(.channelUp, "plus.rectangle", "Channel up")
+            }
+            textRow(model)
+            if has(.digit0) || has(.red) {
+                DisclosureGroup("Digits and colors", isExpanded: $showsMore) { more.padding(.top, 8) }
+            }
+            Text(model.problem ?? model.note ?? (textFocused || model.typing
+                ? "Return \(model.driver.hasEnter ? "= Enter on the TV" : "ends the text") · ⌫ erases · ↑↓ go on"
+                : "Arrows · Return = OK · Esc or ⌫ = Back · letters type"))
+                .font(.caption)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(model.problem != nil ? .red : keysFocused ? Color.accentColor : .secondary)
+                .help("The Mac's keys drive the TV while this is highlighted: click an empty part of the window")
+        }
+        .buttonStyle(.bordered)
+        .frame(maxWidth: .infinity)
+        .contentShape(.rect)
+        .focusable()
+        .focused($keysFocused)
+        .focusEffectDisabled()
+        .onTapGesture { keysFocused = true }
+        .modifier(RemoteKeyboard(model: model, focused: keysFocused))
+        // The window opened, the TV got paired or an error passed: the keyboard works without a click.
+        .onChange(of: model.state, initial: true) { if model.state == .ready, !textFocused { keysFocused = true } }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("TV remote")
+    }
+
+    private var more: some View {
+        VStack(spacing: 6) {
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                GridRow { digit(.digit1); digit(.digit2); digit(.digit3); digit(.digit4); digit(.digit5) }
+                GridRow { digit(.digit6); digit(.digit7); digit(.digit8); digit(.digit9); digit(.digit0) }
+            }
+            HStack(spacing: 6) {
+                color(.red, .red, "Red"); color(.green, .green, "Green")
+                color(.yellow, .yellow, "Yellow"); color(.blue, .blue, "Blue")
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var gap: some View { Color.clear.frame(width: 44, height: 36).gridCellUnsizedAxes([.horizontal, .vertical]) }
+
+    private func has(_ key: RemoteKey) -> Bool { model.driver.keys.contains(key) }
+
+    @ViewBuilder
+    private func big(_ key: RemoteKey, _ symbol: String, _ help: String) -> some View {
+        if has(key) {
+            Button { model.press(key) } label: { Image(systemName: symbol).frame(width: 44, height: 36) }
+                .help(help).accessibilityLabel(help)
+        }
+    }
+
+    @ViewBuilder
+    private func word(_ key: RemoteKey, _ title: String, help: String? = nil) -> some View {
+        if has(key) {
+            Button { model.press(key) } label: { Text(title).frame(width: 44, height: 24) }.help(help ?? title)
+        }
+    }
+
+    @ViewBuilder
+    private func digit(_ key: RemoteKey) -> some View {
+        if has(key) { Button { model.press(key) } label: { Text(key.rawValue).monospacedDigit().frame(width: 28) } }
+    }
+
+    @ViewBuilder
+    private func color(_ key: RemoteKey, _ color: Color, _ name: String) -> some View {
+        if has(key) {
+            Button { model.press(key) } label: { Circle().fill(color).frame(width: 12, height: 12).frame(width: 28) }
+                .help(name).accessibilityLabel(name)
+        }
+    }
+}
+
+/// The Mac's arrows, Return and Esc or ⌫ as the TV's keys, while `focused`; plain ones only (D101). A held arrow
+/// repeats. Letters type on the TV, and then ⌫ erases them and Return is its keyboard's Enter (D105), so a person
+/// goes from arrows to text and back without touching the mouse.
+private struct RemoteKeyboard: ViewModifier {
+    let model: RemoteStripModel
+    let focused: Bool
+
+    private static let keys: [KeyEquivalent: RemoteStrip.Keyboard] = [
+        .leftArrow: .left, .rightArrow: .right, .upArrow: .up, .downArrow: .down,
+        // ⌫ is 0x08 to SwiftUI and 0x7F to AppKit.
+        .return: .returnKey, .escape: .escape, .delete: .delete, KeyEquivalent("\u{7F}"): .delete,
+    ]
+
+    func body(content: Content) -> some View {
+        content.onKeyPress(phases: [.down, .repeat]) { press in
+            guard focused, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
+            let held = press.phase == .repeat
+            if let keyboard = Self.keys[press.key], !press.modifiers.contains(.option) {
+                if keyboard == .delete, !model.text.isEmpty {
+                    model.type(String(model.text.dropLast()))
+                    return .handled
+                }
+                if keyboard == .returnKey, model.typing {
+                    if !held { model.enter() }
+                    return .handled
+                }
+                let key = RemoteStrip.key(for: keyboard)
+                guard model.driver.keys.contains(key) else { return .ignored }
+                // A held Return or Esc would press OK or leave screen after screen.
+                if !held { model.press(key) } else if [.up, .down, .left, .right].contains(key) { model.press(key, repeated: true) }
+                return .handled
+            }
+            guard model.driver.capabilities.contains(.text),
+                  let typed = RemoteStrip.typed(press.characters, after: model.text) else { return .ignored }
+            if !held { model.type(model.text + typed) }
+            return .handled
+        }
+    }
+}

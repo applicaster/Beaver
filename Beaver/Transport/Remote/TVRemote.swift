@@ -3,11 +3,12 @@
 //  Beaver
 //
 //  D101: a TV driven like its remote. The neutral vocabulary every driver
-//  speaks (LG's SSAP now; Samsung and others later), so the tools and the
-//  strip never name a vendor's protocol.
+//  speaks (`RemoteDriver`, D104), so the tools and the strip never name a
+//  vendor's protocol.
 //
 
 import Foundation
+import Network
 
 /// A remote key, by its neutral name (the raw value).
 public enum RemoteKey: String, CaseIterable, Sendable {
@@ -52,8 +53,8 @@ public struct RemoteInfo: Sendable, Equatable {
         self.driver = driver; self.host = host; self.model = model; self.osVersion = osVersion
     }
 
-    /// How results name the TV: "OLED55C1 at 192.168.1.68".
-    public var label: String { "\(model ?? "LG TV") at \(host)" }
+    /// How results name the TV: "OLED55C1 at 192.168.1.68", else its kind's name ("LG TV at …"), else "TV at …".
+    public var label: String { "\(model ?? RemoteDriver.known(driver)?.name ?? "TV") at \(host)" }
 }
 
 public struct RemoteImage: Sendable, Equatable {
@@ -68,56 +69,121 @@ public struct RemoteImage: Sendable, Equatable {
 }
 
 /// Why the TV can't be driven. Texts follow `TVBridgeError`: what happened, then what to check.
+/// `driver` is the id of the kind of remote whose words (`RemoteDriver.Texts`) a text uses; LG's by default (D104).
 public enum TVRemoteError: Error, Equatable, LocalizedError {
     case badHost(String)
     case unreachable(host: String, reason: String)
     /// Nothing at that address speaks the remote's protocol.
-    case noRemote(host: String)
-    case notPaired(host: String)
-    case pairingTimedOut(host: String)
-    case pairingDeclined(host: String)
+    case noRemote(host: String, driver: String = "lg")
+    case notPaired(host: String, driver: String = "lg")
+    case pairingTimedOut(host: String, driver: String = "lg")
+    case pairingDeclined(host: String, driver: String = "lg")
     /// The TV's TLS certificate isn't the one it had when paired; nothing was sent.
     case certificateChanged(host: String)
     /// The TV answered with an error.
     case refused(what: String, text: String)
     case noAnswer(what: String)
-    case unsupported(String)
+    /// It went out, and whether the TV did it is unknown (no answer in time, a dropped connection): never sent again,
+    /// and never "nothing happened". `what` is "the OK key", "the text": never the text itself.
+    case unconfirmed(what: String)
+    /// The remote can't do this (a whole capability, or part of one): `what` says so, `instead` what to use.
+    case unsupported(what: String, instead: String)
+    /// The code given isn't the one the TV showed: that pairing is over.
+    case wrongCode(host: String)
+    /// A code came, but no pairing waits for one at that TV.
+    case noPairingWaiting(host: String)
+    /// A `driver` argument no kind of remote has.
+    case unknownDriver(String, known: [String])
+    /// Probing found no kind of remote at the host; `drivers` are the ids probed.
+    case noneAnswers(host: String, drivers: [String])
+    /// Probing found more than one kind of remote at the host: the caller says which.
+    case severalAnswer(host: String, drivers: [String])
     /// Another sequence holds the TV.
     case busy(host: String)
     /// The TV accepted the pairing, but the key store didn't keep its key.
     case keyNotKept(host: String)
+    /// D105, the list of TVs: no TV has that address on it.
+    case notOnList(host: String)
+    /// Another TV on the list has the address.
+    case addressTaken(host: String)
+    /// A paired TV can't be moved there: its key would leave the local network.
+    case notLocal(host: String)
+    /// Another TV on the list has the name, or it as its address.
+    case nameTaken(String, host: String)
+    /// A name that can't be told from an address, or too long.
+    case badName(String)
 
     public var errorDescription: String? {
         switch self {
         case .badHost(let text):
             "\"\(text)\" isn't a TV address. Give the TV's IP address or host name, e.g. 192.168.1.68, without a port."
+        case .unreachable(let host, let reason) where RemoteHost.simulatorUDID(host) != nil:
+            "Can't reach the tvOS simulator \(host) (\(TVText.clean(reason))). "
+                + "`xcrun simctl list devices booted` lists the simulators that are running, with their UDIDs."
         case .unreachable(let host, let reason):
             "Can't reach the TV at \(host) (\(TVText.clean(reason))). Is it on, and on this Mac's network? Check its IP address too."
-        case .noRemote(let host):
-            "Nothing at \(host) answers like an LG TV's network remote (ports 3001 and 3000). Check the address, "
-                + "and on an older TV turn on Settings → Network → LG Connect Apps."
-        case .notPaired(let host):
-            "Beaver isn't paired with the TV at \(host). Pair it once (a person accepts the prompt on the TV), then try again."
-        case .pairingTimedOut(let host):
-            "Nobody accepted the pairing prompt on the TV at \(host) in time. Pair again, then choose Accept on the TV."
-        case .pairingDeclined(let host):
-            "The TV at \(host) declined the pairing. Pair again, and choose Accept on the TV this time."
+        case .noRemote(let host, let driver):
+            Self.noRemote(host, RemoteDriver.texts(of: driver).noRemote, check: RemoteDriver.texts(of: driver).check)
+        case .notPaired(let host, let driver):
+            "Beaver isn't paired with the TV at \(host). Pair it once (\(RemoteDriver.texts(of: driver).pairHow)), then try again."
+        case .pairingTimedOut(let host, let driver):
+            "Nobody accepted the pairing prompt on the TV at \(host) in time. Pair again, then \(RemoteDriver.texts(of: driver).accept)."
+        case .pairingDeclined(let host, let driver):
+            "The TV at \(host) \(RemoteDriver.texts(of: driver).declined). "
+                + "Pair again, and \(RemoteDriver.texts(of: driver).accept) this time."
         case .certificateChanged(let host):
             "The TV at \(host) shows a different certificate than when it was paired, so Beaver sent it nothing. "
                 + "If the TV was reset or replaced, pair it again; otherwise check that this address is still your TV."
-        // Capped here, not where the TV's text arrives: remote_type scrubs the typed text out of it first.
+        // Capped here, not where the TV's text arrives: the driver scrubs typed text out of it first.
         case .refused(let what, let text):
             "The TV refused \(what): \(TVText.clean(text)). Check that the TV is on and showing what this needs."
         case .noAnswer(let what):
             "The TV didn't answer \(what) in time. Is it still on and on the network? Try again."
-        case .unsupported(let capability):
-            "This TV's remote can't do \(capability) in Beaver yet."
+        case .unconfirmed(let what):
+            "Beaver sent \(what), and the TV didn't confirm it: it may have gone through, wholly or in part. "
+                + "Check the TV before sending it again."
+        case .unsupported(let what, let instead):
+            [what, instead].map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+        case .wrongCode(let host):
+            "The TV at \(host) didn't take that code, so the pairing is over. Pair again: the TV shows a new code."
+        case .noPairingWaiting(let host):
+            "No pairing with the TV at \(host) is waiting for a code: none was started, it timed out, Beaver restarted, "
+                + "or the TV took its code off the screen. Start again: pair without a code, and the TV shows a new one."
+        case .unknownDriver(let id, let known):
+            "Beaver has no \"\(TVText.clean(id))\" TV remote. driver is one of: \(known.joined(separator: ", "))."
+        case .noneAnswers(let host, let drivers):
+            Self.noRemote(host, Self.noneAnswer(drivers), check: "that the TV is on and on this Mac's network")
+        case .severalAnswer(let host, let drivers):
+            "More than one kind of TV remote answers at \(host): "
+                + drivers.map { "\(RemoteDriver.known($0)?.name ?? $0) (\($0))" }.joined(separator: ", ")
+                + ". Say which with driver."
         case .busy(let host):
             "The TV at \(host) is busy with another remote sequence. Try again in a moment."
         case .keyNotKept(let host):
-            "The TV at \(host) accepted the pairing, but Beaver couldn't keep its key in the Keychain, so it isn't paired. "
-                + "Pair again; if this repeats, check Beaver's entries in Keychain Access."
+            "Beaver couldn't keep the key for the TV at \(host) in the Keychain, so the TV isn't paired there. "
+                + "Try again; if this repeats, check Beaver's entries in Keychain Access."
+        case .notOnList(let host):
+            "No TV at \(host) is on Beaver's list."
+        case .addressTaken(let host):
+            "Another TV on Beaver's list is at \(host). Forget that one first, or check the address."
+        case .notLocal(let host):
+            "\(host) isn't a local IP address or a .local name, so Beaver won't send this TV's key there. "
+                + "Use the TV's IP address from its network settings; or forget the TV, add it at \(host) and pair it again."
+        case .nameTaken(let name, let host):
+            "\"\(TVText.clean(name))\" already means the TV at \(host). Choose another name."
+        case .badName(let name):
+            "\"\(TVText.clean(name))\" can't be a TV's name: at most \(SavedTV.nameLimit) characters, and not an IP address or a simulator's UDID."
         }
+    }
+
+    private static func noRemote(_ host: String, _ phrase: String, check: String) -> String {
+        "Beaver found no TV remote at \(host): \(phrase). Check the address" + (check.isEmpty ? "." : ", and \(check).")
+    }
+
+    /// Why none of `drivers` answers, naming each kind's ports: "nothing answers like a TV remote Beaver drives (…; …)".
+    static func noneAnswer(_ drivers: [String]) -> String {
+        "nothing answers like a TV remote Beaver drives ("
+            + drivers.map { RemoteDriver.texts(of: $0).noRemote }.joined(separator: "; ") + ")"
     }
 }
 
@@ -136,10 +202,15 @@ public enum TVText {
 /// A driver gets ready for a call (connect, register, open what the call needs) within 10 s in total.
 public protocol TVRemote: Sendable {
     var capabilities: Set<RemoteCapability> { get }
+    /// The keys this remote has: `press` gets no other.
+    var keys: [RemoteKey] { get }
     /// Sent, not acknowledged: the TV answers nothing per key.
     func press(_ key: RemoteKey) async throws
     /// Into the field the TV's on-screen keyboard is open for.
     func type(_ text: String, replace: Bool) async throws
+    /// Takes the last `count` characters off that field (D105: the person's Backspace).
+    /// `unsupported` when the TV only takes a field's whole text and Beaver can't see what it holds.
+    func erase(_ count: Int) async throws
     /// The on-screen keyboard's Enter.
     func enter() async throws
     func foregroundApp() async throws -> String?
@@ -170,6 +241,32 @@ public enum RemoteHost {
         guard !host.isEmpty, host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-:".contains($0)) })
         else { return nil }
         return String(host)
+    }
+
+    /// An IP address. `IPv4Address` also reads "5" (0.0.0.5): only four parts are one a person means.
+    static func isIP(_ host: String) -> Bool {
+        IPv6Address(host) != nil || host.filter { $0 == "." }.count == 3 && IPv4Address(host) != nil
+    }
+
+    /// A private, link-local or loopback address, or a `.local` name. Any other name may lead anywhere: even one without a
+    /// dot can be a top-level domain with an address, or get a suffix from the network's settings.
+    static func isLocal(_ host: String) -> Bool {
+        guard let host = normalize(host) else { return false }
+        if let v6 = IPv6Address(host) {
+            let bytes = [UInt8](v6.rawValue)
+            return v6.isLoopback || v6.isLinkLocal || bytes[0] & 0xFE == 0xFC
+        }
+        guard isIP(host), let v4 = IPv4Address(host).map({ [UInt8]($0.rawValue) }) else { return host.hasSuffix(".local") }
+        return switch (v4[0], v4[1]) {
+        case (10, _), (127, _), (192, 168), (169, 254), (172, 16...31): true
+        default: false
+        }
+    }
+
+    /// A simulator on this Mac goes by its UDID (D106), the string `xcrun simctl` takes: `host` when it is one,
+    /// lowercased. No TV's address or host name has a UUID's shape.
+    public static func simulatorUDID(_ host: String) -> String? {
+        host.count == 36 ? UUID(uuidString: host)?.uuidString.lowercased() : nil
     }
 
     /// Loopback, or one of this Mac's own addresses: an app there runs on this Mac, not on a TV.

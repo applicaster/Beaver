@@ -7,7 +7,7 @@ import Synchronization
 @testable import BeaverCore
 
 /// D101: Beaver drives an LG TV like its remote, over LG's network remote (SSAP).
-@Suite("TV remote (LG SSAP, D101)")
+@Suite("TV remote (LG SSAP, D101)", .timeLimit(.minutes(1)))
 struct TVRemoteTests {
 
     private static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
@@ -195,12 +195,15 @@ struct TVRemoteTests {
         tv.register = .acceptsKey("K1")
         tv.answer("ssap://com.webos.service.ime/insertText", [:])
         tv.answer("ssap://com.webos.service.ime/sendEnterKey", [:])
+        tv.answer("ssap://com.webos.service.ime/deleteCharacters", [:])
         let (_, remotes) = Self.setUp(tv)
         try await remotes.withRemote("127.0.0.1") { remote in
             try await remote.type("héllo", replace: true)
+            try await remote.erase(2)
             try await remote.enter()
         }
         #expect(tv.requests("ssap://com.webos.service.ime/insertText") == [["text": "héllo", "replace": true]])
+        #expect(tv.requests("ssap://com.webos.service.ime/deleteCharacters") == [["count": 2]])
         #expect(tv.requests("ssap://com.webos.service.ime/sendEnterKey").count == 1)
     }
 
@@ -389,7 +392,7 @@ struct TVRemoteTests {
             try await remote.launch("com.nope")
         }
         tv.silence("ssap://system.launcher/close")
-        await #expect(throws: TVRemoteError.noAnswer(what: "system.launcher/close")) {
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the close of com.nope")) {
             try await remote.close("com.nope")
         }
         #expect(TVRemoteError.refused(what: "system.launcher/launch", text: "app not found").localizedDescription
@@ -785,13 +788,9 @@ final class FakeLGTV: Sendable {
         let ws = try NWListener(using: params)
         let http = try NWListener(using: httpParams)
         let queue = DispatchQueue(label: "FakeLGTV.start")
-        for listener in [ws, http] {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                let once = Mutex(false)
-                listener.newConnectionHandler = { $0.cancel() }
-                listener.stateUpdateHandler = { if case .ready = $0, !once.withLock({ let was = $0; $0 = true; return was }) { done.resume() } }
-                listener.start(queue: queue)
-            }
+        for (listener, name) in [(ws, "The fake LG TV's socket listener"), (http, "The fake LG TV's HTTP listener")] {
+            listener.newConnectionHandler = { $0.cancel() }
+            try await listener.startListening(as: name, on: queue)
         }
         let tv = FakeLGTV(ws: ws, http: http)
         ws.newConnectionHandler = { [weak tv] in tv?.serveSocket($0) }

@@ -4,15 +4,21 @@
 //
 //  D101: every TV Beaver drives, by address. `AppEnvironment` owns the one
 //  instance the tools and the strip share. Connections are lazy: nothing
-//  reaches a TV until a call needs it.
+//  reaches a TV until a call needs it. D104: it picks the kind of remote
+//  (`RemoteDriver`) per TV, and keeps a remote of that kind per address.
+//  D105: it also keeps the list of TVs (`SavedTV`) the remote's window and
+//  the tools show.
 //
 
 import Foundation
+import Synchronization
 
 public actor TVRemotes {
     public enum PairOutcome: Sendable, Equatable {
         case alreadyPaired(RemoteInfo)
         case paired(RemoteInfo)
+        /// The TV shows a code (a `.code` driver): `pair` again with it.
+        case codeNeeded(RemoteInfo)
     }
 
     static let keptScreenshots = 20
@@ -20,97 +26,347 @@ public actor TVRemotes {
     static let idleTimeout = Duration.seconds(300)
     /// How long a call waits for a TV another sequence holds before it is `.busy`.
     static let busyWait = Duration.seconds(5)
+    /// Each kind of remote's answer to a probe (D101). The registry gives up on a probe 1 s after it.
+    static let probeTimeout = Duration.seconds(3)
 
+    /// The kinds of remote this registry drives: `RemoteDriver.all`, or a test's.
+    public nonisolated let drivers: [RemoteDriver]
     private let keys: any RemoteKeyStore
     private let screenshots: URL
-    private let urls: @Sendable (String) -> [URL]
     private let busyWait: Duration
-    private let infoTimeout: Duration
-    private let readyTimeout: Duration
-    private var remotes: [String: LGRemote] = [:]
+    private let timing: RemoteDriver.Timing
+    /// One connected remote per TV, and which driver's it is.
+    private var remotes: [String: (driver: String, remote: any RemoteConnection)] = [:]
     /// TVs a sequence holds, and the sequences waiting for each: resumed
     /// with true when handed the TV, false when their wait ends.
     private var busy: Set<String> = []
     private var queued: [String: [(id: Int, handOver: CheckedContinuation<Bool, Never>)]] = [:]
     private var lastWaiter = 0
     private var idleClose: [String: Task<Void, Never>] = [:]
+    /// The TVs a person or an agent saved (D105). `tvs()` adds the paired ones without a record.
+    private var saved: [SavedTV]
+    private let storage: SavedTV.Storage
+    private nonisolated let observers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
     /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`.
-    public init(keys: any RemoteKeyStore, screenshots: URL? = nil) {
-        self.init(keys: keys, screenshots: screenshots, urls: { LGRemote.ssapURLs($0) })
+    public init(keys: any RemoteKeyStore, screenshots: URL? = nil, storage: SavedTV.Storage = .memory) {
+        self.init(keys: keys, screenshots: screenshots, drivers: RemoteDriver.all, storage: storage)
     }
 
-    /// Tests: `urls` maps a host to its SSAP URL candidates (a fake TV's port); `busyWait` shortens the wait for a held TV,
-    /// `infoTimeout` the best-effort model and OS reads, `readyTimeout` a hold's budget for getting ready.
+    /// Tests, LG alone: `urls` maps a host to its SSAP URL candidates (a fake TV's port); `busyWait` shortens the wait
+    /// for a held TV, `infoTimeout` the best-effort model and OS reads, `readyTimeout` a hold's budget for getting ready.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, urls: @escaping @Sendable (String) -> [URL],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
          readyTimeout: Duration = LGRemote.readyTimeout) {
+        self.init(keys: keys, screenshots: screenshots, drivers: [.lg(urls: urls)], busyWait: busyWait,
+                  infoTimeout: infoTimeout, readyTimeout: readyTimeout)
+    }
+
+    /// Tests: these drivers and no others. Their names and texts become what errors and labels with their ids say.
+    /// `probeTimeout` shortens a probe's budget.
+    init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
+         busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
+         readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout,
+         storage: SavedTV.Storage = .memory) {
+        RemoteDriver.register(drivers)
+        self.storage = storage
+        saved = storage.load().flatMap { try? JSONDecoder().decode([SavedTV].self, from: $0) } ?? []
+        self.drivers = drivers
         self.keys = keys
         self.busyWait = busyWait
-        self.infoTimeout = infoTimeout
-        self.readyTimeout = readyTimeout
+        timing = RemoteDriver.Timing(ready: readyTimeout, info: infoTimeout, probe: probeTimeout)
         self.screenshots = screenshots ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.applicaster.LoggerNext")
             .appendingPathComponent("tv-screenshots")
-        self.urls = urls
     }
 
     public func pairedHosts() -> [String] { keys.hosts() }
 
-    /// From the key store alone: touches no network.
-    public func isPaired(_ host: String) -> Bool {
-        RemoteHost.normalize(host).flatMap(keys.load) != nil
+    // MARK: - The list of TVs (D105)
+
+    /// The saved TVs and every paired one without a record, by title.
+    public func tvs() -> [SavedTV] {
+        let known = Set(saved.map(\.host))
+        let paired = keys.hosts().filter { !known.contains($0) }
+            .compactMap { host in credentialDriver(host).map { SavedTV(host: host, driver: $0.id) } }
+        return (saved + paired).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    /// Nil when a socket to the TV's remote opens within 3 s; else why not ("it doesn't answer", no Local Network
-    /// access, nothing speaking the remote there). Never registers.
-    public func unreachableReason(_ text: String) async -> String? {
+    /// The address of the TV with that name, whatever its case; nil when none has it.
+    public func address(ofTV name: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved.first { $0.name?.caseInsensitiveCompare(name) == .orderedSame }?.host
+    }
+
+    public func name(of host: String) -> String? { tv(at: host)?.name }
+
+    /// The TV's record on the list; nil for one that is only paired.
+    public func tv(at host: String) -> SavedTV? { record(RemoteHost.normalize(host) ?? "") }
+
+    /// Keeps the model the TV gave, for the list to say which TV it is. A TV off the list stays off.
+    public func keepModel(_ info: RemoteInfo) {
+        let model = info.model?.trimmingCharacters(in: .whitespaces)
+        guard let model, !model.isEmpty, var tv = record(info.host), tv.driver == info.driver, tv.model != model else { return }
+        tv.model = model
+        put(tv)
+    }
+
+    /// The name as the list keeps it (nil: none). Throws when it can't be the name of the TV at `host`: a name means one
+    /// TV, and no address.
+    @discardableResult
+    public func checkName(_ name: String, for host: String) throws -> String? {
+        guard let name = try SavedTV.cleaned(name) else { return nil }
+        let host = try normalized(host)
+        if let other = address(ofTV: name), other != host { throw TVRemoteError.nameTaken(name, host: other) }
+        if let other = RemoteHost.normalize(name), other != host, tvs().contains(where: { $0.host == other }) {
+            throw TVRemoteError.nameTaken(name, host: other)
+        }
+        return name
+    }
+
+    /// Another TV whose name reads as the address `host`.
+    private func named(like host: String) -> SavedTV? {
+        saved.first { $0.host != host && $0.name.flatMap(RemoteHost.normalize) == host }
+    }
+
+    /// Adds the TV, or changes what is given of the one at `host`. `name` nil keeps the name, "" removes it. `driver` nil:
+    /// the kind it has, else the one that answers there (`resolve`: a probe, never a prompt).
+    @discardableResult
+    public func save(_ host: String, name: String? = nil, driver: String? = nil) async throws -> SavedTV {
+        let host = try normalized(host)
+        if let other = named(like: host) { throw TVRemoteError.nameTaken(host, host: other.host) }
+        if let name { try checkName(name, for: host) }
+        let picked = try await resolve(host, driver)
+        // Again: the probe took a while, and another TV may have got the name meanwhile.
+        let cleaned = try name.flatMap { try checkName($0, for: host) }
+        var tv = record(host) ?? SavedTV(host: host, driver: picked.id)
+        if tv.driver != picked.id { (tv.driver, tv.model) = (picked.id, nil) }
+        if name != nil { tv.name = cleaned }
+        put(tv)
+        return tv
+    }
+
+    /// The TV has another address now: its record and its key go there, so it isn't paired again. A key never leaves the
+    /// local network: an LG TV's goes to whatever answers at its address.
+    @discardableResult
+    public func move(_ host: String, to newHost: String) async throws -> SavedTV {
+        let host = try normalized(host), new = try normalized(newHost)
+        guard let tv = tvs().first(where: { $0.host == host }) else { throw TVRemoteError.notOnList(host: host) }
+        guard new != host else { return tv }
+        // D106: a simulator's key is for that simulator, and a TV's record under a UDID would be driven as an Apple TV.
+        guard RemoteHost.simulatorUDID(host) == nil, RemoteHost.simulatorUDID(new) == nil else {
+            throw TVRemoteError.unsupported(what: "A tvOS simulator goes by its UDID, which never changes: no address moves to or from one",
+                                            instead: "Pair the simulator by its own UDID")
+        }
+        return try await holding(host, wait: true) {
+            // Checked while the TV is held: nothing below waits until all of it is done.
+            guard !tvs().contains(where: { $0.host == new }) else { throw TVRemoteError.addressTaken(host: new) }
+            if let other = named(like: new), other.host != host { throw TVRemoteError.nameTaken(new, host: other.host) }
+            var moved = record(host) ?? tv
+            moved.host = new
+            if let credential = keys.load(host) {
+                guard RemoteHost.isLocal(new) else { throw TVRemoteError.notLocal(host: new) }
+                keys.save(credential, for: new)
+                guard keys.load(new) == credential else { throw TVRemoteError.keyNotKept(host: new) }
+                keys.remove(host)
+            }
+            saved.removeAll { $0.host == host }
+            put(moved)
+            await remotes.removeValue(forKey: host)?.remote.disconnect()
+            return moved
+        }
+    }
+
+    /// Off the list, its key deleted. The TV itself may keep Beaver on its own list of devices.
+    public func forget(_ host: String) async throws {
+        let host = try normalized(host)
+        guard tvs().contains(where: { $0.host == host }) else { throw TVRemoteError.notOnList(host: host) }
+        try await holding(host, wait: true) {
+            saved.removeAll { $0.host == host }
+            keys.remove(host)
+            persist()
+            await remotes.removeValue(forKey: host)?.remote.disconnect()
+        }
+    }
+
+    /// Yields when the list or a pairing changed, whoever did it: read `tvs()` and `isPaired` again.
+    public nonisolated func changes() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = UUID()
+            observers.withLock { $0[id] = continuation }
+            continuation.onTermination = { [weak self] _ in _ = self?.observers.withLock { $0.removeValue(forKey: id) } }
+        }
+    }
+
+    private nonisolated func changed() {
+        for observer in observers.withLock({ Array($0.values) }) { observer.yield() }
+    }
+
+    private func record(_ host: String) -> SavedTV? { saved.first { $0.host == host } }
+
+    private func put(_ tv: SavedTV) {
+        saved.removeAll { $0.host == tv.host }
+        saved.append(tv)
+        persist()
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(saved) { storage.save(data) }
+        changed()
+    }
+
+    /// What a driver's remote sees of the key store.
+    private nonisolated func view(of driver: RemoteDriver) -> DriverKeys {
+        DriverKeys(base: keys, driver: driver.id) { [weak self] in self?.changed() }
+    }
+
+    // MARK: - Which driver (design §3.2)
+
+    /// Rules 1–3: the caller's `explicit` id, else the session's `platform`, else the stored credential's driver, else
+    /// the kind it was saved as (D105).
+    /// Nil when none says (rule 4 is `detect`). Touches no network; an unknown `explicit` id throws, listing the ids.
+    /// A simulator's UDID as `host` (D106) is the simulator driver's whatever else says, and no other driver's.
+    public func driver(for host: String, platform: String?, explicit: String?) throws -> RemoteDriver? {
+        if let explicit = explicit?.trimmingCharacters(in: .whitespaces).lowercased(), !explicit.isEmpty {
+            return try registered(explicit, for: host)
+        }
+        return simulatorDriver(host) ?? RemoteDriver.forPlatform(platform, among: drivers) ?? credentialDriver(host) ?? savedDriver(host)
+    }
+
+    /// Rule 4: the kinds of remote that answer at `host`, probed in parallel (3 s each), in `drivers`' order.
+    /// A probe never pairs, prompts or shows a code.
+    public func detect(_ host: String) async -> [RemoteDriver] { await probeAll(host).found }
+
+    /// `detect`, and what a TV that took a probe's connection and closed it says: when no kind answers, that is why. Only a
+    /// refused connection counts: another refusal (Samsung's, of a page too long) may come from something that is no TV.
+    private func probeAll(_ host: String) async -> (found: [RemoteDriver], refusal: TVRemoteError?) {
+        guard let host = RemoteHost.normalize(host) else { return ([], nil) }
+        // A UDID is no network name: a driver that drives no simulator would look it up in DNS.
+        let simulator = RemoteHost.simulatorUDID(host) != nil
+        return await withTaskGroup(of: (Int, TVRemoteError?).self) { group in
+            for (i, driver) in drivers.enumerated() where !simulator || driver.drivesSimulators {
+                group.addTask { (i, await self.probe(host, driver)) }
+            }
+            var answered: Set<Int> = [], refusal: TVRemoteError?
+            for await (i, problem) in group {
+                if problem == nil { answered.insert(i) }
+                if case .refused(what: "the connection", _)? = problem { refusal = problem }
+            }
+            return (drivers.indices.filter(answered.contains).map { drivers[$0] }, refusal)
+        }
+    }
+
+    /// The driver `id` names; else the stored credential's, the only one registered, or the one probing finds.
+    func resolve(_ host: String, _ id: String?) async throws -> RemoteDriver {
+        if let id { return try registered(id, for: host) }
+        if let driver = simulatorDriver(host) ?? credentialDriver(host) ?? savedDriver(host) { return driver }
+        if drivers.count == 1 { return drivers[0] }
+        let (found, refusal) = await probeAll(host)
+        switch found.count {
+        case 1: return found[0]
+        case 0: throw refusal ?? TVRemoteError.noneAnswers(host: host, drivers: drivers.map(\.id))
+        default: throw TVRemoteError.severalAnswer(host: host, drivers: found.map(\.id))
+        }
+    }
+
+    // MARK: - Pairing and holding a TV
+
+    /// From the key store alone: touches no network. Paired means a credential of `driver` (nil: of any driver here).
+    public func isPaired(_ host: String, driver: String? = nil) -> Bool {
+        guard let credential = RemoteHost.normalize(host).flatMap(keys.load) else { return false }
+        return driver.map { $0 == credential.driver } ?? drivers.contains { $0.id == credential.driver }
+    }
+
+    /// Nil when the TV's remote answers within 3 s; else why not ("it doesn't answer", no Local Network access,
+    /// nothing speaking that kind of remote there). Never registers. `driver` nil: see `resolve`.
+    public func unreachableReason(_ text: String, driver: String? = nil) async -> String? {
         guard let host = RemoteHost.normalize(text) else { return TVRemoteError.badHost(text).localizedDescription }
-        switch await LGRemote(host: host, keys: keys, urls: urls, connectTimeout: .seconds(3)).probe() {
+        guard let id = driver ?? (simulatorDriver(host) ?? credentialDriver(host))?.id
+                ?? (drivers.count == 1 ? drivers[0].id : nil) else {
+            // No kind of remote known for it: one that answers is reachable; which one is `resolve`'s to say.
+            let (found, refusal) = await probeAll(host)
+            return found.isEmpty ? refusal?.localizedDescription ?? TVRemoteError.noneAnswer(drivers.map(\.id)) : nil
+        }
+        let picked: RemoteDriver
+        do { picked = try registered(id) } catch { return error.localizedDescription }
+        switch await probe(host, picked) {
         case nil: return nil
         case .unreachable(_, let reason)?: return reason
-        case .noRemote?: return "nothing answers like an LG TV's remote on ports 3001 and 3000"
+        case .noRemote(_, let driver)?: return RemoteDriver.texts(of: driver).noRemote
         case let other?: return other.localizedDescription
         }
     }
 
-    /// The only call that lets the TV prompt. `timeout` covers the whole
+    /// The only call that lets the TV prompt or show a code. `timeout` covers the whole
     /// call, waiting for the TV and connecting included; a TV another
     /// sequence holds is `.busy` after `busyWait` (or `timeout`, if shorter).
     /// The model and OS read afterwards are best-effort (`LGRemote.infoTimeout`),
     /// so the call returns by `timeout` plus 5 s, and a stored key is never undone by them.
     /// A TV whose certificate changed is paired from scratch: its old key is
-    /// dropped and never shown to the new certificate.
-    public func pair(_ host: String, timeout: Duration) async throws -> PairOutcome {
+    /// dropped and never shown to the new certificate. A `.code` driver's TV shows a code: `.codeNeeded`, and the
+    /// call with `code` finishes on the remote the first one left open. A code for a `.prompt` driver is refused
+    /// before anything is sent.
+    public func pair(_ host: String, driver: String? = nil, code: String? = nil, timeout: Duration) async throws -> PairOutcome {
         let host = try normalized(host)
         let deadline = ContinuousClock.now.advanced(by: timeout)
+        // A code finishes the pairing a remote kept for this TV started: that remote's driver.
+        let started = code != nil && driver == nil ? remotes[host]?.driver : nil
+        let picked = try await resolve(host, driver ?? started)
+        if code != nil, picked.pairing == .prompt {
+            throw TVRemoteError.unsupported(what: "The \(picked.name) at \(host) pairs with a prompt on the TV, not a code",
+                                            instead: "Pair it without code: \(picked.texts.pairHow)")
+        }
+        let bare = RemoteInfo(driver: picked.id, host: host, model: nil, osVersion: nil)
         return try await holding(host, wait: true, limit: min(busyWait, timeout)) {
-            let remote = remote(for: host)
+            let remote = await remote(for: host, picked)
             await remote.beginHold()
-            let alreadyPaired: Bool
+            let step: PairStep
             do {
-                alreadyPaired = try await remote.pair(until: deadline)
+                step = try await remote.pair(code: code, until: deadline)
             } catch TVRemoteError.certificateChanged {
-                keys.remove(host)
-                alreadyPaired = try await remote.pair(until: deadline)
+                view(of: picked).remove(host)
+                step = try await remote.pair(code: code, until: deadline)
             }
-            let info = (try? await remote.info()) ?? RemoteInfo(driver: "lg", host: host, model: nil, osVersion: nil)
+            guard case .paired(let alreadyPaired) = step else { return .codeNeeded(bare) }
+            let info = (try? await remote.info()) ?? bare
             // A Keychain that failed to save says nothing, and a reconnect inside `info` drops a key the TV no longer
             // knows: "paired" only once the key can be read back, after both.
-            guard keys.load(host) != nil else { throw TVRemoteError.keyNotKept(host: host) }
+            guard keys.load(host)?.driver == picked.id else { throw TVRemoteError.keyNotKept(host: host) }
+            var tv = record(host) ?? SavedTV(host: host, driver: picked.id)
+            // Paired anew, it may be another TV than the one that was at this address.
+            if !alreadyPaired || tv.driver != picked.id { (tv.driver, tv.model) = (picked.id, nil) }
+            if record(host) != tv { put(tv) }
+            keepModel(info)
             return alreadyPaired ? .alreadyPaired(info) : .paired(info)
         }
+    }
+
+    /// A code pairing given up (Cancel in the strip, the strip gone): the remote kept for `host` lets go of the TV, so
+    /// the TV takes its code off the screen and a code sent later finishes nothing. A TV a sequence holds is left alone.
+    public func cancelPairing(_ host: String) async {
+        guard let host = RemoteHost.normalize(host), !busy.contains(host),
+              let kept = remotes.removeValue(forKey: host) else { return }
+        idleClose.removeValue(forKey: host)?.cancel()
+        await kept.remote.disconnect()
     }
 
     /// Holds the TV for the whole body: one sequence at a time per TV. `wait: false` throws `.busy` instead of queueing;
     /// `wait: true` queues for at most 5 s, then throws `.busy`. Getting ready in the body (connecting, any reconnect
     /// after a drop) fits one 10 s budget from when the TV is held; past it, a dropped connection fails the call.
-    public func withRemote<T: Sendable>(_ host: String, wait: Bool = true,
+    /// `driver` nil: the stored credential's. Without a credential of that driver it is `.notPaired`, touching no network.
+    public func withRemote<T: Sendable>(_ host: String, driver: String? = nil, wait: Bool = true,
                                         _ body: @Sendable (any TVRemote) async throws -> T) async throws -> T {
         let host = try normalized(host)
-        guard keys.load(host) != nil else { throw TVRemoteError.notPaired(host: host) }
+        let credential = keys.load(host)
+        let id = driver ?? credential?.driver ?? (drivers.count == 1 ? drivers[0].id : "")
+        // Another driver's credential is never loaded into a remote: the TV at that address may be another kind now.
+        guard credential?.driver == id, let picked = drivers.first(where: { $0.id == id }) else {
+            throw TVRemoteError.notPaired(host: host, driver: id)
+        }
+        // A TV in use is on the list by its record: should it reject its key, it stays there to be paired again.
+        if record(host) == nil { put(SavedTV(host: host, driver: id)) }
         return try await holding(host, wait: wait) {
-            let remote = remote(for: host)
+            let remote = await remote(for: host, picked)
             await remote.beginHold()
             return try await body(remote)
         }
@@ -145,11 +401,67 @@ public actor TVRemotes {
         return normalized
     }
 
-    private func remote(for host: String) -> LGRemote {
-        if let remote = remotes[host] { return remote }
-        let remote = LGRemote(host: host, keys: keys, urls: urls, connectTimeout: readyTimeout, infoTimeout: infoTimeout)
-        remotes[host] = remote
+    private func registered(_ id: String) throws -> RemoteDriver {
+        guard let driver = drivers.first(where: { $0.id == id }) else {
+            throw TVRemoteError.unknownDriver(id, known: drivers.map(\.id))
+        }
+        return driver
+    }
+
+    /// A driver named for a simulator's UDID must be one that drives simulators.
+    private func registered(_ id: String, for host: String) throws -> RemoteDriver {
+        let driver = try registered(id)
+        guard driver.drivesSimulators || RemoteHost.simulatorUDID(host) == nil else {
+            throw TVRemoteError.unsupported(what: "\(host) is a simulator's UDID, and a simulator has no \(driver.name) remote",
+                                            instead: "Beaver drives a tvOS simulator as an Apple TV: leave driver out")
+        }
+        return driver
+    }
+
+    /// The driver for a simulator's UDID (D106), decided by the host alone; nil for any other host.
+    private func simulatorDriver(_ host: String) -> RemoteDriver? {
+        RemoteHost.simulatorUDID(host) == nil ? nil : drivers.first(where: \.drivesSimulators)
+    }
+
+    private func credentialDriver(_ host: String) -> RemoteDriver? {
+        RemoteHost.normalize(host).flatMap(keys.load).flatMap { credential in drivers.first { $0.id == credential.driver } }
+    }
+
+    private func savedDriver(_ host: String) -> RemoteDriver? {
+        RemoteHost.normalize(host).flatMap(record).flatMap { tv in drivers.first { $0.id == tv.driver } }
+    }
+
+    /// The remote kept for `host` if it is `driver`'s; a kept remote of another driver lets go of the TV first.
+    private func remote(for host: String, _ driver: RemoteDriver) async -> any RemoteConnection {
+        if let kept = remotes[host] {
+            if kept.driver == driver.id { return kept.remote }
+            remotes[host] = nil
+            await kept.remote.disconnect()
+        }
+        let remote = driver.make(host, view(of: driver), timing)
+        remotes[host] = (driver.id, remote)
         return remote
+    }
+
+    /// A probe on a remote of its own, with the probe's budget: the kept remote's hold budget doesn't apply. The
+    /// registry enforces it too (a connection left waiting, a browse that never ends): 1 s past it the TV "doesn't
+    /// answer", and the remote is let go without waiting for its probe.
+    private nonisolated func probe(_ host: String, _ driver: RemoteDriver) async -> TVRemoteError? {
+        let remote = driver.make(host, view(of: driver),
+                                 RemoteDriver.Timing(ready: timing.probe, info: timing.info, probe: timing.probe))
+        let silent = TVRemoteError.unreachable(host: host, reason: "it doesn't answer")
+        let (answers, answer) = AsyncStream.makeStream(of: TVRemoteError?.self)
+        let probing = Task { answer.yield(await remote.probe()) }
+        let timer = Task { [budget = timing.probe + .seconds(1)] in
+            try? await Task.sleep(for: budget)
+            answer.yield(silent)
+        }
+        var first = answers.makeAsyncIterator()
+        let problem = await first.next() ?? silent   // nil: this call was cancelled
+        probing.cancel()
+        timer.cancel()
+        await remote.disconnect()
+        return problem
     }
 
     /// Runs `body` holding the TV. A TV another sequence holds is waited for
@@ -212,8 +524,22 @@ public actor TVRemotes {
 
     /// An idle remote lets go of the TV; the next call connects again.
     private func closeIdle(_ host: String) async {
-        guard !busy.contains(host), let remote = remotes.removeValue(forKey: host) else { return }
+        guard !busy.contains(host), let kept = remotes.removeValue(forKey: host) else { return }
         idleClose[host] = nil
-        await remote.disconnect()
+        await kept.remote.disconnect()
     }
+}
+
+/// A driver's view of the key store (design §3.2): only its own credential. Another driver's key for the same address
+/// is never loaded into, sent by or removed by this driver's remote; saving replaces whatever was there.
+private struct DriverKeys: RemoteKeyStore {
+    let base: any RemoteKeyStore
+    let driver: String
+    /// Tells `TVRemotes.changes()` that a TV was paired, or its key dropped.
+    let changed: @Sendable () -> Void
+
+    func load(_ host: String) -> RemoteCredential? { base.load(host).flatMap { $0.driver == driver ? $0 : nil } }
+    func save(_ credential: RemoteCredential, for host: String) { base.save(credential, for: host); changed() }
+    func remove(_ host: String) { if load(host) != nil { base.remove(host); changed() } }
+    func hosts() -> [String] { base.hosts() }
 }
