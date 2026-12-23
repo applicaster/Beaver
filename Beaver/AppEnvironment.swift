@@ -17,7 +17,7 @@ public final class AppEnvironment {
     public let server: WSServer
 
     /// The TVs Beaver drives like their remote (D101); the tools and the strip share it.
-    public let remotes = TVRemotes(keys: KeychainRemoteKeyStore(), storage: .userDefaults)
+    public let remotes = TVRemotes(keys: KeychainRemoteKeyStore(), network: .live, storage: .userDefaults)
 
     /// Connected devices: which connection writes which live session (D73).
     /// Drives where inbound events get appended.

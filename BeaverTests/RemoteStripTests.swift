@@ -134,7 +134,7 @@ struct RemoteStripTests {
             "⇧⌘H: Home", "⇧⌘M: Menu", "⌘I: Info", "⇧⌘I: Input",
             "Letters: Type on the TV", "⌫ while typing: Erase", "Return while typing: Enter on the TV",
         ])
-        #expect(RemoteStrip.keyNotes(for: .samsung()).count == 2)
+        #expect(RemoteStrip.keyNotes(for: .samsung()).count == 3)
     }
 
     @Test("What a TV's remote lacks has no row, and no shortcut is missing from the list", arguments: RemoteDriver.all.map(\.id))
@@ -147,11 +147,11 @@ struct RemoteStripTests {
         #expect(rows.contains("Return while typing: Enter on the TV") == driver.hasEnter)
     }
 
-    @Test("A remote with two keys and nothing else: two rows, no empty group, no notes")
+    @Test("A remote with two keys and nothing else: two rows, no empty group, and only the window's note")
     func shortKeyList() {
         let driver = FakeRemoteDriver.driver(id: "x", capabilities: [.keys], keys: [.up, .play], log: .init())
         #expect(rows(driver) == ["↑: Move (hold to repeat)", "Space: Play"])
         #expect(RemoteStrip.keyList(for: driver).map(\.title) == ["Moving", "Playback and volume"])
-        #expect(RemoteStrip.keyNotes(for: driver).isEmpty)
+        #expect(RemoteStrip.keyNotes(for: driver) == ["A line around the window: the Mac's keys go to the TV."])
     }
 }

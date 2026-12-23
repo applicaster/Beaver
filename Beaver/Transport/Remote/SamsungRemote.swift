@@ -207,12 +207,16 @@ actor SamsungRemote: RemoteConnection {
     /// `KEY_POWER` is a toggle, so the TV's description is read first: one in standby gets nothing, or it would turn on.
     // ponytail: TVs from before 2019 or so name no `PowerState`: one whose remote connects is taken to be on (D108).
     func powerOff() async throws -> Bool {
-        let document = try await document(by: readyDeadline())
-        if document["device"]?["PowerState"]?.string == "standby" { return false }
+        guard try await isOn(by: readyDeadline()) == true else { return false }
         try await ensureConnected(by: readyDeadline())
         try await send(Self.keyMessage("KEY_POWER"))
         try await settle("power off")
         return true
+    }
+
+    /// From the TV's description: no pairing, and nothing shows on the TV.
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? {
+        try await document(by: deadline)["device"]?["PowerState"]?.string != "standby"
     }
 
     /// Waits the key gap after a send (keys sent back to back get lost on the TV), then checks the channel: the TV
@@ -699,7 +703,8 @@ extension RemoteDriver {
                              + "Manager → Device Connection Manager → Device List)",
                          pairingLine: "Choose Allow on the TV…",
                          // A 2018 TV answered `unauthorized` some 30 s after a prompt that was probably never answered (D104).
-                         declined: "declined the pairing, or nobody answered its prompt (some Samsung TVs report both the same way)"),
+                         declined: "declined the pairing, or nobody answered its prompt (some Samsung TVs report both the same way)",
+                         wakeSetting: "“Power On with Mobile”"),
             make: { host, keys, timing in
                 SamsungRemote(host: host, keys: keys, endpoints: endpoints, timing: timing, requestTimeout: requestTimeout,
                               keyGap: keyGap)

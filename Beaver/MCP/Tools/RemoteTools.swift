@@ -41,7 +41,7 @@ enum RemoteTools {
     static let status: MCPTool = MCPTool(
         name: "remote_status",
         title: "TV remote status",
-        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, what the remote can do and its key names; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names and models. It never asks the TV to pair: remote_pair does, once per TV.",
+        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, whether it says it is on, what the remote can do and its key names; canTurnOn says whether remote_power can turn it on; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names and models. It never asks the TV to pair: remote_pair does, once per TV.",
         kind: .read,
         inputSchema: ToolSchema.object([
             "apps": ToolSchema.boolean("Also list the installed apps (id, title), e.g. for remote_app's appId. Default false."),
@@ -63,7 +63,7 @@ enum RemoteTools {
         var unreachable: String?
         if paired {
             do {
-                let (info, foreground, apps, noApps, capabilities, keys) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
+                let (info, on, foreground, apps, noApps, capabilities, keys) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
                     let info = try await remote.info(), foreground = try await remote.foregroundApp()
                     // A remote that can't list its apps still has a status: the list's place says why, and what instead.
                     var apps: [RemoteApp]?, noApps: String?
@@ -75,7 +75,9 @@ enum RemoteTools {
                             noApps = error.localizedDescription
                         }
                     }
-                    return (info, foreground, apps, noApps,
+                    // Last: a question the TV leaves unanswered may cost the connection.
+                    let on = try? await remote.isOn(by: .now.advanced(by: TVRemotes.probeTimeout))
+                    return (info, on, foreground, apps, noApps,
                             RemoteCapability.allCases.filter(remote.capabilities.contains).map(\.rawValue), remote.keys.map(\.rawValue))
                 }
                 target.driver = RemoteDriver.known(info.driver) ?? target.driver
@@ -84,13 +86,15 @@ enum RemoteTools {
                 structured.merge([
                     "model": JSON(info.model), "osVersion": JSON(info.osVersion), "foregroundApp": JSON(foreground),
                     "capabilities": .array(capabilities.map(JSON.string)), "keys": .array(keys.map(JSON.string)),
-                    "driver": .string(info.driver),
+                    "driver": .string(info.driver), "power": .string(on.map { $0 ? "on" : "off" } ?? "unknown"),
+                    "canTurnOn": .bool(await ctx.remotes.canTurnOn(host, driver: info.driver)),
                 ]) { _, new in new }
                 if let isSessionApp { structured["foregroundIsSessionApp"] = .bool(isSessionApp) }
                 if let apps { structured["apps"] = .array(apps.map { ["id": .string($0.id), "title": .string($0.title)] }) }
                 return ToolResult(
                     summary: "\(target.label(info)): paired, \(info.osVersion ?? "OS version unknown"); foreground app "
-                        + (foreground ?? "unknown") + (isSessionApp == true ? " (the session's app)" : "") + ".",
+                        + (foreground ?? "unknown") + (isSessionApp == true ? " (the session's app)" : "")
+                        + (on == false ? "; it says it is off" : "") + ".",
                     body: (["Keys: " + keys.joined(separator: " ")] + (apps ?? []).map { "\($0.id) — \($0.title)" }
                            + (noApps.map { ["Apps: \($0)"] } ?? []))
                         .joined(separator: "\n"),
@@ -126,6 +130,12 @@ enum RemoteTools {
         }
         if let driver = target.driver { structured["driver"] = .string(driver.id) }
         structured["paired"] = .bool(paired)
+        structured["canTurnOn"] = .bool(await ctx.remotes.canTurnOn(host, driver: target.driver?.id, answering: unreachable == nil))
+        // Not paired, or not reached: what asking quietly tells (D111). A Samsung in standby says so without a pairing.
+        var power: TVPower?
+        if let driver = target.driver { power = await ctx.remotes.power(of: host, driver: driver.id) }
+        structured["power"] = .string(power == .on ? "on" : power == .off ? "off" : "unknown")
+        let saysOff = power == .off ? " It says it is off." : ""
         if let unreachable {
             structured["reachable"] = false
             structured["problem"] = .string(unreachable)
@@ -136,15 +146,16 @@ enum RemoteTools {
         }
         if let unreachable {
             return ToolResult(
-                summary: TVRemoteError.unreachable(host: host, reason: unreachable).localizedDescription
+                summary: TVRemoteError.unreachable(host: host, reason: unreachable).localizedDescription + saysOff
                     + (paired ? "" : " It isn't paired yet either."),
                 structured: .object(structured),
-                next: [unreachableNext(unreachable, host: host, check: target.texts.check, then: example("remote_status", host))],
+                next: [unreachableNext(unreachable, host: host, check: target.texts.check, then: example("remote_status", host))]
+                    + (target.canWake ? [example("remote_power", host, "action: \"on\"") + " if it is off"] : []),
                 sessionId: target.session?.id
             )
         }
         return ToolResult(
-            summary: "\(target.label) answers but isn't paired. Pair it once (\(target.texts.pairHow)).",
+            summary: "\(target.label) answers but isn't paired.\(saysOff) Pair it once (\(target.texts.pairHow)).",
             structured: .object(structured),
             next: [example("remote_pair", host) + (target.driver?.pairing != .code
                 ? " — ask the user to \(target.texts.accept)"
@@ -221,6 +232,7 @@ enum RemoteTools {
                 continue
             }
             o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil)
+            o["canTurnOn"] = .bool(await ctx.remotes.canTurnOn(host, driver: state.driver?.id, answering: state.problem == nil))
             if let problem = state.problem {
                 o["problem"] = .string(problem)
                 problems.append((problem, host, RemoteDriver.texts(of: state.driver?.id ?? "").check))
@@ -378,8 +390,8 @@ enum RemoteTools {
             let place = try ["host", "deviceId"].compactMap { name in
                 try args.string(name).flatMap(ToolContext.trimmedNonEmpty).map { "\(name): \(JSON.string($0).text), " }
             }.first ?? ""
-            throw ToolError("POWER isn't one of remote_press's keys, and nothing was sent. Only when the user asks to turn the TV off, "
-                + "call remote_power. Example: remote_power(\(place)action: \"off\").")
+            throw ToolError("POWER isn't one of remote_press's keys, and nothing was sent. When the user asks to turn the TV "
+                + "off or on, call remote_power. Example: remote_power(\(place)action: \"off\").")
         }
         let keys = try names.map { name in
             guard let key = RemoteKey(parsing: name) else {
@@ -725,19 +737,20 @@ enum RemoteTools {
 
     static let power: MCPTool = MCPTool(
         name: "remote_power",
-        title: "Turn a TV off",
-        description: "Use when the user asks to turn a TV off, and only then: Beaver can't turn it back on, someone has to press its remote. The app's session on that TV ends. Off is all it does. The TV confirms nothing, so success means sent; a TV that says it is off already is sent nothing, and neither is one told less than 20 s ago (outcome toldJustNow): a second command could turn it back on.",
+        title: "Turn a TV off or on",
+        description: "Use action \"off\" only when the user asks to turn a TV off. The app's session on that TV ends. The TV confirms nothing, so success means sent; a TV that says it is off already is sent nothing, and neither is one told less than 20 s ago (outcome toldJustNow): a second command could turn it back on. The result says whether Beaver can turn it on again. Action \"on\" turns a TV on, when it is on this Mac's network and its settings allow it (remote_status: canTurnOn), and waits up to 30 s for it to say so: outcome on, alreadyOn (nothing sent), sent (this TV can't be asked) or noAnswerYet (not on yet; the summary says what to check).",
         kind: .destructive,
         inputSchema: ToolSchema.object([
-            "action": ToolSchema.string("What to do: only \"off\", written out.", oneOf: ["off"]),
+            "action": ToolSchema.string("What to do.", oneOf: ["off", "on"]),
             "host": hostSchema,
             "deviceId": ToolSchema.deviceId,
         ], required: ["action"])
     ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
-        guard try args.string("action").flatMap(ToolContext.trimmedNonEmpty)?.lowercased() == "off" else {
-            throw ToolError("action must be \"off\": Beaver turns a TV off, never on. "
-                + "Example: \(example("remote_power", "192.168.1.68", "action: \"off\"")).")
+        let action = try args.string("action").flatMap(ToolContext.trimmedNonEmpty)?.lowercased()
+        guard action == "off" || action == "on" else {
+            throw ToolError("action must be \"off\" or \"on\". Example: \(example("remote_power", "192.168.1.68", "action: \"off\"")).")
         }
+        if action == "on" { return try await powerOn(args, ctx) }
         let target = try await target(args, ctx, tool: "remote_power", rest: "action: \"off\"")
         let host = target.host
         let outcome: TVRemotes.PowerOff
@@ -747,9 +760,12 @@ enum RemoteTools {
             throw toolError(error, host: host, retry: example("remote_power", host, "action: \"off\""),
                             lead: "The TV wasn't turned off: ", target: target)
         }
-        let on = "Beaver can't turn it back on: someone presses its remote."
+        let canTurnOn = await ctx.remotes.canTurnOn(host, driver: target.driver?.id), turnOn = example("remote_power", host, "action: \"on\"")
+        let on = (target.driver?.drivesItsScreen == true ? "The TV it is plugged into may turn off with it. " : "")
+            + (canTurnOn ? "\(turnOn) can turn it back on, if the TV allows it."
+                         : "Beaver can't turn it back on: someone presses its remote.")
         let ends = target.session == nil ? "" : " The app's session on it ends."
-        var structured: [String: JSON] = ["action": "off", "host": .string(host),
+        var structured: [String: JSON] = ["action": "off", "host": .string(host), "canTurnOn": .bool(canTurnOn),
                                           "sessionEnds": .bool(outcome != .alreadyOff && target.session != nil)]
         let summary: String
         switch outcome {
@@ -772,10 +788,52 @@ enum RemoteTools {
         return ToolResult(
             summary: summary,
             structured: .object(structured),
-            next: ["ask the user to turn the TV on with its remote when it is needed again, then \(example("remote_status", host))",
+            next: [canTurnOn ? "\(turnOn) when it is needed again"
+                       : "ask the user to turn the TV on with its remote when it is needed again, then \(example("remote_status", host))",
                    "beaver_status()"],
             sessionId: target.session?.id
         )
+    }
+
+    private static func powerOn(_ args: ToolArguments, _ ctx: ToolContext) async throws -> ToolResult {
+        let target = try await target(args, ctx, tool: "remote_power", rest: "action: \"on\"")
+        let host = target.host, status = example("remote_status", host)
+        let result: TVRemotes.PowerOn
+        do {
+            result = try await ctx.remotes.powerOn(host, driver: target.driver?.id)
+        } catch {
+            throw toolError(error, host: host, retry: example("remote_power", host, "action: \"on\""),
+                            lead: "The TV wasn't turned on: ", target: target)
+        }
+        let sent = (result.packets ? ["magicPacket"] : []) + (result.command ? ["command"] : [])
+        let what = "Sent \(target.label) " + [result.packets ? "a magic packet" : nil, result.command ? "its remote's command" : nil]
+            .compactMap(\.self).joined(separator: " and ")
+        let screen = target.driver?.drivesItsScreen == true ? " The TV it is plugged into may turn on with it." : ""
+        var structured: [String: JSON] = ["action": "on", "host": .string(host), "sent": .array(sent.map(JSON.string))]
+        if let session = target.session { structured["sessionId"] = JSON(session.id) }
+        let summary: String, next: [String]
+        switch result.outcome {
+        case .alreadyOn:
+            structured["outcome"] = "alreadyOn"
+            summary = "\(target.label) says it is on already, so nothing was sent."
+            next = [status]
+        case .on(let after):
+            structured["outcome"] = "on"
+            structured["afterSeconds"] = JSON(Int(after / .seconds(1)))
+            summary = "\(what): it is on, after \(Int(after / .seconds(1))) s.\(screen)"
+            next = [status, "devices_connect_tv or launching the app again, if you need its logs"]
+        case .sent:
+            structured["outcome"] = "sent"
+            summary = "\(what) to turn it on; it doesn't say whether it is on.\(screen)"
+            next = ["\(status) in a few seconds"]
+        case .noAnswerYet(let waited):
+            structured["outcome"] = "noAnswerYet"
+            structured["waitedSeconds"] = JSON(Int(waited / .seconds(1)))
+            summary = "\(what) to turn it on, and \(Int(waited / .seconds(1))) s later it still doesn't say it is on. "
+                + "If it stays off, check \(target.texts.wakeCheck).\(screen)"
+            next = ["\(status) in a few seconds", "ask the user whether the TV came on, and to check \(target.texts.wakeCheck)"]
+        }
+        return ToolResult(summary: summary, structured: .object(structured), next: next, sessionId: target.session?.id)
     }
 
     // MARK: remote_tv
@@ -865,6 +923,8 @@ enum RemoteTools {
         var foreign: (text: String, example: String)?
         /// What Beaver's list says of it (D105).
         var tv: SavedTV?
+        /// Whether `remote_power` can turn it on though it doesn't answer (D111).
+        var canWake = false
         var name: String? { tv?.name }
 
         /// `OLED55C1 at 192.168.1.68 (Alpha 1.0, session #12)`.
@@ -904,6 +964,7 @@ enum RemoteTools {
             throw ToolError("\(error.localizedDescription) Example: "
                 + "\(example(tool, target.host, [rest, "driver: \"\(known.first ?? "")\""].filter { !$0.isEmpty }.joined(separator: ", "))).")
         }
+        target.canWake = await ctx.remotes.canTurnOn(target.host, answering: false)
         // The session's platform has several kinds of remote and none of them is stored: never the one of another kind
         // that is (DHCP moved the TVs).
         if target.driver == nil, let session = target.session {
@@ -1037,7 +1098,11 @@ enum RemoteTools {
             return ToolError("\(lead)\(error.localizedDescription) Example: "
                 + "\(retry.dropLast())" + ", driver: \"\(drivers.first ?? "")\")" + ".")
         default:
-            let status = example("remote_status", host)
+            let status = example("remote_status", host), on = example("remote_power", host, "action: \"on\"")
+            if case .unreachable = error, target.canWake, retry != on {
+                return ToolError("\(lead)\(error.localizedDescription) If it is off, Beaver can turn it on. "
+                    + "Example: \(on), then \(retry).")
+            }
             return ToolError("\(lead)\(error.localizedDescription) Example: \(status)\(retry == status ? "" : ", then \(retry)").")
         }
     }

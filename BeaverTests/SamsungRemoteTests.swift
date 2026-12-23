@@ -973,7 +973,8 @@ struct SamsungToolsFixture {
     let server: MCPServer
 
     init(_ tv: FakeSamsungTV, paired: Bool = true, requestTimeout: Duration = .seconds(10),
-         keyGap: Duration = .milliseconds(120), powerOffMemory: Duration = TVRemotes.powerOffMemory) throws {
+         keyGap: Duration = .milliseconds(120), powerOffMemory: Duration = TVRemotes.powerOffMemory,
+         network: LocalNetwork = .none, powerOnTiming: TVRemotes.PowerOnTiming = .init()) throws {
         self.tv = tv
         store = try LogStore(source: .inMemory)
         keys = MemoryRemoteKeyStore()
@@ -984,7 +985,7 @@ struct SamsungToolsFixture {
         remotes = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
             .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints },
                                                                                                requestTimeout: requestTimeout, keyGap: keyGap)],
-                            powerOffMemory: powerOffMemory)
+                            powerOffMemory: powerOffMemory, powerOnTiming: powerOnTiming, network: network)
         server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes),
                            journal: AgentJournal(store: store))
     }

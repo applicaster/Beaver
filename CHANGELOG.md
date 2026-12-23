@@ -29,10 +29,23 @@ does the same for a manual release.
   - The strip in the Log feed has a button that opens its TV there.
 - **The TV Remote window switches the TV's input and turns the TV off.**
   **Input** goes to the TV's next source (an Apple TV has none). **Power**
-  asks first, then turns the TV off; Beaver can't turn it back on, only
-  the TV's own remote does. Agents get `INPUT` among `remote_press`'s keys
+  asks first, says whether Beaver could turn the TV back on, then turns it
+  off. Agents get `INPUT` among `remote_press`'s keys
   and a tool of its own for power, `remote_power(action: "off")`, marked
   destructive, so their app can ask you first.
+- **The TV remote turns a TV on.** **Turn On** in the TV Remote window's ⋯
+  menu, and beside a TV that is off or doesn't answer, wakes the TV and
+  says when it is on. It works from the TV's own network, once Beaver has
+  reached the TV while it was on, and if the TV's settings allow it: "Power
+  On with Mobile" on a Samsung, "Turn on via Wi-Fi" on an LG, "Remote
+  start" or a network standby on an Android TV. Agents use
+  `remote_power(action: "on")`; `remote_status` says `canTurnOn`, and
+  for one TV `power`: `on`, `off` or `unknown`.
+- **The TV Remote window says whether the TV is on:** a dot and **On**,
+  **Off** or **No answer** beside its address, kept up to date while the
+  window can be seen. Asking shows nothing on the TV and doesn't wake it.
+- **A line around the TV Remote window** shows when the Mac's keys go to
+  the TV.
 - **Hold a key of the TV remote.** Keep the mouse button down on a key for
   half a second, in the TV Remote window or the strip, and the TV gets a
   long press until you let go (5 seconds at most): the context menu on OK,

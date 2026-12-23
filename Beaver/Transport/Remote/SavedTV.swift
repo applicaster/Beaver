@@ -16,6 +16,9 @@ public struct SavedTV: Codable, Sendable, Equatable, Identifiable {
     public internal(set) var name: String?
     /// What the TV calls itself, from the last pairing or status; nil until then, and in a list saved before it was kept.
     public internal(set) var model: String?
+    /// The TV's MAC address, `aa:bb:cc:dd:ee:ff`, from this Mac's ARP table: what turns it on (D111). Nil until Beaver has
+    /// reached the TV, and in a list saved before it was kept. Never in a tool's result, the journal, a log or an error.
+    var mac: String?
 
     public var id: String { host }
     /// "Living room", else "LG 32SQ780S-WY at 192.168.1.68": what tells two TVs of one kind apart.

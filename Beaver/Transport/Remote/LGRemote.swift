@@ -198,19 +198,62 @@ actor LGRemote: RemoteConnection {
     // ponytail: an older webOS that doesn't name its state, or refuses to, is taken to be on, since its remote answers.
     func powerOff() async throws -> Bool {
         try await ensureConnected(by: readyDeadline())
-        let by = ContinuousClock.now.advanced(by: infoTimeout), state: String?
+        let on: Bool?
         do {
-            state = try await request("ssap://com.webos.service.tvpower/power/getPowerState", ready: by, replyBy: by)["state"]?.string
-        } catch TVRemoteError.refused {
-            state = nil
+            on = try await isOn(by: .now.advanced(by: infoTimeout))
         } catch TVRemoteError.noAnswer, TVRemoteError.unreachable {
             // One in standby may be the one that doesn't answer.
             throw TVRemoteError.unreachable(host: host, reason: "it didn't say whether it is on, and a power off can turn on a TV in "
                 + "standby, so Beaver sent none; try again")
         }
-        if let state, Self.offStates.contains(state) { return false }
+        guard on == true else { return false }
         _ = try await request("ssap://system/turnOff", acts: "power off")
         return true
+    }
+
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? { try await isOn(by: deadline, connecting: true) }
+
+    /// `connecting` false: only on the connection there is; `Dropped` without one.
+    private func isOn(by deadline: ContinuousClock.Instant, connecting: Bool) async throws -> Bool? {
+        let uri = "ssap://com.webos.service.tvpower/power/getPowerState", reply: JSON
+        if connecting {
+            try await ensureConnected(by: deadline)
+        } else if main == nil {
+            throw Dropped()
+        }
+        do {
+            // A connection that drops meanwhile isn't opened again when `ready` has passed.
+            reply = connecting ? try await request(uri, ready: deadline, replyBy: deadline)
+                : try await requestOnce(uri, nil, acts: nil, ready: .now, replyBy: deadline)
+        } catch TVRemoteError.refused {
+            return true
+        }
+        return reply["state"]?.string.map(Self.offStates.contains) != true
+    }
+
+    /// Registering again could make a TV that forgot Beaver show its prompt, so without a connection this only sees whether
+    /// a remote port takes one.
+    // ponytail: an LG turned off by its own remote whose standby keeps the network up reads as answering, until a key goes
+    // out and opens a connection to ask on.
+    func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower {
+        guard let credential = credentials.load(host) else { return .unknown }
+        do {
+            return try await isOn(by: deadline, connecting: false) == true ? .on : .off
+        } catch TVRemoteError.noAnswer {
+            // Kept, a connection the TV went away on would never answer again.
+            closeSockets()
+            return .noAnswer
+        } catch {
+            guard !Task.isCancelled else { return .unknown }
+        }
+        for url in Self.candidates(urls(host), credential: credential) {
+            guard let port = url.port.flatMap(UInt16.init(exactly:)), let address = url.host else { continue }
+            do {
+                await (try CompanionConnection.open(host: address, port: port, by: deadline)).close()
+                return .answers
+            } catch { if case .timedOut = error { return .noAnswer } }
+        }
+        return .noAnswer
     }
 
     // §8 item 1, seen on a webOS 4.0 TV: a focused <input> opens the TV's keyboard and the text lands there; with

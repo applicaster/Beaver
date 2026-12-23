@@ -30,6 +30,12 @@ public struct RemoteDriver: Sendable {
         /// What the TV did, for pairingDeclined — after "The TV at <host> ". A kind whose TVs report something else the
         /// same way says so here.
         public var declined = "declined the pairing"
+        /// The TV's setting that lets a magic packet turn it on (D111); empty where none is known.
+        public var wakeSetting = ""
+        /// What to check on a TV that didn't come on: "check …".
+        public var wakeCheck: String {
+            (wakeSetting.isEmpty ? "" : "the TV's setting \(wakeSetting) and ") + "that the TV and this Mac are on the same network"
+        }
     }
 
     /// A remote's budgets (D101): getting ready per hold, the best-effort model and OS read, a probe.
@@ -59,6 +65,13 @@ public struct RemoteDriver: Sendable {
     public var drivesSimulators = false
     /// The kinds that do more on a TV where both answer: probing leaves this one out there (D107).
     public var yieldsTo: Set<String> = []
+    /// Whether `wake()` can turn a TV on that still answers (D111). Any kind may be turned on by a magic packet.
+    public var hasOwnWake = false
+    /// Whether asking quietly if the TV is on (`quietPower`) connects to it when Beaver isn't connected: asked less often
+    /// while it gives no answer.
+    public var quietCheckConnects = false
+    /// A box that turns the TV it is plugged into on and off with it (HDMI-CEC), if that TV's settings let it.
+    public var drivesItsScreen = false
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
@@ -124,7 +137,8 @@ public struct RemoteDriver: Sendable {
                          check: "on an older TV turn on Settings → Network → LG Connect Apps",
                          pairHow: "a person accepts the prompt on the TV",
                          accept: "choose Accept on the TV",
-                         pairingLine: "Accept the prompt on the TV…"),
+                         pairingLine: "Accept the prompt on the TV…",
+                         wakeSetting: "“Turn on via Wi-Fi” (Mobile TV On)"),
             make: { host, keys, timing in
                 LGRemote(host: host, keys: keys, urls: urls, connectTimeout: timing.ready, requestTimeout: requestTimeout,
                          infoTimeout: timing.info)
@@ -140,9 +154,26 @@ protocol RemoteConnection: TVRemote {
     func beginHold() async
     /// Nil when this kind of remote answers at the host. Never pairs, prompts or shows a code.
     func probe() async -> TVRemoteError?
+    /// Whether the TV is on, asked when nobody clicked anything (D111): it shows nothing on the TV, wakes nothing and
+    /// pairs nothing. `unknown` when that can't be had now.
+    func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower
     /// The only call that may make the TV prompt or show a code. `code` nil starts a pairing; a `.code` driver
     /// answers `.codeShown` and keeps the half-done pairing for the call that brings the code.
     func pair(code: String?, until deadline: ContinuousClock.Instant) async throws -> PairStep
+}
+
+extension RemoteConnection {
+    /// For a kind that `isOn` can ask without showing anything on the TV.
+    func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower { await askPower(by: deadline) }
+
+    func askPower(by deadline: ContinuousClock.Instant) async -> TVPower {
+        do {
+            guard let on = try await isOn(by: deadline) else { return .unknown }
+            return on ? .on : .off
+        } catch {
+            switch error as? TVRemoteError { case .unreachable, .noAnswer, .noRemote: return .noAnswer; default: return .unknown }
+        }
+    }
 }
 
 enum PairStep: Sendable, Equatable { case paired(already: Bool), codeShown }

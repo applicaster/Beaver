@@ -3,8 +3,9 @@
 //  Beaver
 //
 //  D101: what the TV remote does in the Log feed's strip and in its own
-//  window (D105). Showing it touches no network: its first state comes from
-//  the key store. The TV is reached only when the person clicks something,
+//  window (D105). Its first state comes from the key store, which touches no
+//  network. The TV is reached when the person clicks something, and by the
+//  window's quiet question whether it is on (`followPower`, D111);
 //  one thing at a time; keys clicked meanwhile wait their turn (D105), and
 //  a click while an agent's sequence holds the TV is dropped. Text goes to the
 //  TV as it is typed (D105). Nothing here is journaled or logged: the journal is agents' calls, and typed text is often a password
@@ -19,7 +20,8 @@ import Observation
 final class RemoteStripModel {
     /// An error's line offers Retry, or Pair… when only pairing again gets past it (`RemoteStrip.errorAction`).
     /// `codeEntry`: the TV shows a code for the person to type (a `.code` driver).
-    enum State: Equatable { case unpaired, pairing, codeEntry, ready, error(String, RemoteStrip.ErrorAction) }
+    /// `turningOn`: waiting for the TV to come on (D111).
+    enum State: Equatable { case unpaired, pairing, codeEntry, ready, turningOn, error(String, RemoteStrip.ErrorAction) }
 
     /// Nil until the key store has been read.
     private(set) var state: State?
@@ -32,6 +34,14 @@ final class RemoteStripModel {
     private(set) var problem: String?
     /// `.pairing` is checking a code the person typed, not waiting on the TV.
     private(set) var checkingCode = false
+    /// Whether the TV is on, as `followPower` last heard; nil: not known, and nothing is shown.
+    private(set) var power: RemoteStrip.Power?
+    /// Goes up when the TV should be asked again now: the window starts `followPower` anew.
+    private(set) var powerAsks = 0
+    /// Not asked before this: it was just told to turn off, and still says it is on.
+    @ObservationIgnored private var powerSettles: ContinuousClock.Instant?
+    /// Turn On was clicked while something was on its way: it goes next.
+    @ObservationIgnored private var turnsOn = false
     let host: String
     let driver: RemoteDriver
 
@@ -234,6 +244,69 @@ final class RemoteStripModel {
         next()
     }
 
+    // MARK: - Turning it on (D111)
+
+    /// Whether Beaver could turn it on again. From memory: asks no TV.
+    func canTurnOn() async -> Bool { await remotes.canTurnOn(host, driver: driver.id) }
+
+    /// Also without a pairing, or when the TV can't be reached: that is what a TV that is off looks like. What waits is
+    /// dropped: it was for a TV that is on.
+    func powerOn() {
+        switch state {
+        case .ready, .unpaired, .error: break
+        case nil, .pairing, .codeEntry, .turningOn: return
+        }
+        letGo()
+        queue = []
+        (text, kept) = ("", false)
+        if work == nil { turnOn() } else { turnsOn = true }
+    }
+
+    /// Stops waiting for the TV. What went out went out.
+    func cancelPowerOn() {
+        if state == .turningOn { work?.cancel() }
+    }
+
+    private func turnOn() {
+        turnsOn = false
+        (onTV, unsure, problem) = ("", nil, nil)
+        state = .turningOn
+        work = Task {
+            defer { work = nil }
+            let result: Result<TVRemotes.PowerOn, any Error>
+            do { result = .success(try await remotes.powerOn(host, driver: driver.id)) } catch { result = .failure(error) }
+            guard state == .turningOn else { return }   // stopped meanwhile
+            await refresh()
+            powerSettles = nil
+            askPower()
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let on):
+                switch on.outcome { case .on, .alreadyOn: power = .on; case .sent, .noAnswerYet: break }
+                let note = RemoteStrip.powerOnNote(on, for: driver)
+                if note.lasts { problem = note.text } else { say(note.text) }
+            case .failure(let error): problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// Asks the TV whether it is on, now and then, until cancelled: the window runs it while it shows. Quiet on the TV
+    /// (`TVRemotes.power`).
+    func followPower() async {
+        var wait = powerSettles.map { ContinuousClock.now.duration(to: $0) } ?? .zero
+        while true {
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            guard !Task.isCancelled else { return }
+            let answer = await remotes.power(of: host, driver: driver.id)
+            // Another TV was chosen, or something happened that this answer is older than.
+            guard !Task.isCancelled else { return }
+            power = RemoteStrip.power(power, after: answer)
+            wait = RemoteStrip.nextPowerCheck(driver, after: answer)
+        }
+    }
+
+    private func askPower() { powerAsks += 1 }
+
     private func sync() {
         guard state == .ready else { return }
         if case .text? = queue.last { queue.removeLast() }
@@ -316,8 +389,14 @@ final class RemoteStripModel {
             }) { [self] outcome in
                 switch outcome {
                 case nil: problem = TVRemoteError.busy(host: host).localizedDescription
-                case .sent?: say("Told the TV to turn off")
-                case .alreadyOff?: say("The TV is off already")
+                case .sent?:
+                    power = .off
+                    powerSettles = .now.advanced(by: RemoteStrip.powerOffSettles)
+                    askPower()
+                    say("Told the TV to turn off")
+                case .alreadyOff?:
+                    power = .off
+                    say("The TV is off already")
                 case .toldJustNow?: say("Told the TV to turn off a moment ago: a second command could turn it back on")
                 }
             }
@@ -401,6 +480,7 @@ final class RemoteStripModel {
     /// model takes nothing more. A model drives one TV for its whole life, so its keys can't reach another.
     func stop() {
         queue = []
+        turnsOn = false
         letGo()
         work?.cancel()
         noteClear?.cancel()
@@ -452,10 +532,14 @@ final class RemoteStripModel {
             // A long press let go of before the TV was reached.
             if !Task.isCancelled { say("Let go before Beaver reached the TV: nothing was sent") }
         } catch {
-            if !Task.isCancelled { state = Self.failed(error) }
+            if !Task.isCancelled {
+                state = Self.failed(error)
+                askPower()   // Off, or away: the window says which it looks like.
+            }
         }
         work = nil
         holding = nil
+        if turnsOn { return turnOn() }
         // Keys that waited for one that didn't go would move the focus somewhere nobody expects.
         if sent, state == .ready { return next() }
         // Text typed after a key or Enter that now won't go is no edit of the text before it: nothing to erase.

@@ -32,6 +32,50 @@ public enum RemoteStrip {
         }
     }
 
+    // MARK: - Is it on (D111)
+
+    /// What the window shows beside a dot: whether the TV is on.
+    public enum Power: String, Sendable { case on = "On", off = "Off", noAnswer = "No answer" }
+
+    /// What it shows once the TV was asked quietly; nil: nothing. `answer` nil: another call held the TV, so nothing was
+    /// learned. A port that answers doesn't overrule the TV's own word, or Beaver's own power off; neither does a TV that
+    /// can't be asked now (over ADB, once the connection is gone), which shows nothing only where "On" or nothing stood.
+    public static func power(_ shown: Power?, after answer: TVPower?) -> Power? {
+        switch answer {
+        case .on: .on
+        case .off: .off
+        case .noAnswer: .noAnswer
+        case .answers: shown == .off ? .off : .on
+        case .unknown: shown == .off ? .off : nil
+        case nil: shown
+        }
+    }
+
+    /// How long until the TV is asked again: longer where asking connects and nothing answered.
+    public static func nextPowerCheck(_ driver: RemoteDriver, after answer: TVPower?) -> Duration {
+        .seconds(driver.quietCheckConnects && answer == .noAnswer ? 30 : 10)
+    }
+
+    /// How long a TV gets to say that it is off, once it was told to turn off.
+    public static let powerOffSettles = Duration.seconds(3)
+
+    /// What the person reads before the TV is turned off.
+    public static func powerOffWarning(for driver: RemoteDriver, canTurnOn: Bool) -> String {
+        "The app on it disconnects" + (canTurnOn ? ". Turn On in the ⋯ menu turns it back on, if the TV allows it."
+            : ", and Beaver can't turn the TV back on: someone presses its remote.")
+            + (driver.drivesItsScreen ? " The TV it is plugged into may turn off with it." : "")
+    }
+
+    /// What became of a power on. `lasts`: it stays until the next key, and isn't gone in 2 s.
+    public static func powerOnNote(_ result: TVRemotes.PowerOn, for driver: RemoteDriver) -> (text: String, lasts: Bool) {
+        switch result.outcome {
+        case .alreadyOn: ("The TV is on already", false)
+        case .on(let after): ("On after \(Int(after / .seconds(1))) s", false)
+        case .sent: ("Sent. This TV doesn't say whether it is on", false)
+        case .noAnswerYet: ("Sent; no answer yet: check \(driver.texts.wakeCheck).", true)
+        }
+    }
+
     /// One step towards the TV's field holding what the Mac's does (D105).
     public enum Typing: Equatable, Sendable {
         case erase(Int, leaving: String)
@@ -196,7 +240,8 @@ public enum RemoteStrip {
     public static func keyNotes(for driver: RemoteDriver) -> [String] {
         var notes: [String] = []
         if driver.capabilities.contains(.text) { notes.append("While the cursor is in the text field, ⌘ with an arrow moves it, and Space is a space.") }
-        if driver.capabilities.contains(.power) { notes.append("Power has no key on purpose: Beaver can't turn the TV back on.") }
+        if driver.capabilities.contains(.power) { notes.append("Power has no key on purpose. Turn On is in the ⋯ menu.") }
+        notes.append("A line around the window: the Mac's keys go to the TV.")
         return notes
     }
 }

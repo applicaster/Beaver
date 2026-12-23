@@ -500,6 +500,12 @@ final class FakeRemoteDriver: RemoteConnection {
             var unsupportedKey: RemoteKey?
             /// The TV says it is off already.
             var isOff = false
+            /// Asked whether it is on, it answers nothing (gone), or answers and doesn't say.
+            var isGone = false, saysNothing = false
+            /// How long that question takes.
+            var askDelay: Duration = .zero
+            /// Its own wake (`wakes`) turns it on.
+            var wakeWorks = true
             /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
             var probeHang: Duration?
             /// Every pairing meets a certificate other than the one stored.
@@ -556,9 +562,11 @@ final class FakeRemoteDriver: RemoteConnection {
     static func driver(id: String, name: String = "Fake TV", platforms: Set<String> = [],
                        pairing: RemoteDriver.Pairing = .prompt,
                        capabilities: Set<RemoteCapability> = Set(RemoteCapability.allCases),
-                       keys: [RemoteKey] = RemoteKey.allCases, hasEnter: Bool = true, log: Log) -> RemoteDriver {
+                       keys: [RemoteKey] = RemoteKey.allCases, hasEnter: Bool = true, wakes: Bool = false,
+                       quietCheckConnects: Bool = false, log: Log) -> RemoteDriver {
         RemoteDriver(
             id: id, name: name, platforms: platforms, pairing: pairing, capabilities: capabilities, keys: keys, hasEnter: hasEnter,
+            hasOwnWake: wakes, quietCheckConnects: quietCheckConnects,
             texts: .init(noRemote: "nothing answers like a \(name)'s remote on port 9\(id.count)", check: "",
                          pairHow: "a person says yes on the \(name)", accept: "choose Yes on the \(name)",
                          pairingLine: "Say yes on the \(name)…"),
@@ -663,6 +671,20 @@ final class FakeRemoteDriver: RemoteConnection {
     func powerOff() async throws -> Bool {
         if log.script.isOff { return false }
         log.record("power off")
+        return true
+    }
+
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? {
+        log.record("is it on")
+        let script = log.script
+        if script.askDelay > .zero { try await Task.sleep(for: script.askDelay) }
+        if script.isGone { throw TVRemoteError.unreachable(host: host, reason: "it doesn't answer") }
+        return script.saysNothing ? nil : !script.isOff
+    }
+
+    func wake() async throws -> Bool {
+        log.record("wake")
+        if log.script.wakeWorks { log.update { $0.isOff = false } }
         return true
     }
 

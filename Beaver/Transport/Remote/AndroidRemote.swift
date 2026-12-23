@@ -76,6 +76,8 @@ actor AndroidRemote: RemoteConnection {
 
     /// `KEYCODE_SLEEP` does nothing to a TV that is asleep; `KEYCODE_POWER` (26) would wake it (D108).
     static let sleepKey = 223
+    /// `KEYCODE_WAKEUP` does nothing to a TV that is awake (D111).
+    static let wakeKey = 224
     /// Android 15: `input keyevent` takes how long a key is down.
     static let timedKeysSDK = 35
 
@@ -160,6 +162,15 @@ actor AndroidRemote: RemoteConnection {
             if isAppId(String(fields[2][..<slash])) { return String(fields[2][..<slash]) }
         }
         return nil
+    }
+
+    /// `mWakefulness=` in `dumpsys power`; nil for a state this doesn't know.
+    static func isAwake(in output: String) -> Bool? {
+        switch output.firstMatch(of: /mWakefulness=(\w+)/)?.1 {
+        case "Awake", "Dreaming": true
+        case "Asleep", "Dozing": false
+        default: nil
+        }
     }
 
     /// The packages in `cmd package query-activities --brief` (`  <package>/<activity>` lines) or in
@@ -338,6 +349,29 @@ actor AndroidRemote: RemoteConnection {
         return true
     }
 
+    func wake() async throws -> Bool {
+        let what = "power on"
+        try check(try await run("input keyevent \(Self.wakeKey)", what: what, acts: true), what: what)
+        return true
+    }
+
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? { try await isOn(by: deadline, connecting: true) }
+
+    private func isOn(by deadline: ContinuousClock.Instant, connecting: Bool) async throws -> Bool? {
+        Self.isAwake(in: try await text("dumpsys power", what: "whether it is on", by: deadline, connecting: connecting))
+    }
+
+    /// Only over a connection that is signed in already: a TV's adbd may stop serving after a dropped one, and signing in
+    /// may bring up its dialog.
+    func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower {
+        guard link != nil else { return .unknown }
+        do {
+            return try await isOn(by: deadline, connecting: false).map { $0 ? .on : .off } ?? .unknown
+        } catch {
+            switch error as? TVRemoteError { case .unreachable, .noAnswer: return .noAnswer; default: return .unknown }
+        }
+    }
+
     /// Best-effort, as `LGRemote.info`: connecting (if it must) and the read together get `timing.info`.
     func info() async throws -> RemoteInfo {
         let by = ContinuousClock.now.advanced(by: timing.info)
@@ -445,18 +479,19 @@ actor AndroidRemote: RemoteConnection {
         throw TVRemoteError.refused(what: what, text: echo ? said : "Android's input command failed")
     }
 
-    private func text(_ command: String, what: String, acts: Bool = false, by: ContinuousClock.Instant? = nil) async throws -> String {
-        String(decoding: try await run(command, what: what, acts: acts, by: by), as: UTF8.self)
+    private func text(_ command: String, what: String, acts: Bool = false, by: ContinuousClock.Instant? = nil,
+                      connecting: Bool = true) async throws -> String {
+        String(decoding: try await run(command, what: what, acts: acts, by: by, connecting: connecting), as: UTF8.self)
     }
 
     /// `command`'s output. Getting ready fits the hold's budget, the command `timeout` (`requestTimeout` by default);
     /// both end at `by` if that is sooner. The command is sent once, whatever happens: `acts` marks one that does
-    /// something on the TV, whose failure after that is `.unconfirmed`.
+    /// something on the TV, whose failure after that is `.unconfirmed`. `connecting` false: only on the connection there is.
     private func run(_ command: String, what: String, acts: Bool = false, limit: Int? = nil, timeout: Duration? = nil,
-                     by: ContinuousClock.Instant? = nil) async throws -> Data {
+                     by: ContinuousClock.Instant? = nil, connecting: Bool = true) async throws -> Data {
         let ready = min(readyDeadline(), by ?? readyDeadline())
         await checkIdleLink(ready: ready, by: by)
-        try await ensureConnected(by: ready)
+        if connecting { try await ensureConnected(by: ready) }
         guard let link else { throw closedError }
         let size = "exec:".utf8.count + command.utf8.count + 1
         let most = await link.maxData
@@ -573,14 +608,15 @@ extension RemoteDriver {
         return RemoteDriver(
             id: AndroidRemote.id, name: "Android TV", platforms: ["android_tv", "amazon_fire_tv"], pairing: .prompt,
             capabilities: Set(RemoteCapability.allCases), keys: RemoteKey.allCases.filter { $0 != .exit },
-            endsHolds: false,
+            endsHolds: false, hasOwnWake: true,
             texts: Texts(noRemote: "nothing answers like Android's debug bridge on port 5555",
                          check: "on the TV turn on Developer options → Network debugging "
                              + "(Fire TV: Settings → My Fire TV → Developer options → ADB debugging)",
                          pairHow: "a person accepts “Allow USB debugging?” on the TV and ticks “Always allow from this computer”",
                          accept: "choose Allow on the TV, with “Always allow from this computer” ticked "
                              + "(choosing Deny looks the same as not answering)",
-                         pairingLine: "Accept “Allow USB debugging?” on the TV, with “Always allow” ticked…"),
+                         pairingLine: "Accept “Allow USB debugging?” on the TV, with “Always allow” ticked…",
+                         wakeSetting: "“Remote start” or a network standby"),
             make: { host, keys, timing in
                 AndroidRemote(host: host, keys: keys, port: port, timing: timing, requestTimeout: requestTimeout,
                               waitsForSignIn: waitsForSignIn, room: room)

@@ -271,7 +271,7 @@ public actor AgentAccess {
         Capability(
             icon: "av.remote",
             title: "Drive a TV like its remote",
-            note: "On a TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))): press remote keys and get the logs they cause, type into the TV's keyboard (the text is never shown or journaled), launch or close the app, look at the screen, and turn the TV off when you ask for it (Beaver can't turn it back on). Pair once — a person accepts the prompt on the TV, or types the code it shows.",
+            note: "On a TV Beaver drives (\(RemoteDriver.names(RemoteDriver.all))): press remote keys and get the logs they cause, type into the TV's keyboard (the text is never shown or journaled), launch or close the app, look at the screen, and turn the TV off or on when you ask for it (on only from the same network, if the TV's settings allow it). Pair once — a person accepts the prompt on the TV, or types the code it shows.",
             example: "Use beaver: on the TV, open search, type \"news\" and show me the screen.",
             tools: ["remote_status", "remote_pair", "remote_press", "remote_type", "remote_app", "remote_screenshot", "remote_power", "remote_tv"]),
         Capability(

@@ -30,6 +30,33 @@ public actor TVRemotes {
         case toldJustNow(ago: Duration)
     }
 
+    /// What became of a power on (D111), and what went out: the magic packet, the kind's own command.
+    public struct PowerOn: Sendable, Equatable {
+        public enum Outcome: Sendable, Equatable {
+            /// The TV says it is on, so nothing was sent.
+            case alreadyOn
+            case on(after: Duration)
+            /// It went out, and this TV can't be asked whether it is on.
+            case sent
+            /// Not on by the end of the wait.
+            case noAnswerYet(waited: Duration)
+        }
+        public var outcome = Outcome.sent
+        public var packets = false, command = false
+    }
+
+    /// How a power on waits: tests shorten it.
+    struct PowerOnTiming: Sendable {
+        // ponytail: a guess; a TV that still says it is on this long after it was told to turn off reads as on.
+        /// How long a TV told to turn off a moment ago, and still on, gets before it is asked again.
+        var settle = Duration.seconds(3)
+        /// How long the TV gets to come on, and how often it is asked meanwhile.
+        var wait = Duration.seconds(30), every = Duration.seconds(2)
+        /// Before how many of those questions the magic packet goes out once more: an LG on Wi-Fi came on only with packets
+        /// that went on for a few seconds.
+        var repeats = 2
+    }
+
     static let keptScreenshots = 20
     // ponytail: a fixed 5 minutes; a setting if testers want a TV kept connected longer.
     static let idleTimeout = Duration.seconds(300)
@@ -44,6 +71,9 @@ public actor TVRemotes {
     // turned off from here until it has passed.
     /// How long after a power off another one isn't sent.
     static let powerOffMemory = Duration.seconds(20)
+    // ponytail: a TV that got another network card or address meanwhile is learned up to a minute late.
+    /// How often a TV's MAC address is read again, and not on every key press.
+    static let macMemory = Duration.seconds(60)
 
     /// The kinds of remote this registry drives: `RemoteDriver.all`, or a test's.
     public nonisolated let drivers: [RemoteDriver]
@@ -56,6 +86,8 @@ public actor TVRemotes {
     /// TVs a sequence holds, and the sequences waiting for each: resumed
     /// with true when handed the TV, false when their wait ends.
     private var busy: Set<String> = []
+    /// Of these, the ones a quiet check holds (`power(of:)`): a click waits for it, and isn't dropped.
+    private var checking: Set<String> = []
     private var queued: [String: [(id: Int, handOver: CheckedContinuation<Bool, Never>)]] = [:]
     private var lastWaiter = 0
     private var idleClose: [String: Task<Void, Never>] = [:]
@@ -69,11 +101,15 @@ public actor TVRemotes {
     /// By host, when a power off went out last.
     private var toldOff: [String: ContinuousClock.Instant] = [:]
     private let powerOffMemory: Duration
+    private let powerOnTiming: PowerOnTiming
+    private let network: LocalNetwork
+    /// By host, when its MAC address was read last.
+    private var macRead: [String: ContinuousClock.Instant] = [:]
     private nonisolated let observers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
-    /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`.
-    public init(keys: any RemoteKeyStore, screenshots: URL? = nil, storage: SavedTV.Storage = .memory) {
-        self.init(keys: keys, screenshots: screenshots, drivers: RemoteDriver.all, storage: storage)
+    /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`. `network` is what turning a TV on needs: `.live` in the app.
+    public init(keys: any RemoteKeyStore, screenshots: URL? = nil, network: LocalNetwork = .none, storage: SavedTV.Storage = .memory) {
+        self.init(keys: keys, screenshots: screenshots, drivers: RemoteDriver.all, network: network, storage: storage)
     }
 
     /// Tests, LG alone: `urls` maps a host to its SSAP URL candidates (a fake TV's port); `busyWait` shortens the wait
@@ -87,15 +123,19 @@ public actor TVRemotes {
 
     /// Tests: these drivers and no others. Their names and texts become what errors and labels with their ids say.
     /// `probeTimeout` shortens a probe's budget, `answerMemory` how long what it found is remembered, `powerOffMemory` how
-    /// long a power off is.
+    /// long a power off is, `powerOnTiming` the wait for a TV to come on. `network` says a TV's MAC address and where its
+    /// magic packets go.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
          readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout,
          answerMemory: Duration = TVRemotes.answerMemory, powerOffMemory: Duration = TVRemotes.powerOffMemory,
+         powerOnTiming: PowerOnTiming = PowerOnTiming(), network: LocalNetwork = .none,
          storage: SavedTV.Storage = .memory) {
         RemoteDriver.register(drivers)
         self.answerMemory = answerMemory
         self.powerOffMemory = powerOffMemory
+        self.powerOnTiming = powerOnTiming
+        self.network = network
         self.storage = storage
         saved = storage.load().flatMap { try? JSONDecoder().decode([SavedTV].self, from: $0) } ?? []
         self.drivers = drivers
@@ -135,6 +175,16 @@ public actor TVRemotes {
         let model = info.model?.trimmingCharacters(in: .whitespaces)
         guard let model, !model.isEmpty, var tv = record(info.host), tv.driver == info.driver, tv.model != model else { return }
         tv.model = model
+        put(tv)
+    }
+
+    /// Keeps the MAC address of a TV that was just reached, while this Mac's ARP table has it: what turns the TV on when it
+    /// answers nothing (D111). A TV off the list stays off.
+    private func learnMAC(_ host: String, now: Bool = false) {
+        guard var tv = record(host), now || macRead[host].map({ $0.duration(to: .now) >= Self.macMemory }) ?? true else { return }
+        macRead[host] = .now
+        guard let mac = network.mac(host), mac != tv.mac else { return }
+        tv.mac = mac
         put(tv)
     }
 
@@ -347,12 +397,16 @@ public actor TVRemotes {
                 ?? (drivers.count == 1 ? drivers[0].id : nil) else {
             // No kind of remote known for it: one that answers is reachable; which one is `resolve`'s to say.
             let (found, refusal) = await probeAll(host)
-            return found.isEmpty ? refusal?.localizedDescription ?? TVRemoteError.noneAnswer(drivers.map(\.id)) : nil
+            guard !found.isEmpty else { return refusal?.localizedDescription ?? TVRemoteError.noneAnswer(drivers.map(\.id)) }
+            learnMAC(host)
+            return nil
         }
         let picked: RemoteDriver
         do { picked = try registered(id) } catch { return error.localizedDescription }
         switch await probe(host, picked) {
-        case nil: return nil
+        case nil:
+            learnMAC(host)
+            return nil
         case .unreachable(_, let reason)?: return reason
         case .noRemote(_, let driver)?: return RemoteDriver.texts(of: driver).noRemote
         case let other?: return other.localizedDescription
@@ -399,6 +453,7 @@ public actor TVRemotes {
             if !alreadyPaired || tv.driver != picked.id { (tv.driver, tv.model) = (picked.id, nil) }
             if record(host) != tv { put(tv) }
             keepModel(info)
+            learnMAC(host, now: true)
             return alreadyPaired ? .alreadyPaired(info) : .paired(info)
         }
     }
@@ -430,7 +485,9 @@ public actor TVRemotes {
         return try await holding(host, wait: wait) {
             let remote = await remote(for: host, picked)
             await remote.beginHold()
-            return try await body(remote)
+            let result = try await body(remote)
+            learnMAC(host)
+            return result
         }
     }
 
@@ -451,6 +508,127 @@ public actor TVRemotes {
             if told { await self.rememberToldOff(host) }
             await remote.disconnect()
             return told ? .sent : .alreadyOff
+        }
+    }
+
+    /// Turns the TV on (D111): the kind's own command to one that answers and isn't on, magic packets to one whose MAC
+    /// address is known, then a wait for the TV to say it is on. Never a key that toggles the power. Throws when there was
+    /// nothing to send. A kind that says without a pairing whether it is on
+    /// needs none.
+    public func powerOn(_ host: String, driver: String? = nil) async throws -> PowerOn {
+        let host = try normalized(host)
+        let picked = try await resolve(host, driver)
+        return try await holding(host, wait: true) {
+            if record(host) == nil, isPaired(host, driver: picked.id) { put(SavedTV(host: host, driver: picked.id)) }
+            let remote = await remote(for: host, picked)
+            var result = PowerOn(), problem: TVRemoteError?
+            do {
+                var on = try await isOn(host, remote)
+                if on == true, sinceToldOff(host) != nil {
+                    try await Task.sleep(for: powerOnTiming.settle)
+                    on = try await isOn(host, remote)
+                }
+                if on == true {
+                    result.outcome = .alreadyOn
+                    return result
+                }
+                if picked.hasOwnWake { result.command = try await remote.wake() }
+            } catch TVRemoteError.unconfirmed {
+                result.command = true
+            } catch let error as TVRemoteError {
+                problem = error
+            }
+            let targets = network.wakeTargets(host)
+            if let mac = record(host)?.mac, !targets.isEmpty {
+                do {
+                    try await LocalNetwork.wake(mac, to: targets, for: host)
+                    result.packets = true
+                } catch let error as TVRemoteError where result.command { _ = error }   // The command may do it.
+            }
+            guard result.packets || result.command else { throw cantTurnOn(host, picked, after: problem, reachable: !targets.isEmpty) }
+
+            let start = ContinuousClock.now
+            var repeats = powerOnTiming.repeats
+            while true {
+                let left = powerOnTiming.wait - start.duration(to: .now)
+                guard left > .zero else {
+                    result.outcome = .noAnswerYet(waited: start.duration(to: .now))
+                    return result
+                }
+                try await Task.sleep(for: min(powerOnTiming.every, left))
+                if repeats > 0, result.packets, let mac = record(host)?.mac {
+                    repeats -= 1
+                    // The first packets went out: one that doesn't is no news.
+                    try? await LocalNetwork.wake(mac, to: targets, for: host, rounds: 1)
+                }
+                do {
+                    switch try await isOn(host, remote) {
+                    case true:
+                        toldOff[host] = nil
+                        result.outcome = .on(after: start.duration(to: .now))
+                        return result
+                    case false: continue
+                    case nil: return result
+                    }
+                } catch TVRemoteError.notPaired {
+                    return result   // It can't be asked, however long this waits.
+                } catch is TVRemoteError {}
+            }
+        }
+    }
+
+    /// One bounded read. A connection it failed on is let go: the TV that comes on answers on a new one.
+    private func isOn(_ host: String, _ remote: any RemoteConnection) async throws -> Bool? {
+        await remote.beginHold()
+        do {
+            let on = try await remote.isOn(by: .now.advanced(by: timing.probe))
+            learnMAC(host, now: record(host)?.mac == nil)
+            return on
+        } catch let error as TVRemoteError {
+            await remote.disconnect()
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    /// Why nothing went out. `problem`: what the TV, or its kind's own command, failed with.
+    private func cantTurnOn(_ host: String, _ driver: RemoteDriver, after problem: TVRemoteError?, reachable: Bool) -> TVRemoteError {
+        switch problem {
+        case .unreachable?, .noAnswer?, .noRemote?, nil: break
+        case let problem?: if driver.hasOwnWake { return problem }
+        }
+        if RemoteHost.simulatorUDID(host) != nil {
+            return .cantTurnOn(host: host, why: "it is a simulator that isn't running: boot it with `xcrun simctl boot \(host)`")
+        }
+        if record(host)?.mac != nil, !reachable {
+            return .cantTurnOn(host: host, why: "it isn't on this Mac's network, and only a TV on the same network can be turned on. "
+                + "Connect the Mac to the TV's network, or turn the TV on with its own remote")
+        }
+        return .cantTurnOn(host: host, why: "Beaver doesn't know its MAC address yet. Turn it on with its own remote once: "
+            + "Beaver learns the address the next time it reaches the TV, and can turn it on from then on")
+    }
+
+    /// Whether `powerOn` has anything to send: magic packets to a TV on this Mac's network whose MAC address is known, or
+    /// the kind's own command, which only a TV that still answers takes (`answering`). From memory: asks no TV.
+    public func canTurnOn(_ host: String, driver: String? = nil, answering: Bool = true) -> Bool {
+        guard let host = RemoteHost.normalize(host) else { return false }
+        if record(host)?.mac != nil, !network.wakeTargets(host).isEmpty { return true }
+        let picked = driver.flatMap { id in drivers.first { $0.id == id } } ?? credentialDriver(host) ?? savedDriver(host)
+        return answering && picked?.hasOwnWake == true && isPaired(host, driver: picked?.id)
+    }
+
+    /// Whether the TV is on, for the window to show: asked quietly (`RemoteConnection.quietPower`), and never waiting for a
+    /// TV another call holds: nil then. It counts as a use of a kept connection, so one stays open while this is asked.
+    public func power(of host: String, driver id: String) async -> TVPower? {
+        guard let host = RemoteHost.normalize(host), let driver = drivers.first(where: { $0.id == id }) else { return .unknown }
+        return try? await holding(host, wait: false) {
+            checking.insert(host)
+            defer { checking.remove(host) }
+            let remote = await remote(for: host, driver)
+            await remote.beginHold()
+            let power = await remote.quietPower(by: .now.advanced(by: timing.probe))
+            if [.on, .off, .answers].contains(power) { learnMAC(host) }
+            return power
         }
     }
 
@@ -560,7 +738,7 @@ public actor TVRemotes {
     private func holding<T: Sendable>(_ host: String, wait: Bool, limit: Duration? = nil,
                                       _ body: () async throws -> T) async throws -> T {
         if busy.contains(host) {
-            guard wait else { throw TVRemoteError.busy(host: host) }
+            guard wait || checking.contains(host) else { throw TVRemoteError.busy(host: host) }
             lastWaiter += 1
             let id = lastWaiter
             let timer = Task { [weak self, limit = limit ?? busyWait] in

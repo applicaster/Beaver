@@ -1000,7 +1000,7 @@ struct AndroidRemoteTests {
 
         let clear = "input keyevent 123" + String(repeating: " 67", count: 200)
         #expect(fake.commands == [
-            "getprop ro.build.version.release", "getprop ro.build.version.release", AndroidRemote.foregroundCommand,
+            "getprop ro.build.version.release", "getprop ro.build.version.release", AndroidRemote.foregroundCommand, "dumpsys power",
             "input keyevent 20", "input keyevent 23", clear + "; input text 's3cret%spw'", "input keyevent 66",
             Self.monkey("com.applicaster.companion", "LEANBACK_LAUNCHER"), Self.screencap,
         ])

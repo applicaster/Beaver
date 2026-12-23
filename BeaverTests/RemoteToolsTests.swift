@@ -483,7 +483,7 @@ struct RemoteToolsTests {
 
     // MARK: - remote_power (D108)
 
-    @Test("remote_power is destructive, and off has to be written out")
+    @Test("remote_power is destructive, and its action has to be written out")
     func powerNeedsItsAction() async throws {
         #expect(RemoteTools.power.kind == .destructive)
         #expect(RemoteTools.power.listing["annotations"]?["destructiveHint"] == true)
@@ -491,7 +491,7 @@ struct RemoteToolsTests {
         defer { tv.stop() }
         tv.register = .acceptsKey("K1")
         let f = try Self.setUp(tv)
-        for arguments: JSON in [["host": "127.0.0.1"], ["host": "127.0.0.1", "action": "on"], ["host": "127.0.0.1", "action": ""]] {
+        for arguments: JSON in [["host": "127.0.0.1"], ["host": "127.0.0.1", "action": "toggle"], ["host": "127.0.0.1", "action": ""]] {
             let result = try await f.call("remote_power", arguments)
             #expect(result["isError"] == true)
             #expect(Self.text(result).contains("Example: remote_power(host: \"192.168.1.68\", action: \"off\")"), "\(Self.text(result))")
@@ -518,7 +518,7 @@ struct RemoteToolsTests {
         #expect(said.contains("session #\(session)") && said.contains("The app's session on it ends."), "\(said)")
         #expect(said.contains("Beaver can't turn it back on: someone presses its remote."), "\(said)")
         #expect(said.contains("Next: ") && said.contains("beaver_status()"), "\(said)")
-        #expect(result["structuredContent"] == ["action": "off", "host": "127.0.0.1", "outcome": "sent", "sessionEnds": true,
+        #expect(result["structuredContent"] == ["action": "off", "host": "127.0.0.1", "outcome": "sent", "sessionEnds": true, "canTurnOn": false,
                                                 "sessionId": JSON(session)])
     }
 

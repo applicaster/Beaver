@@ -3,12 +3,14 @@
 //  Beaver
 //
 //  D105: the TV Remote window. A list of TVs, the selected one's remote,
-//  and nothing about sessions: it works with no app connected. Only the
-//  person's click reaches a TV; opening the window or choosing a TV
-//  touches no network, but for one probe (never a prompt) of a connected
+//  and nothing about sessions: it works with no app connected. While it
+//  shows, it asks the selected TV now and then whether it is on, in a way
+//  nobody at the TV sees (D111). Nothing else reaches a TV without the
+//  person's click, but for one probe (never a prompt) of a connected
 //  Android TV app's TV that isn't on the list: which kind it is (D107).
 //
 
+import AppKit
 import SwiftUI
 
 struct RemoteWindowView: View {
@@ -18,6 +20,7 @@ struct RemoteWindowView: View {
     static let onTopKey = "tvRemoteOnTop"
     /// `selected` when the TV left its address: matches none, and isn't empty, which lets an only TV be chosen by itself.
     private static let gone = "gone"
+    private static let corner: CGFloat = if #available(macOS 26, *) { 16 } else { 10 }
 
     @Environment(AppEnvironment.self) private var env
     @AppStorage(Self.selectedKey) private var selected = ""
@@ -31,17 +34,32 @@ struct RemoteWindowView: View {
     @State private var forgetting: SavedTV?
     @State private var problem: String?
     @State private var showsKeyList = false
+    @State private var isVisible = false
+    @State private var isKey = false
 
     private var tv: SavedTV? { tvs?.first { $0.host == selected } }
     /// Changes when the window drives another TV, or the same address as another kind of TV.
     private var shownKey: String? { tv.map { "\($0.driver) \($0.host)" } }
+    /// `model` once it is the selected TV's.
+    private var current: RemoteStripModel? {
+        model.flatMap { $0.host == tv?.host && $0.driver.id == tv?.driver && $0.state != nil ? $0 : nil }
+    }
+    /// Changes when the TV should be asked whether it is on from now on, or no longer (nil).
+    private var asksPower: String? {
+        guard isVisible, let current, let shownKey else { return nil }
+        return "\(shownKey) \(current.powerAsks)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if let tv {
-                Text(subtitle(tv)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                if let model, model.host == tv.host, model.driver.id == tv.driver, model.state != nil {
+                HStack(spacing: 8) {
+                    Text(subtitle(tv)).textSelection(.enabled)
+                    if let model = current, let power = model.power { indicator(power, model) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                if let model = current {
                     // Another TV is another view: text typed for the last one (often a password) doesn't follow.
                     RemoteControlsView(model: model, layout: .window, title: tv.title, showsKeyList: $showsKeyList).id(shownKey)
                 }
@@ -62,6 +80,19 @@ struct RemoteWindowView: View {
         .padding(14)
         .frame(width: 380, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .background(WindowWatch(isVisible: $isVisible, isKey: $isKey))
+        .overlay {
+            // The Mac's keys go to the TV now.
+            if isKey {
+                // ponytail: a guess at the window's own corners (no toolbar: 16 pt on macOS 26, 10 before). SwiftUI documents no
+                // container shape for a window, so nothing gives the number; change it if the line and a corner part.
+                RoundedRectangle(cornerRadius: Self.corner)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .task {
             // Subscribed before the first read, so nothing falls between them.
             let changes = env.remotes.changes()
@@ -84,6 +115,7 @@ struct RemoteWindowView: View {
             await m.refresh()
             await m.watch()
         }
+        .task(id: asksPower) { if asksPower != nil { await current?.followPower() } }
         .onDisappear { model?.stop() }
         .sheet(item: $editing) { edit in RemoteTVSheet(edit: edit) { selected = $0.host } }
         .confirmationDialog("Forget \(forgetting?.title ?? "this TV")?", isPresented: .init(
@@ -118,6 +150,8 @@ struct RemoteWindowView: View {
             .accessibilityLabel("TV")
             Menu {
                 if let tv {
+                    Button("Turn On") { model?.powerOn() }
+                    Divider()
                     Button("Rename…") { editing = .rename(tv) }
                     // A simulator's address is its UDID, which never changes (D106).
                     if RemoteHost.simulatorUDID(tv.host) == nil { Button("Change Address…") { editing = .move(tv) } }
@@ -126,7 +160,7 @@ struct RemoteWindowView: View {
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuIndicator(.hidden).fixedSize().disabled(tv == nil)
-                .help("Rename, change the address of or forget this TV").accessibilityLabel("This TV")
+                .help("Turn on, rename, change the address of or forget this TV").accessibilityLabel("This TV")
             let driver = tv.flatMap { RemoteDriver.named($0.driver) }
             Button { showsKeyList.toggle() } label: { Image(systemName: "info.circle") }
                 .disabled(driver == nil)
@@ -135,6 +169,21 @@ struct RemoteWindowView: View {
             Toggle(isOn: $onTop) { Image(systemName: onTop ? "pin.fill" : "pin") }
                 .toggleStyle(.button)
                 .help("Keep this window above other windows").accessibilityLabel("Keep on top")
+        }
+    }
+
+    private func indicator(_ power: RemoteStrip.Power, _ model: RemoteStripModel) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Circle().fill(power == .on ? Color.green : Color.gray).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(power.rawValue).fixedSize()
+            }
+            .accessibilityElement(children: .combine)
+            if power != .on {
+                Button("Turn On") { model.powerOn() }.controlSize(.small).fixedSize()
+                    .disabled(model.state == .turningOn)
+                    .help("Turn the TV on, if it is on this Mac's network and its settings allow it")
+            }
         }
     }
 
@@ -177,6 +226,45 @@ struct RemoteWindowView: View {
     private func change(_ body: @escaping () async throws -> Void) {
         problem = nil
         Task { do { try await body() } catch { problem = error.localizedDescription } }
+    }
+}
+
+/// Whether the view's window can be seen (not closed, minimized, hidden or covered), and whether it is the key window: the
+/// one the Mac's keys go to. From the window itself: a sheet over it, or the list of keys if it takes the keyboard, is
+/// another window, which `appearsActive` doesn't tell apart.
+private struct WindowWatch: NSViewRepresentable {
+    @Binding var isVisible: Bool
+    @Binding var isKey: Bool
+
+    func makeNSView(context: Context) -> Watcher {
+        let view = Watcher()
+        view.changed = { [_isVisible, _isKey] window in
+            _isVisible.wrappedValue = window?.occlusionState.contains(.visible) == true
+            _isKey.wrappedValue = window?.isKeyWindow == true
+        }
+        return view
+    }
+
+    func updateNSView(_ view: Watcher, context: Context) {}
+
+    final class Watcher: NSView {
+        var changed: (NSWindow?) -> Void = { _ in }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                             NSWindow.didChangeOcclusionStateNotification,
+                             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+                    NotificationCenter.default.addObserver(self, selector: #selector(windowChanged), name: name, object: window)
+                }
+            }
+            // Not while SwiftUI is still laying the view out.
+            DispatchQueue.main.async { [weak self] in self?.windowChanged() }
+        }
+
+        @objc private func windowChanged() { changed(window) }
     }
 }
 

@@ -24,6 +24,8 @@ struct RemoteControlsView: View {
     @State private var code = ""
     @State private var showsMore = false
     @State private var asksPower = false
+    /// Whether Beaver could turn the TV back on: what the Power question says.
+    @State private var canTurnOn = false
     @FocusState private var keysFocused: Bool
     @FocusState private var textFocused: Bool
     @FocusState private var codeFocused: Bool
@@ -58,6 +60,8 @@ struct RemoteControlsView: View {
             line(reason, button: "Pair…", help: "Pair with the TV again: \(Self.pairHow(model))") { model.pair() }
         case .error(let reason, .retry):
             line(reason, button: "Retry", help: "Dismiss this and try again") { Task { await model.refresh() } }
+        case .turningOn:
+            line("Turning on…", button: "Cancel", help: "Stop waiting for the TV to come on") { model.cancelPowerOn() }
         case .ready, nil:
             EmptyView()
         }
@@ -268,7 +272,12 @@ struct RemoteControlsView: View {
                     GridRow {
                         word(.input, "Input", help: "Input: the TV's next source (leaves the app)")
                         if model.driver.capabilities.contains(.power) {
-                            Button { asksPower = true } label: { Text("Power").frame(width: 44, height: 24) }
+                            Button {
+                                Task {
+                                    canTurnOn = await model.canTurnOn()
+                                    asksPower = true
+                                }
+                            } label: { Text("Power").frame(width: 44, height: 24) }
                                 .buttonStyle(HeldKeyStyle(model: model, key: nil, bordered: true))
                                 .help("Turn the TV off (asks first)")
                         }
@@ -318,7 +327,7 @@ struct RemoteControlsView: View {
         .confirmationDialog("Turn off \(title)?", isPresented: $asksPower) {
             Button("Turn Off", role: .destructive) { model.powerOff() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The app on it disconnects, and Beaver can't turn the TV back on: someone presses its remote.") }
+        } message: { Text(RemoteStrip.powerOffWarning(for: model.driver, canTurnOn: canTurnOn)) }
     }
 
     private var more: some View {

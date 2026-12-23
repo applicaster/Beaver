@@ -114,6 +114,8 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     case severalAnswer(host: String, drivers: [String])
     /// Another sequence holds the TV.
     case busy(host: String)
+    /// Beaver has no way to turn the TV on, so nothing was sent (D111): `why` says what to do about it.
+    case cantTurnOn(host: String, why: String)
     /// The TV accepted the pairing, but the key store didn't keep its key.
     case keyNotKept(host: String)
     /// D105, the list of TVs: no TV has that address on it.
@@ -179,6 +181,8 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
                 + ". Say which with driver."
         case .busy(let host):
             "The TV at \(host) is busy with another remote sequence. Try again in a moment."
+        case .cantTurnOn(let host, let why):
+            "Beaver can't turn on the TV at \(host): \(why)."
         case .keyNotKept(let host):
             "Beaver couldn't keep the key for the TV at \(host) in the Keychain, so the TV isn't paired there. "
                 + "Try again; if this repeats, check Beaver's entries in Keychain Access."
@@ -205,6 +209,17 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         "nothing answers like a TV remote Beaver drives ("
             + drivers.map { RemoteDriver.texts(of: $0).noRemote }.joined(separator: "; ") + ")"
     }
+}
+
+/// Whether a TV is on, as far as asking quietly tells (D111): `RemoteConnection.quietPower`.
+public enum TVPower: Sendable, Equatable {
+    /// The TV's own word.
+    case on, off
+    case noAnswer
+    /// Its remote's port answers, and nobody asked it more. Not the TV's word: one in standby may answer too.
+    case answers
+    /// It answers and doesn't say, or it can't be asked now without showing something on it.
+    case unknown
 }
 
 /// What a TV said (a model, an app title, an error), made fit for a summary, an error or the journal.
@@ -244,6 +259,12 @@ public protocol TVRemote: Sendable {
     /// Tells the TV to turn off, and only that (D108): a command that could turn it on is sent once the TV says it is on.
     /// False: the TV said it is off already, so nothing was sent. `TVRemotes.powerOff` is the way to it.
     func powerOff() async throws -> Bool
+    /// Whether the TV is on, as it says itself (D111); nil when it answers and doesn't say. Throws `unreachable` or
+    /// `noAnswer` when it doesn't answer. Ends by `deadline` whatever the TV does.
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool?
+    /// The kind's own command that turns a TV on (`RemoteDriver.hasOwnWake`), which does nothing to one that is on: never
+    /// a toggle. False: nothing was sent. `TVRemotes.powerOn` is the way to it.
+    func wake() async throws -> Bool
     func info() async throws -> RemoteInfo
     func disconnect() async
 }
@@ -253,6 +274,12 @@ extension TVRemote {
     public func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
         throw TVRemoteError.unsupported(what: "This TV's remote can't hold a key",
                                         instead: "Don't repeat short presses instead: the app would see each of them, not a long one")
+    }
+
+    /// A kind without a wake of its own. `KEY_POWER` and its like are toggles: never a stand-in.
+    public func wake() async throws -> Bool {
+        throw TVRemoteError.unsupported(what: "This TV's remote has no command that turns it on",
+                                        instead: "Turn it on with its own remote")
     }
 }
 

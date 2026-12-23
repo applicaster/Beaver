@@ -140,6 +140,19 @@ actor GoogleTVRemote: RemoteConnection {
         }
     }
 
+    /// What the TV said last: it says so when a connection starts, and when it changes.
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? {
+        try await ensureConnected(by: deadline).isOn
+    }
+
+    /// `KEYCODE_WAKEUP`, as over ADB, and not the power key the Google TV phone app sends: that one is a toggle, and a TV
+    /// that is starting and still says it is off would turn off again. `KEYCODE_SLEEP` turns one off through this service,
+    /// and HOME alone woke a SHIELD through it (D111).
+    func wake() async throws -> Bool {
+        try await act("power on", .key) { try await $0.press([AndroidRemote.wakeKey]) }
+        return true
+    }
+
     /// The text goes in at the cursor, through the TV's remote keyboard; clearing the field first is keys, as with ADB.
     func type(_ text: String, replace: Bool) async throws {
         guard text.utf16.count <= Self.textLimit else {
@@ -438,13 +451,14 @@ extension RemoteDriver {
         RemoteDriver(
             id: GoogleTVRemote.id, name: "Google TV", platforms: ["android_tv"], pairing: .code,
             capabilities: [.keys, .text, .apps, .power, .hold], keys: RemoteKey.allCases.filter { $0 != .exit },
-            yieldsTo: [AndroidRemote.id],
+            yieldsTo: [AndroidRemote.id], hasOwnWake: true, quietCheckConnects: true,
             texts: Texts(noRemote: "nothing answers like a Google TV's remote service on ports 6467 and 6466",
                          check: "that the TV is awake and runs Android TV or Google TV (nothing has to be turned on in its "
                              + "settings: it is the remote the Google TV phone app uses)",
                          pairHow: "the TV shows a code of 6 characters, 0-9 and A-F, that a person reads",
                          accept: "type the code the TV shows",
-                         pairingLine: "Type the code the TV shows"),
+                         pairingLine: "Type the code the TV shows",
+                         wakeSetting: "“Remote start” or a network standby"),
             make: { host, keys, timing in GoogleTVRemote(host: host, keys: keys, timing: timing, setup: setup) })
     }
 }

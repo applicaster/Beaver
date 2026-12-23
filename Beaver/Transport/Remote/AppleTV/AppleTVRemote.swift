@@ -326,6 +326,35 @@ actor AppleTVRemote: RemoteConnection {
         return true
     }
 
+    /// The HID command Wake, as pyatv's `turn_on` sends it.
+    func wake() async throws -> Bool {
+        try await ensureConnected(by: readyDeadline())
+        try await request("_hidC", ["_hBtS": 2, "_hidC": 13], what: "power on", acts: true)
+        return true
+    }
+
+    /// Its attention state (pyatv's `SystemStatus`): 1 asleep, 2 screensaver, 3 awake, 4 idle. One that is asleep answers
+    /// everything else too (tvOS 27.2.1), so only this says that it is on; newer ones may refuse the question.
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? {
+        let kept = link
+        try await ensureConnected(by: deadline)
+        let link = try await liveLink()
+        do {
+            let reply = try await exchange(link, "FetchAttentionState", by: min(deadline, .now.advanced(by: .seconds(1))))
+            return switch reply["state"]?.int { case 1: false; case 2, 3, 4: true; default: nil }
+        } catch TVRemoteError.refused {
+            return nil
+        } catch CompanionConnection.Failure.timedOut where link !== kept {
+            return nil   // It took the session a moment ago, and leaves this unanswered.
+        } catch {
+            // Silent on a connection kept from before: the TV may be gone. One that is there takes a new one.
+            let failure = await gaveUp(error, what: "whether it is on", acts: false)
+            guard kept != nil else { throw failure }
+            try await ensureConnected(by: deadline)
+            return nil
+        }
+    }
+
     /// The model from Bonjour, the OS version from the session. Bonjour's answer outlives the TV, so only a session says
     /// it is there and still knows Beaver; one too slow for the budget leaves Bonjour's model.
     func info() async throws -> RemoteInfo {
@@ -900,6 +929,7 @@ extension RemoteDriver {
             keys: [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                    .volumeUp, .volumeDown, .channelUp, .channelDown],
             knowsForegroundApp: false, hasEnter: false, unheldKeys: [.play, .pause, .rewind, .fastForward], drivesSimulators: true,
+            hasOwnWake: true, quietCheckConnects: true, drivesItsScreen: true,
             texts: Texts(noRemote: "no Apple TV advertises its remote there (Bonjour _companion-link._tcp)",
                          check: "that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network "
                              + "(System Settings → Privacy & Security → Local Network)",
