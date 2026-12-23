@@ -3573,6 +3573,24 @@ D91 (Beaver #57) stays rejected.
     TLS and no pin, so the key and typed text cross the LAN in clear.
     `remote_pair` after `certificateChanged` re-trusts on the caller's
     say-so: the old key is protected, later typed text is not.
+  - **The manifest goes signed first, then unsigned** (2026-12-23). The
+    register request carries the manifest every third-party remote uses,
+    signed as "LG Remote App". New firmware refuses that signature
+    before it asks anyone (`403 Pairing rejected: blacklisted certificate
+    detected`). So an error before any prompt sends the same request
+    again on the same socket, without the signature and with the signed
+    block's permissions asked for in the open, as aiowebostv does since
+    its PR 729. Signed first, because older firmware grants more with it.
+    The remote remembers that the TV refused, while Beaver runs: later
+    connections to it register once. A TV that refuses both manifests is
+    quoted (`refused`, with its own words) and the signed one goes first
+    again; "declined" is said only after a prompt was shown. A TV that
+    hangs up after refusing gets the unsigned one on the next connection
+    (tester-army registers again on a new socket; the TV this was seen on
+    took the second register on the same one).
+    *Cost:* the first connection to such a TV after Beaver starts sends
+    one refused register. And Beaver 4.26.0 and 4.27.0 can't pair with
+    such a TV at all.
   - **The 60 s limit.** No tool call runs longer than 60 s (D53's ceiling,
     so clients' timeouts stay above it; a client that gives up and retries
     would repeat keys, which aren't idempotent): 5 s waiting for a busy TV,
@@ -3631,21 +3649,23 @@ D91 (Beaver #57) stays rejected.
   been asked. The TV's own words, on 3000 and on 3001: `403 Pairing
   rejected: blacklisted certificate detected`, which is the published
   "LG Remote App" signature in Beaver's manifest. A register without the
-  signature got the prompt, and with that change (a later fix on this
-  branch) the TV paired and still answered after Beaver restarted, with
+  signature got the prompt, and with that change (above, then a patch
+  by hand) the TV paired and still answered after Beaver restarted, with
   no new prompt. Then, without the signature: HOME, RIGHT, UP, OK, BACK,
   EXIT, the volume keys; PAUSE, PLAY, FASTFORWARD and REWIND (read off
   the player's timer in screenshots); the app list (25); YouTube
   launched and closed; text typed, added, replaced and cleared in the
   TV's search; screenshots. So keys, text, apps and screenshots need no
   signature. `remote_status` says "OS version unknown" there: the
-  version read may need a permission only the signed manifest gives. A
+  version read may need a permission only the signed manifest gives; it
+  is no error, and the status reads "paired, OS version unknown". A
   screenshot of an HDMI input is all black, so black doesn't mean the
   screen is off.
 - **Still to check on a real TV** (design §8): the `wss` path past the
   handshake (a 2023+ TV answered a TLS 1.3 handshake and its unanswered
   prompt timed out as designed), the certificate rule, a stale key, a
-  declined prompt, `remote_app(close)`, whether 500 ms between keys is
+  declined prompt, the unsigned retry as Beaver's own build sends it, an
+  LG that hangs up after refusing the signature, `remote_app(close)`, whether 500 ms between keys is
   enough on webOS 4.4, protected video, whether the certificate is per TV
   and stable, whether closing the socket takes a prompt off the screen.
 - **Alternatives:** run the Python server beside Beaver (testers have no

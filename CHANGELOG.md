@@ -146,6 +146,12 @@ does the same for a manual release.
 - Messages that said "LG" now name the TV's model or its kind.
 
 ### Fixed
+- **LG TVs with new firmware pair again.** Such a TV turns away the pairing
+  request every third-party remote signs the same way ("blacklisted
+  certificate"), before it asks anyone; Beaver 4.26.0 and 4.27.0 reported
+  that as a declined pairing. Beaver now asks again without the signature,
+  and the TV shows its prompt. A TV that refuses both is quoted, not called
+  "declined".
 - **When a TV refuses to launch an app, Beaver says what to try:** open the
   app with the TV's own remote, and reinstall it if it doesn't open there
   either (an expired build, for example). It used to say to check that the

@@ -5,7 +5,8 @@
 //  D101: an LG webOS TV's network remote (SSAP), the protocol LG's own
 //  phone app and bscpylgtv speak. A port of tester-army's
 //  `runner/drivers/lg-ssap.js`, plus text, apps and screenshot. A WebSocket
-//  registers with a signed manifest; the TV prompts the first time and
+//  registers with a signed manifest (new firmware takes only an unsigned one);
+//  the TV prompts the first time and
 //  answers with a client key that later registrations send instead. Remote
 //  buttons go to a second socket, the pointer input socket, as small text
 //  frames.
@@ -44,6 +45,8 @@ actor LGRemote: RemoteConnection {
     private var mainURL: URL?
     /// The candidate that answered last: tried first next time.
     private var preferred: URL?
+    /// This TV refused the signed manifest: the unsigned one goes first next time, until the TV refuses that too.
+    private var takesUnsigned = false
     private var pointer: URLSessionWebSocketTask?
     /// When getting ready must be done in the current hold, set by `beginHold` and kept until the next one
     /// (`TVRemotes` holds the TV for every call); nil only for a remote never held (a probe, a test).
@@ -502,6 +505,9 @@ actor LGRemote: RemoteConnection {
 
     /// Registers on the open main socket. With `pairingUntil` nil only a
     /// stored key may register, and a prompt means the TV no longer knows it.
+    /// New firmware refuses the signature every third-party remote uses ("403 Pairing rejected: blacklisted certificate
+    /// detected") before it asks anyone: the same request goes again without it. Signed first, since older firmware grants
+    /// more with it.
     /// Returns whether the TV prompted. `within` bounds a registration with the stored key.
     private func register(_ credential: RemoteCredential?, pairingUntil deadline: ContinuousClock.Instant?,
                           within keyTimeout: Duration? = nil) async throws -> Bool {
@@ -509,7 +515,9 @@ actor LGRemote: RemoteConnection {
         let id = "register_0"
         pending[id] = Pending()
         defer { pending[id] = nil }
-        var payload: [String: JSON] = ["forcePairing": false, "manifest": Self.manifest, "pairingType": "PROMPT"]
+        var signed = !takesUnsigned
+        var payload: [String: JSON] = ["forcePairing": false, "manifest": signed ? Self.manifest : Self.unsignedManifest,
+                                       "pairingType": "PROMPT"]
         if let key = credential?.clientKey { payload["client-key"] = .string(key) }
         try await send(["type": "register", "id": .string(id), "payload": .object(payload)], on: main)
         var prompted = false
@@ -522,10 +530,17 @@ actor LGRemote: RemoteConnection {
             switch reply["type"]?.string {
             case "registered":
                 try store(key: reply["payload"]?["client-key"]?.string, over: credential)
+                takesUnsigned = !signed
                 return prompted
+            case "error" where signed && !prompted:
+                // Remembered before the answer: a TV that hangs up now gets the unsigned one on the next connection.
+                (signed, takesUnsigned) = (false, true)
+                payload["manifest"] = Self.unsignedManifest
+                try await send(["type": "register", "id": .string(id), "payload": .object(payload)], on: main)
             case "error":
                 // ponytail: §8 item 3 — the reply to a declined prompt is unverified on a TV.
-                guard deadline == nil else { throw TVRemoteError.pairingDeclined(host: host) }
+                guard !prompted else { throw TVRemoteError.pairingDeclined(host: host) }
+                takesUnsigned = false   // It takes neither: nothing was learned.
                 throw TVRemoteError.refused(what: "the registration", text: reply["error"]?.string ?? "no reason given")
             case "response" where reply["payload"]?["pairingType"]?.string == "PROMPT":
                 guard deadline != nil else {
@@ -745,6 +760,12 @@ actor LGRemote: RemoteConnection {
             "vendorId": "com.lge",
         ],
     ]
+
+    /// `manifest` without its signature: what the signed block asks for is asked for in the open.
+    static let unsignedManifest: JSON = {
+        let open = manifest["permissions"]?.array ?? [], signed = manifest["signed"]?["permissions"]?.array ?? []
+        return ["appVersion": "1.1", "manifestVersion": 1, "permissions": .array(open + signed.filter { !open.contains($0) })]
+    }()
 
     private static let signature =
         "eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbmctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9.hrVRgjCwXVvE2OOSpDZ58hR"

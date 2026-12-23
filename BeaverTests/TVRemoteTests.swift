@@ -115,10 +115,91 @@ struct TVRemoteTests {
         defer { tv.stop() }
         tv.register = .declines
         let (keys, remotes) = Self.setUp(tv, key: nil)
+        defer { #expect(Self.signed(tv) == [true], "a TV that takes the signed manifest never sees the other") }
         await #expect(throws: TVRemoteError.pairingDeclined(host: "127.0.0.1")) {
             try await remotes.pair("127.0.0.1", timeout: .seconds(5))
         }
         #expect(keys.hosts().isEmpty)
+    }
+
+    /// Whether each `register` the TV got had the signed manifest.
+    private static func signed(_ tv: FakeLGTV) -> [Bool] { tv.registers.map { $0["manifest"]?["signed"] != nil } }
+
+    @Test("A TV that refuses the signed manifest is paired with the unsigned one, on the same socket, and gets that first from then on")
+    func unsignedPairs() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.x"])
+        let (keys, remotes) = Self.setUp(tv, key: nil)
+        guard case .paired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .paired"); return
+        }
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+        #expect(Self.signed(tv) == [true, false] && tv.opened == 1)
+        let asked = tv.registers.last?["manifest"]?["permissions"]?.array ?? []
+        #expect(asked.contains("LAUNCH") && asked.contains("READ_LGE_SDX") && asked.filter { $0 == "CONTROL_POWER" }.count == 1)
+        #expect(tv.registers.last?["manifest"]?["signatures"] == nil)
+
+        guard case .alreadyPaired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .alreadyPaired"); return
+        }
+        #expect(Self.signed(tv) == [true, false, false])
+    }
+
+    @Test("The same with a stored key: a call registers unsigned with it, and the key stays")
+    func unsignedWithKey() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.x"])
+        let (keys, remotes) = Self.setUp(tv)
+        #expect(try await remotes.withRemote("127.0.0.1") { try await $0.foregroundApp() } == "com.x")
+        #expect(Self.signed(tv) == [true, false] && tv.registers.map { $0["client-key"] } == ["K1", "K1"])
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+    }
+
+    @Test("Both manifests refused: the TV's own words, not a declined pairing nobody was asked about", arguments: [nil, "K1"])
+    func bothRefused(key: String?) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refuses
+        let (keys, remotes) = Self.setUp(tv, key: key)
+        let refused = TVRemoteError.refused(what: "the registration", text: FakeLGTV.refusal)
+        await #expect(throws: refused) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(Self.signed(tv) == [true, false])
+        #expect(refused.localizedDescription.contains(FakeLGTV.refusal))
+        #expect(keys.load("127.0.0.1")?.clientKey == key)
+        // Nothing was learned: the signed one goes first again.
+        await #expect(throws: refused) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(Self.signed(tv) == [true, false, true, false])
+    }
+
+    @Test("A TV that hangs up after refusing the signed manifest gets the unsigned one first on the next connection")
+    func refusesAndHangsUp() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.hangUpAfterRefusing()
+        let (keys, remotes) = Self.setUp(tv, key: nil)
+        await #expect(throws: TVRemoteError.self) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(keys.hosts().isEmpty)
+        guard case .paired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .paired"); return
+        }
+        #expect(Self.signed(tv) == [true, false] && tv.opened == 2)
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+    }
+
+    @Test("The unsigned manifest's prompt declined is pairingDeclined")
+    func unsignedDeclined() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .declines)
+        let (_, remotes) = Self.setUp(tv, key: nil)
+        await #expect(throws: TVRemoteError.pairingDeclined(host: "127.0.0.1")) {
+            try await remotes.pair("127.0.0.1", timeout: .seconds(5))
+        }
     }
 
     @Test("Without a key nothing registers: withRemote is notPaired, reachable only opens a socket")
@@ -788,6 +869,10 @@ final class FakeLGTV: Sendable {
         case prompts(thenKey: String)
         case promptsForever
         case declines
+        /// An error before any prompt.
+        case refuses
+        /// `.refuses` a signed manifest, as new firmware does, and answers an unsigned one as `then` says.
+        indirect case refusesSigned(then: Register)
         /// Never registers: sends `frames` unrelated replies to the register id, 100 ms apart.
         case chatters(frames: Int)
     }
@@ -805,6 +890,7 @@ final class FakeLGTV: Sendable {
 
     /// What the TV names as its key socket: its own interface, not ours.
     static let pointerPath = "ws://10.0.0.99:1/resources/7a2c/netinput.pointer.sock?token=1"
+    static let refusal = "403 Pairing rejected: blacklisted certificate detected"
     static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
 
     private struct State {
@@ -829,6 +915,7 @@ final class FakeLGTV: Sendable {
         var keySocketSilent = false
         /// `hangUpAfterRegistering()`: close the main socket after `registered`, then answer no connection.
         var hangUp = false
+        var hangUpAfterRefusing = false
         var deaf = false
     }
     private let state = Mutex(State())
@@ -865,6 +952,8 @@ final class FakeLGTV: Sendable {
     }
     /// The TV closes the main socket right after `registered`, and from then on never answers a connection.
     func hangUpAfterRegistering() { state.withLock { $0.hangUp = true } }
+    /// Closes the connection right after an error that refuses a registration.
+    func hangUpAfterRefusing() { state.withLock { $0.hangUpAfterRefusing = true } }
 
     var messages: [JSON] { state.withLock { $0.messages } }
     var keyFrames: [String] { state.withLock { $0.keyFrames } }
@@ -954,7 +1043,12 @@ final class FakeLGTV: Sendable {
                 let hangUp = state.withLock { s in s.deaf = s.deaf || s.hangUp; return s.hangUp }
                 if hangUp { Self.send(reply, on: c) { c.cancel() } } else { Self.send(reply, on: c) }
             }
+            var register = register
+            if case .refusesSigned(let then) = register { register = m["payload"]?["manifest"]?["signed"] == nil ? then : .refuses }
             switch register {
+            case .refuses, .refusesSigned:
+                let refusal: JSON = ["type": "error", "id": id, "error": .string(Self.refusal), "payload": [:]]
+                if state.withLock({ $0.hangUpAfterRefusing }) { Self.send(refusal, on: c) { c.cancel() } } else { Self.send(refusal, on: c) }
             case .acceptsKey(let k):
                 registered(k)
             case .prompts(let k):
