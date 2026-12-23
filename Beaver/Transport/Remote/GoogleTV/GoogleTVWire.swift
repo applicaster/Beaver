@@ -78,7 +78,8 @@ enum GoogleTVWire {
     enum Message: Equatable, Sendable {
         case configure(features: Features, model: String)
         case setActive
-        case start
+        /// The TV takes commands; `on`: its screen is on. It comes again when that changes.
+        case start(on: Bool)
         case ping(Int)
         /// The app in front, and the text field when one has focus. `counter`: the keyboard's.
         case app(package: String, counter: Int, field: Field?)
@@ -103,7 +104,7 @@ enum GoogleTVWire {
         }
         if let show = try message.message(22) { return .keyboard(try show.message(2).map(field)) }
         if let edit = try message.message(21) { return .edit(counter: edit.number(1), fieldCounter: edit.number(2)) }
-        if message.has(40) { return .start }
+        if let start = try message.message(40) { return .start(on: start.number(1) != 0) }
         if let ping = try message.message(8) { return .ping(ping.number(1)) }
         return .other
     }

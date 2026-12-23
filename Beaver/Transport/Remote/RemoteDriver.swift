@@ -111,7 +111,7 @@ public struct RemoteDriver: Sendable {
                    requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "lg", name: "LG TV", platforms: ["lg_tv"], pairing: .prompt,
-            capabilities: [.keys, .text, .apps, .screenshot], keys: RemoteKey.allCases,
+            capabilities: [.keys, .text, .apps, .screenshot, .power], keys: RemoteKey.allCases,
             texts: Texts(noRemote: "nothing answers like an LG TV's remote on ports 3001 and 3000",
                          check: "on an older TV turn on Settings → Network → LG Connect Apps",
                          pairHow: "a person accepts the prompt on the TV",

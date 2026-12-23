@@ -4377,11 +4377,113 @@ driven with it.
     authentication (`GetVolume`, `SetVolume`, `GetMute`, `SetMute`). LG has
     its own call. A Google TV reports level, maximum and mute to this
     driver already.
-  - *Power.* Samsung: `KEY_POWER` turns it off, Wake-on-LAN turns it on
-    (the TV's "Power On with Mobile" must be on). A Google TV says whether
-    it is on.
+  - *Power on.* Wake-on-LAN (a Samsung TV's "Power On with Mobile" must
+    be on), which needs each TV's MAC address saved. Turning off is D108.
   - *Long press.* Samsung: Press and Release. Here: `START_LONG` and
     `END_LONG`.
   - **Not taken:** TVShot, a screenshot app for Samsung from
     getuliobr/samsung-tv-remote: it is installed on the TV, uses private
     Samsung libraries and serves the screen to anyone on the network.
+
+## D108. The TV remote turns a TV off and switches its input
+
+**Status:** Accepted (2026-12-23). Adds to D101, D104, D105 and D107.
+Checked against the fake TVs only.
+
+- **Decision:** two things a remote has and Beaver's lacked.
+  - **Input** is one more key, `INPUT`: the next source. `remote_press`
+    takes it like any key, and the TV Remote window has a button for it.
+    LG, Samsung and both Android kinds have it; an Apple TV has no inputs.
+  - **Power** turns the TV off, and only off. It is not a key: agents get
+    a tool of its own, `remote_power(action: "off")`, and the window a
+    Power button that asks first. Every kind has it.
+- **Why:** the team's old remote page had both, and they are what the
+  window lacked beside more kinds of TV. Off only, for now: testers often
+  drive the office TVs from home, and a TV that is off may not come back.
+  Turning one on needs Wake-on-LAN and the TV's MAC address, which nothing
+  has saved (D107, Later).
+- **How:**
+  - **Input, per kind.**
+    - *LG* has no such button on its key socket. Beaver asks for the
+      inputs (`ssap://tv/getExternalInputList`), finds the one in front
+      (an input is an app: its `appId` is the foreground app's), and
+      switches to the one after it (`ssap://tv/switchInput`), among those
+      the TV marks connected, or all of them when it marks none. With
+      another app in front, or an input the TV doesn't mark connected, it
+      is the first one. With one input and that one in front, or a TV
+      that lists none, nothing is sent and the call says so.
+    - *Samsung* `KEY_SOURCE`; *Android*, both kinds, `KEYCODE_TV_INPUT`
+      (178). The TV decides what that does: a source list, or the next
+      source. A box or stick with no inputs may do nothing.
+    *Cost:* after `INPUT` the app is no longer on screen, and the keys
+    that follow in a sequence go to whatever is. On LG the app keeps
+    running and stays connected until the TV suspends it.
+  - **Power off, per kind.** Each sends what can only turn the TV off, or
+    looks first.
+    - *LG* `ssap://system/turnOff`, after asking the TV's power state
+      (`…tvpower/power/getPowerState`): a TV in standby with Quick Start+
+      still answers its remote, and `turnOff` can turn such a TV on (the
+      two public webOS clients, bscpylgtv and aiowebostv, look first for
+      that reason). In `Power Off`, `Suspend` and `Active Standby` nothing
+      is sent. The manifest has had `READ_POWER_STATE` since D101.
+      *Cost if wrong:* an older webOS that names no state is taken to be
+      on, since its remote answers.
+    - *Samsung* has only `KEY_POWER`, a toggle. Beaver reads the TV's
+      description again right before (`PowerState`): a TV in standby gets
+      nothing, and the call says it is off already. A TV that names no
+      power state (before 2019 or so) is on if its remote connection is.
+      *Cost if wrong:* a Frame TV goes to Art mode on a short power press,
+      not off.
+    - *Android over ADB* `KEYCODE_SLEEP` (223), which does nothing to a TV
+      that is asleep; `KEYCODE_POWER` (26) would wake it.
+    - *Google TV* the same key through its remote service. The TV says
+      whether it is on; one that says it isn't gets nothing.
+      *Cost if wrong:* a TV whose service ignores 223 stays on while the
+      call says "sent". The way out is `KEYCODE_POWER` while the TV
+      reports it is on, which is what Home Assistant sends.
+    - *Apple TV* the Companion HID command Sleep (12), sent as pyatv
+      0.18.0's `turn_off` sends it (the button's release alone).
+  - **LG TVs paired before need no new pairing.** The manifest Beaver has
+    registered with since D101 already asks for `CONTROL_POWER`,
+    `READ_INPUT_DEVICE_LIST` and `CONTROL_INPUT_TV`.
+    *Cost if wrong:* a TV that wants more answers these two calls with a
+    refusal, which the error passes on; pairing again would not help,
+    since the manifest is the same.
+  - **Agents can't turn a TV off by accident.** `POWER` is not among
+    `remote_press`'s keys, so it can't sit in the middle of a sequence;
+    asking for it there (`POWER`, `POWEROFF`, `POWER_OFF`) is refused
+    with the tool to call. `remote_power`
+    is marked destructive, like `sessions_delete`, so a client asks its
+    user before the call, and `action: "off"` has to be written out. The
+    result says the app's session on that TV ends and that Beaver can't
+    turn the TV back on.
+  - **The window asks, naming the TV:** "Turn off Living room?", with what
+    it means: the app on it disconnects, and Beaver can't turn it back on.
+    No keyboard shortcut. The strip in the Log feed has neither button:
+    it is for the app on screen (D101).
+  - **After the TV is told to turn off, Beaver lets go of it** at once,
+    not after the usual 5 minutes: a connection kept open would be the
+    first thing to fail. A TV that hangs up or falls silent once it was
+    told counts as told: that is what turning off looks like. A refusal
+    is still an error.
+  - **In the window, Power is not a key in the queue.** It drops the keys
+    and text still waiting (they were for a TV that is on), and unlike a
+    key it waits up to 5 s for an agent's sequence on that TV, then says
+    the TV is busy: the person said yes to it.
+- **Only a TV can tell:** that an LG paired before takes all three calls;
+  the names of the fields in an LG's input list (taken from the two
+  public clients), whether an input's `appId` is the foreground app's,
+  and which power states an LG names; what
+  `KEY_SOURCE` and key 178 do on each TV; that 223 turns an Android TV and
+  a Google TV off, through ADB and through the remote service; whether a
+  Samsung TV from 2018 names its power state; that Sleep reaches an Apple
+  TV and what a tvOS simulator does with it; whether each TV can be woken
+  afterwards by its own remote (it should) and by Beaver (it can't).
+- **Alternatives:** `POWER` as a key (one typo away from ending a test
+  run, and no confirmation in the middle of a sequence); a toggle (turns
+  on a TV someone just turned off); `confirm: true` as an argument (the
+  agent confirms to itself; the destructive mark makes the client ask the
+  person); a Power button in the strip; picking an LG input by name (an
+  agent that needs one can launch the input's app id with `remote_app`).
+- **Later:** turning a TV on (Wake-on-LAN, and the Apple TV's Wake
+  command); choosing an input by name.

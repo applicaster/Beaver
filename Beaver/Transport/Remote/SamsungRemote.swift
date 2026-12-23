@@ -13,7 +13,7 @@ import Foundation
 import Synchronization
 
 actor SamsungRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases
 
     struct Endpoints: Sendable { var rest: URL; var channel: URL }
@@ -134,12 +134,15 @@ actor SamsungRemote: RemoteConnection {
         case .mute: "KEY_MUTE"
         case .channelUp: "KEY_CHUP"
         case .channelDown: "KEY_CHDOWN"
+        case .input: "KEY_SOURCE"
         }
     }
 
-    static func keyMessage(_ key: RemoteKey) -> JSON {
+    static func keyMessage(_ key: RemoteKey) -> JSON { keyMessage(keyName(key)) }
+
+    private static func keyMessage(_ name: String) -> JSON {
         ["method": "ms.remote.control",
-         "params": ["Cmd": "Click", "DataOfCmd": .string(keyName(key)), "Option": "false", "TypeOfRemote": "SendRemoteKey"]]
+         "params": ["Cmd": "Click", "DataOfCmd": .string(name), "Option": "false", "TypeOfRemote": "SendRemoteKey"]]
     }
 
     /// The field's whole new text: `SendInputString` replaces what the field holds (design §4.5).
@@ -184,6 +187,17 @@ actor SamsungRemote: RemoteConnection {
         try await ensureConnected(by: readyDeadline())
         try await send(Self.keyMessage(key))
         try await settle("the \(key.rawValue) key")
+    }
+
+    /// `KEY_POWER` is a toggle, so the TV's description is read first: one in standby gets nothing, or it would turn on.
+    // ponytail: TVs from before 2019 or so name no `PowerState`: one whose remote connects is taken to be on (D108).
+    func powerOff() async throws -> Bool {
+        let document = try await document(by: readyDeadline())
+        if document["device"]?["PowerState"]?.string == "standby" { return false }
+        try await ensureConnected(by: readyDeadline())
+        try await send(Self.keyMessage("KEY_POWER"))
+        try await settle("power off")
+        return true
     }
 
     /// Waits the key gap after a send (keys sent back to back get lost on the TV), then checks the channel: the TV
@@ -662,7 +676,7 @@ extension RemoteDriver {
                         requestTimeout: Duration = .seconds(10), keyGap: Duration = .milliseconds(120)) -> RemoteDriver {
         RemoteDriver(
             id: "samsung", name: "Samsung TV", platforms: ["samsung_tv"], pairing: .prompt,
-            capabilities: [.keys, .text, .apps], keys: RemoteKey.allCases, knowsForegroundApp: false,
+            capabilities: [.keys, .text, .apps, .power], keys: RemoteKey.allCases, knowsForegroundApp: false,
             texts: Texts(noRemote: "nothing answers like a Samsung TV's remote on port 8002",
                          check: "that the TV is on (not in standby), a 2018 or newer model, and on this Mac's subnet",
                          pairHow: "a person chooses Allow on the TV",

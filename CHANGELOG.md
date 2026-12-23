@@ -27,6 +27,12 @@ does the same for a manual release.
     arrows (hold one to repeat), Return, Esc, and letters to type. The pin
     keeps the window above others.
   - The strip in the Log feed has a button that opens its TV there.
+- **The TV Remote window switches the TV's input and turns the TV off.**
+  **Input** goes to the TV's next source (an Apple TV has none). **Power**
+  asks first, then turns the TV off; Beaver can't turn it back on, only
+  the TV's own remote does. Agents get `INPUT` among `remote_press`'s keys
+  and a tool of its own for power, `remote_power(action: "off")`, marked
+  destructive, so their app can ask you first.
 - **Agents call a TV by its name:** `host: "Living room"` works in every
   `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
   saves, moves and forgets TVs.

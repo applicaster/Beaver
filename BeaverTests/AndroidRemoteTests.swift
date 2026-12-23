@@ -454,6 +454,7 @@ struct AndroidRemoteTests {
             .pause: 127, .stop: 86, .rewind: 89, .fastForward: 90, .red: 183, .green: 184, .yellow: 185, .blue: 186,
             .digit0: 7, .digit1: 8, .digit2: 9, .digit3: 10, .digit4: 11, .digit5: 12, .digit6: 13, .digit7: 14,
             .digit8: 15, .digit9: 16, .volumeUp: 24, .volumeDown: 25, .mute: 164, .channelUp: 166, .channelDown: 167,
+            .input: 178,
         ]
         for key in RemoteKey.allCases { #expect(AndroidRemote.keyCode(key) == table[key], "\(key)") }
         #expect(AndroidRemote.keyCode(.exit) == nil)
@@ -469,6 +470,10 @@ struct AndroidRemoteTests {
         #expect(fake.commands == ["input keyevent 23"])
         await #expect(throws: TVRemoteError.self) { try await remote.press(.exit) }
         #expect(fake.commands.count == 1)
+        try await remote.press(.input)
+        // KEYCODE_SLEEP, never KEYCODE_POWER (26): that one would wake a TV that sleeps (D108).
+        #expect(try await remote.powerOff())
+        #expect(fake.commands.suffix(2) == ["input keyevent 178", "input keyevent 223"])
         // The TV wouldn't open the stream: it ran nothing, and the call says so.
         fake.reply("input keyevent 4", .refuse)
         await #expect(throws: TVRemoteError.refused(what: "the BACK key", text: "the TV wouldn't run it")) {
@@ -966,7 +971,7 @@ struct AndroidRemoteTests {
         #expect(status["structuredContent"]?["foregroundApp"] == "com.applicaster.companion")
         #expect(status["structuredContent"]?["osVersion"] == "Android 11")
         #expect(status["structuredContent"]?["keys"] == .array(RemoteKey.names.filter { $0 != "EXIT" }.map(JSON.string)))
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "screenshot"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "screenshot", "power"])
 
         let pressed = try await call("remote_press", ["host": "127.0.0.1", "keys": ["DOWN", "OK"], "delayMs": 100])
         #expect(pressed["isError"] == false)

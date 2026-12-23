@@ -11,7 +11,7 @@
 import Foundation
 
 enum RemoteTools {
-    static let all: [MCPTool] = [status, pair, press, type, app, screenshot, tv]
+    static let all: [MCPTool] = [status, pair, press, type, app, screenshot, power, tv]
 
     static let maxKeys = 30
     /// Keys and collected logs together. Plus the wait for a busy TV (5 s) and
@@ -352,7 +352,7 @@ enum RemoteTools {
     static let press: MCPTool = MCPTool(
         name: "remote_press",
         title: "Press TV remote keys",
-        description: "Use to press remote keys on a TV, one after another, like its remote: move the focus, select, go back, play or pause. Beaver can't see whether the app got a key (the TV acknowledges none): check with the logs it returns (collectLogsMs) or remote_screenshot. HOME and EXIT leave the app. Keys: UP DOWN LEFT RIGHT OK BACK HOME MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD RED GREEN YELLOW BLUE 0-9 VOLUMEUP VOLUMEDOWN MUTE CHANNELUP CHANNELDOWN (ENTER and SELECT are OK, RETURN is BACK). The TV must be paired once (remote_pair).",
+        description: "Use to press remote keys on a TV, one after another, like its remote: move the focus, select, go back, play or pause. Beaver can't see whether the app got a key (the TV acknowledges none): check with the logs it returns (collectLogsMs) or remote_screenshot. HOME and EXIT leave the app, and so does INPUT, the TV's next source: keys after it go to whatever is on screen then. Turning the TV off is remote_power, not a key. Keys: UP DOWN LEFT RIGHT OK BACK HOME MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD RED GREEN YELLOW BLUE 0-9 VOLUMEUP VOLUMEDOWN MUTE CHANNELUP CHANNELDOWN INPUT (ENTER and SELECT are OK, RETURN is BACK); remote_status lists the ones a TV has. The TV must be paired once (remote_pair).",
         kind: .change,
         inputSchema: ToolSchema.object([
             "keys": ToolSchema.strings("The keys in order, e.g. [\"DOWN\", \"DOWN\", \"OK\"]; one string with spaces works too. At most 30."),
@@ -369,6 +369,14 @@ enum RemoteTools {
         guard names.count <= maxKeys else {
             throw ToolError("\(names.count) keys are too many for one call: at most \(maxKeys). Split the sequence into two calls. "
                 + "Example: remote_press(keys: \(list(names.prefix(maxKeys)))).")
+        }
+        // Never a key (D108): a TV turned off by one name in a sequence may not come back.
+        if names.contains(where: { ["POWER", "POWEROFF"].contains($0.uppercased().filter { $0 != "_" && $0 != "-" }) }) {
+            // The caller's own target: an example address could be another TV's.
+            let host = try args.string("host").flatMap(ToolContext.trimmedNonEmpty)
+            throw ToolError("POWER isn't one of remote_press's keys, and nothing was sent. Only when the user asks to turn the TV off, "
+                + "call remote_power. Example: "
+                + (host.map { example("remote_power", $0, "action: \"off\"") } ?? "remote_power(action: \"off\")") + ".")
         }
         let keys = try names.map { name in
             guard let key = RemoteKey(parsing: name) else {
@@ -675,6 +683,50 @@ enum RemoteTools {
             next: [example("remote_press", host, "keys: [\"OK\"]") + " to act on what it shows"],
             sessionId: target.session?.id,
             images: [ToolImage(data: image.data, mimeType: image.mimeType)]
+        )
+    }
+
+    // MARK: remote_power
+
+    static let power: MCPTool = MCPTool(
+        name: "remote_power",
+        title: "Turn a TV off",
+        description: "Use when the user asks to turn a TV off, and only then: Beaver can't turn it back on, someone has to press its remote. The app's session on that TV ends. Off is all it does. The TV confirms nothing, so success means sent; a TV that says it is off already is sent nothing.",
+        kind: .destructive,
+        inputSchema: ToolSchema.object([
+            "action": ToolSchema.string("What to do: only \"off\", written out.", oneOf: ["off"]),
+            "host": hostSchema,
+            "deviceId": ToolSchema.deviceId,
+        ], required: ["action"])
+    ) { (args: ToolArguments, ctx: ToolContext) async throws -> ToolResult in
+        guard try args.string("action").flatMap(ToolContext.trimmedNonEmpty)?.lowercased() == "off" else {
+            throw ToolError("action must be \"off\": Beaver turns a TV off, never on. "
+                + "Example: \(example("remote_power", "192.168.1.68", "action: \"off\"")).")
+        }
+        let target = try await target(args, ctx, tool: "remote_power", rest: "action: \"off\"")
+        let host = target.host
+        let told: Bool
+        do {
+            told = try await ctx.remotes.powerOff(host, driver: target.driver?.id)
+        } catch {
+            throw toolError(error, host: host, retry: example("remote_power", host, "action: \"off\""),
+                            lead: "The TV wasn't turned off: ", target: target)
+        }
+        var structured: [String: JSON] = ["action": "off", "host": .string(host), "outcome": told ? "sent" : "alreadyOff",
+                                          "sessionEnds": .bool(told && target.session != nil)]
+        if let session = target.session {
+            structured["sessionId"] = JSON(session.id)
+            if told { await ctx.watchForDisconnect(after: "remote_power off", sessionId: session.id) }
+        }
+        let on = "Beaver can't turn it back on: someone presses its remote."
+        return ToolResult(
+            summary: told
+                ? "Told \(target.label) to turn off (sent; a TV confirms nothing). The app's session on it ends. \(on)"
+                : "\(target.label) says it is off already, so nothing was sent. \(on)",
+            structured: .object(structured),
+            next: ["ask the user to turn the TV on with its remote when it is needed again, then \(example("remote_status", host))",
+                   "beaver_status()"],
+            sessionId: target.session?.id
         )
     }
 

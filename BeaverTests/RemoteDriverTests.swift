@@ -494,6 +494,8 @@ final class FakeRemoteDriver: RemoteConnection {
             var pressDelay: Duration = .zero
             /// `close` is something this remote can't do.
             var noClose = false
+            /// The TV says it is off already.
+            var isOff = false
             /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
             var probeHang: Duration?
             /// Every pairing meets a certificate other than the one stored.
@@ -638,6 +640,12 @@ final class FakeRemoteDriver: RemoteConnection {
             throw TVRemoteError.unsupported(what: "The \(name)'s remote has no screenshot", instead: Self.instead)
         }
         return RemoteImage(data: Data([1]), mimeType: "image/jpeg", width: 1, height: 1)
+    }
+
+    func powerOff() async throws -> Bool {
+        if log.script.isOff { return false }
+        log.record("power off")
+        return true
     }
 
     func info() async throws -> RemoteInfo { RemoteInfo(driver: id, host: host, model: nil, osVersion: "FakeOS 1") }

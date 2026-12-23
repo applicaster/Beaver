@@ -20,6 +20,8 @@ public enum RemoteKey: String, CaseIterable, Sendable {
     case digit5 = "5", digit6 = "6", digit7 = "7", digit8 = "8", digit9 = "9"
     case volumeUp = "VOLUMEUP", volumeDown = "VOLUMEDOWN", mute = "MUTE"
     case channelUp = "CHANNELUP", channelDown = "CHANNELDOWN"
+    /// The TV's next source (D108).
+    case input = "INPUT"
 
     private static let aliases: [String: RemoteKey] = ["ENTER": .ok, "SELECT": .ok, "RETURN": .back,
                                                        "FF": .fastForward, "REW": .rewind]
@@ -35,7 +37,7 @@ public enum RemoteKey: String, CaseIterable, Sendable {
     public static var names: [String] { allCases.map(\.rawValue) }
 }
 
-public enum RemoteCapability: String, Sendable, CaseIterable { case keys, text, apps, screenshot }
+public enum RemoteCapability: String, Sendable, CaseIterable { case keys, text, apps, screenshot, power }
 
 public struct RemoteApp: Sendable, Equatable {
     public var id: String
@@ -223,6 +225,9 @@ public protocol TVRemote: Sendable {
     func launch(_ appId: String) async throws
     func close(_ appId: String) async throws
     func screenshot() async throws -> RemoteImage
+    /// Tells the TV to turn off, and only that (D108): a command that could turn it on is sent once the TV says it is on.
+    /// False: the TV said it is off already, so nothing was sent. `TVRemotes.powerOff` is the way to it.
+    func powerOff() async throws -> Bool
     func info() async throws -> RemoteInfo
     func disconnect() async
 }

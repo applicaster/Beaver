@@ -23,7 +23,7 @@ final class RemoteStripModel {
 
     /// Nil until the key store has been read.
     private(set) var state: State?
-    /// "Screenshot copied", for 2 s.
+    /// "Screenshot copied" and the like, for 2 s.
     private(set) var note: String?
     /// What the person types on the TV; its field follows (`type`).
     private(set) var text = ""
@@ -40,10 +40,10 @@ final class RemoteStripModel {
     private var work: Task<Void, Never>?
     @ObservationIgnored private var noteClear: Task<Void, Never>?
     private enum Step {
-        case key(RemoteKey), text(String), enter
+        case key(RemoteKey), text(String), enter, power
         /// What is typed after it is another text, for wherever it leads.
         var endsText: Bool {
-            switch self { case .key(let key): RemoteStrip.endsText(key); case .text: false; case .enter: true }
+            switch self { case .key(let key): RemoteStrip.endsText(key); case .text: false; case .enter, .power: true }
         }
     }
     /// What waits while something is on its way, in order (D105). Newer text replaces text that still waits.
@@ -113,6 +113,14 @@ final class RemoteStripModel {
         next()
     }
 
+    /// The person confirmed it (D108). What still waits is dropped: it was for a TV that is on.
+    func powerOff() {
+        guard state == .ready else { return }
+        queue = [.power]
+        (text, kept) = ("", false)
+        next()
+    }
+
     private func sync() {
         guard state == .ready else { return }
         if case .text? = queue.last { queue.removeLast() }
@@ -168,6 +176,19 @@ final class RemoteStripModel {
                 return next()
             }
             perform(typing: (entered, entered), { try await $0.enter() }) { [self] in (unsure, problem) = (nil, nil) }
+        case .power:
+            queue.removeFirst()
+            (onTV, unsure, problem) = ("", nil, nil)
+            // Unlike a key, it waits for an agent's sequence, and says so when the TV stays busy: the person said yes to it.
+            run({ [remotes, host, id = driver.id] () -> Bool? in
+                do { return try await remotes.powerOff(host, driver: id) } catch TVRemoteError.busy { return nil }
+            }) { [self] told in
+                switch told {
+                case nil: problem = TVRemoteError.busy(host: host).localizedDescription
+                case true?: say("Told the TV to turn off")
+                case false?: say("The TV is off already")
+                }
+            }
         }
     }
 
@@ -179,12 +200,16 @@ final class RemoteStripModel {
             }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.writeObjects([picture])
-            note = "Screenshot copied"
-            noteClear?.cancel()
-            noteClear = Task {
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { note = nil }
-            }
+            say("Screenshot copied")
+        }
+    }
+
+    private func say(_ text: String) {
+        note = text
+        noteClear?.cancel()
+        noteClear = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { note = nil }
         }
     }
 
@@ -253,11 +278,18 @@ final class RemoteStripModel {
     /// `typing`: the text a refusal gives back to the Mac's field, and what the TV's holds of it then.
     private func perform<T: Sendable>(typing: (text: String, onTV: String)? = nil, _ body: @escaping @Sendable (any TVRemote) async throws -> T,
                                       then done: @escaping @MainActor (T) -> Void = { _ in }) {
+        run(typing: typing, { [remotes, host, id = driver.id] in
+            try await remotes.withRemote(host, driver: id, wait: false, body)
+        }, then: done)
+    }
+
+    private func run<T: Sendable>(typing: (text: String, onTV: String)? = nil, _ call: @escaping @Sendable () async throws -> T,
+                                  then done: @escaping @MainActor (T) -> Void) {
         guard work == nil, state == .ready else { return }
         work = Task {
             var sent = false, given = false
             do {
-                let value = try await remotes.withRemote(host, driver: driver.id, wait: false, body)
+                let value = try await call()
                 // Stopped meanwhile: the strip is gone or shows another TV.
                 if !Task.isCancelled {
                     done(value)
@@ -277,11 +309,13 @@ final class RemoteStripModel {
             }
             work = nil
             // Keys that waited for one that didn't go would move the focus somewhere nobody expects.
-            guard !sent else { return next() }
+            if sent, state == .ready { return next() }
             // Text typed after a key or Enter that now won't go is no edit of the text before it: nothing to erase.
             if !given, queue.contains(where: \.endsText) { onTV = "" }
             if text.isEmpty { kept = false }
-            queue = []
+            // A power off the person confirmed meanwhile still goes, but only now: never later, behind another click.
+            queue = state == .ready ? queue.filter { if case .power = $0 { true } else { false } } : []
+            next()
         }
     }
 

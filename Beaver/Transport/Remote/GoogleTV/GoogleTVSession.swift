@@ -23,6 +23,8 @@ actor GoogleTVSession {
     /// Something came from the TV: it knows Beaver's certificate.
     private(set) var heard = false
     private var started = false
+    /// Whether the TV is on, as it last said.
+    private(set) var isOn = false
     /// When the TV said it takes commands.
     private(set) var ready = ContinuousClock.now
     /// The last word either way.
@@ -83,7 +85,7 @@ actor GoogleTVSession {
             return GoogleTVWire.configure(features)
         case .setActive: return GoogleTVWire.setActive(features)
         case .ping(let value): return GoogleTVWire.pong(value)
-        case .start: started = true
+        case .start(let on): (started, isOn) = (true, on)
         case .app(let package, let counter, let field):
             // Only what can be a package: the TV's words could be anything, typed text too.
             if AndroidRemote.isAppId(package) { app = package }

@@ -23,7 +23,7 @@ import Synchronization
 import dnssd
 
 actor AppleTVRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
     nonisolated let keys: [RemoteKey] = [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                                          .volumeUp, .volumeDown, .channelUp, .channelDown]
 
@@ -284,6 +284,13 @@ actor AppleTVRemote: RemoteConnection {
                                         instead: (isSimulator ? "`xcrun simctl io \(host) screenshot <file>` takes one; "
                                                       : "With Xcode, `xcrun devicectl device capture screenshot --device <udid>`; ")
                                             + "in the app, X-Ray's `ui` toolbox reads the screen (`toolboxes_list`)")
+    }
+
+    /// The HID command Sleep, the button's release alone: pyatv 0.18.0's `turn_off` sends no press before it.
+    func powerOff() async throws -> Bool {
+        try await ensureConnected(by: readyDeadline())
+        try await request("_hidC", ["_hBtS": 2, "_hidC": 12], what: "power off", acts: true)
+        return true
     }
 
     /// The model from Bonjour, the OS version from the session. Bonjour's answer outlives the TV, so only a session says
@@ -852,7 +859,7 @@ extension RemoteDriver {
                         requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "appletv", name: "Apple TV", platforms: ["tvos"], pairing: .code,
-            capabilities: [.keys, .text, .apps],
+            capabilities: [.keys, .text, .apps, .power],
             keys: [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                    .volumeUp, .volumeDown, .channelUp, .channelDown],
             knowsForegroundApp: false, hasEnter: false, drivesSimulators: true,

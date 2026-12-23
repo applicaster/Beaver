@@ -374,7 +374,7 @@ struct SimulatorRemoteTests {
         let app = try await f.liveApp(host: "127.0.0.1")
         let calls: [(String, JSON)] = [
             ("remote_status", ["deviceId": app]), ("remote_pair", [:]), ("remote_press", ["keys": ["ok"]]),
-            ("remote_type", ["text": "x"]), ("remote_app", ["action": "launch"]), ("remote_screenshot", [:]),
+            ("remote_type", ["text": "x"]), ("remote_app", ["action": "launch"]), ("remote_screenshot", [:]), ("remote_power", ["action": "off"]),
         ]
         for (tool, arguments) in calls {
             let result = try await f.call(tool, arguments)

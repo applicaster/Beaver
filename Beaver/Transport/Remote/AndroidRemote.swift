@@ -74,6 +74,9 @@ actor AndroidRemote: RemoteConnection {
 
     // MARK: - The pure parts
 
+    /// `KEYCODE_SLEEP` does nothing to a TV that is asleep; `KEYCODE_POWER` (26) would wake it (D108).
+    static let sleepKey = 223
+
     /// Android's keycodes (KeyEvent.java). MUTE is the speaker's (164): 91 is the microphone's.
     static func keyCode(_ key: RemoteKey) -> Int? {
         switch key {
@@ -111,6 +114,7 @@ actor AndroidRemote: RemoteConnection {
         case .mute: 164
         case .channelUp: 166
         case .channelDown: 167
+        case .input: 178
         }
     }
 
@@ -299,6 +303,12 @@ actor AndroidRemote: RemoteConnection {
         // Protected video comes out black (design §5.4 ⚠, with the 4K note in `image`).
         // `exec:` puts stderr into the same stream: one warning in it would break the PNG.
         try Self.image(png: try await run("screencap -p 2>/dev/null", what: "the screenshot", limit: screenshotLimit))
+    }
+
+    func powerOff() async throws -> Bool {
+        let what = "power off"
+        try check(try await run("input keyevent \(Self.sleepKey)", what: what, acts: true), what: what)
+        return true
     }
 
     /// Best-effort, as `LGRemote.info`: connecting (if it must) and the read together get `timing.info`.

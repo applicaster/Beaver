@@ -16,9 +16,12 @@ struct RemoteControlsView: View {
 
     let model: RemoteStripModel
     let layout: Layout
+    /// What the window calls the TV: the Power button asks about it by name.
+    var title = ""
     /// The code the TV shows while pairing; cleared once sent or cancelled.
     @State private var code = ""
     @State private var showsMore = false
+    @State private var asksPower = false
     @FocusState private var keysFocused: Bool
     @FocusState private var textFocused: Bool
     @FocusState private var codeFocused: Bool
@@ -237,6 +240,13 @@ struct RemoteControlsView: View {
                     GridRow { word(.back, "Back"); word(.home, "Home", help: "Home (leaves the app)") }
                     GridRow { word(.menu, "Menu"); word(.info, "Info") }
                     GridRow { word(.exit, "Exit", help: "Exit (leaves the app)"); word(.mute, "Mute") }
+                    GridRow {
+                        word(.input, "Input", help: "Input: the TV's next source (leaves the app)")
+                        if model.driver.capabilities.contains(.power) {
+                            Button { asksPower = true } label: { Text("Power").frame(width: 44, height: 24) }
+                                .help("Turn the TV off (asks first)")
+                        }
+                    }
                 }
             }
             HStack(spacing: 6) {
@@ -277,6 +287,10 @@ struct RemoteControlsView: View {
         .onChange(of: model.state, initial: true) { if model.state == .ready, !textFocused { keysFocused = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("TV remote")
+        .confirmationDialog("Turn off \(title)?", isPresented: $asksPower) {
+            Button("Turn Off", role: .destructive) { model.powerOff() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("The app on it disconnects, and Beaver can't turn the TV back on: someone presses its remote.") }
     }
 
     private var more: some View {

@@ -15,8 +15,8 @@ import Foundation
 import ImageIO
 
 actor LGRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .screenshot]
-    /// LG's names are the neutral ones (OK is ENTER on the wire, `press`): every key.
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .screenshot, .power]
+    /// LG's names are the neutral ones (OK is ENTER on the wire, `press`; INPUT is a request, `nextInput`): every key.
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases
 
     static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
@@ -152,6 +152,7 @@ actor LGRemote: RemoteConnection {
     // MARK: - TVRemote
 
     func press(_ key: RemoteKey) async throws {
+        if key == .input { return try await nextInput() }
         let ready = readyDeadline()
         try await ensureConnected(by: ready)
         if pointer == nil { try await openPointer(by: ready) }
@@ -165,6 +166,42 @@ actor LGRemote: RemoteConnection {
             if self.pointer === pointer { self.pointer = nil }
             throw TVRemoteError.unreachable(host: host, reason: "the TV closed its key socket")
         }
+    }
+
+    /// The key socket has no input button (D108): the input after the one in front, among those the TV marks connected
+    /// (all of them when it marks none); the first when an app is in front.
+    // ponytail: the reply's fields are bscpylgtv's and aiowebostv's, not seen on a TV (D108, "Only a TV can tell").
+    private func nextInput() async throws {
+        let all = try await request("ssap://tv/getExternalInputList")["devices"]?.array ?? []
+        let connected = all.filter { $0["connected"]?.bool == true }
+        let inputs = connected.isEmpty ? all : connected
+        let front = try await foregroundApp()
+        let current = front.flatMap { app in inputs.firstIndex { $0["appId"]?.string == app } }
+        let next = current.map { ($0 + 1) % inputs.count } ?? 0
+        guard inputs.indices.contains(next), let id = inputs[next]["id"]?.string else {
+            throw TVRemoteError.unsupported(what: "The TV lists no input to switch to, so Beaver sent nothing",
+                                            instead: "Choose the source with the TV's own remote")
+        }
+        guard next != current else {
+            throw TVRemoteError.unsupported(
+                what: "\(TVText.clean(inputs[next]["label"]?.string ?? id)) is the TV's only connected input and is on screen already, "
+                    + "so Beaver sent nothing",
+                instead: "HOME leaves it, and so does launching an app")
+        }
+        _ = try await request("ssap://tv/switchInput", ["inputId": .string(id)], acts: "the INPUT key")
+    }
+
+    /// `turnOff` can turn a TV in standby on (bscpylgtv and aiowebostv both look first, for that reason), and one with
+    /// Quick Start+ still answers there: these states get nothing.
+    private static let offStates: Set<String> = ["Power Off", "Suspend", "Active Standby"]
+
+    // ponytail: an older webOS that doesn't name its state is taken to be on, since its remote answers.
+    func powerOff() async throws -> Bool {
+        try await ensureConnected(by: readyDeadline())
+        let power = try await bestEffort("ssap://com.webos.service.tvpower/power/getPowerState", by: .now.advanced(by: infoTimeout))
+        if let state = power?["state"]?.string, Self.offStates.contains(state) { return false }
+        _ = try await request("ssap://system/turnOff", acts: "power off")
+        return true
     }
 
     // §8 item 1, seen on a webOS 4.0 TV: a focused <input> opens the TV's keyboard and the text lands there; with

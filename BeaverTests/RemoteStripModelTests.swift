@@ -280,6 +280,70 @@ struct RemoteStripModelTests {
         #expect(log.calls.filter { $0 == "pair" }.count == 2, "only Pair… starts a pairing")
     }
 
+    // MARK: - Power off (D108)
+
+    @Test("Power off goes after the key on its way, what waited behind it is dropped, and the TV is let go")
+    func powerOff() async throws {
+        let model = await model(a)
+        for key in [RemoteKey.down, .down, .ok] { model.press(key) }
+        model.type("late")
+        model.powerOff()
+        #expect(model.text.isEmpty)
+        try await idle(model)
+        #expect(steps(a) == ["press DOWN", "power off", "disconnect"])
+        #expect(model.state == .ready)
+        #expect(model.note == "Told the TV to turn off")
+
+        a.log.update { $0.isOff = true }
+        model.powerOff()
+        try await idle(model)
+        #expect(steps(a) == ["press DOWN", "power off", "disconnect", "disconnect"])
+        #expect(model.note == "The TV is off already")
+    }
+
+    @Test("A text the TV refuses meanwhile doesn't take the confirmed power off with it")
+    func powerOffAfterARefusal() async throws {
+        a.log.update { $0.refusesText = true }
+        let model = await model(a)
+        model.type("n")
+        model.powerOff()
+        try await idle(model)
+        #expect(steps(a) == ["power off", "disconnect"])
+    }
+
+    @Test("Power off waits for an agent's sequence, and says so when the TV stays busy; in no other state than ready does it send")
+    func powerOffWhenNotReady() async throws {
+        let slow = TVRemotes(keys: keys, drivers: [a.driver], busyWait: .milliseconds(50))
+        let model = RemoteStripModel(remotes: slow, host: a.host, driver: a.driver)
+        model.powerOff()   // the key store hasn't been read yet
+        #expect(!model.sending)
+        await model.refresh()
+        let (held, isHeld) = AsyncStream.makeStream(of: Void.self), (end, ends) = AsyncStream.makeStream(of: Void.self)
+        let agent = Task { [host = a.host] in
+            try await slow.withRemote(host) { _ in
+                isHeld.yield()
+                try await next(of: end, "the agent's sequence wasn't ended")
+            }
+        }
+        try await next(of: held, "the agent's sequence didn't start")
+        model.powerOff()
+        try await idle(model)
+        #expect(model.problem?.contains("busy") == true)
+        ends.yield()
+        try await agent.value
+
+        keys.remove(a.host)
+        model.powerOff()   // the TV's key is gone: this one fails, and nothing waits for later
+        try await idle(model)
+        #expect(model.state == .unpaired)
+        model.powerOff()
+        #expect(!model.sending)
+        model.stop()
+        model.powerOff()
+        #expect(!model.sending)
+        #expect(!a.log.calls.contains("power off"))
+    }
+
     @Test("A TV that takes only a whole text gets the whole text at every step")
     func wholeText() async throws {
         a.log.update { $0.wholeTextOnly = true }

@@ -14,7 +14,7 @@ import Foundation
 import Network
 
 actor GoogleTVRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
     /// The ADB driver's: both send Android's keycodes.
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases.filter { $0 != .exit }
 
@@ -104,6 +104,18 @@ actor GoogleTVRemote: RemoteConnection {
             throw TVRemoteError.unsupported(what: "Android has no \(key.rawValue) key", instead: "Press BACK, or HOME to leave the app")
         }
         try await act("the \(key.rawValue) key", .key) { try await $0.press([code]) }
+    }
+
+    // ponytail: a TV whose service ignores the sleep key stays on, and nothing says so; KEYCODE_POWER while it says it is
+    // on is the way out (D108).
+    func powerOff() async throws -> Bool {
+        try await act("power off", .key) { session in
+            guard await session.isOn else { return false }
+            try await session.press([AndroidRemote.sleepKey])
+            // The connection is closed right after: the TV gets a moment to read the key first.
+            try? await Task.sleep(for: self.setup.settle)
+            return true
+        }
     }
 
     /// The text goes in at the cursor, through the TV's remote keyboard; clearing the field first is keys, as with ADB.
@@ -397,7 +409,7 @@ extension RemoteDriver {
     static func googleTV(_ setup: GoogleTVRemote.Setup = GoogleTVRemote.Setup()) -> RemoteDriver {
         RemoteDriver(
             id: GoogleTVRemote.id, name: "Google TV", platforms: ["android_tv"], pairing: .code,
-            capabilities: [.keys, .text, .apps], keys: RemoteKey.allCases.filter { $0 != .exit },
+            capabilities: [.keys, .text, .apps, .power], keys: RemoteKey.allCases.filter { $0 != .exit },
             yieldsTo: [AndroidRemote.id],
             texts: Texts(noRemote: "nothing answers like a Google TV's remote service on ports 6467 and 6466",
                          check: "that the TV is awake and runs Android TV or Google TV (nothing has to be turned on in its "

@@ -49,7 +49,7 @@ struct GoogleTVWireTests {
             (configure, GoogleTVWire.Message.configure(features: GoogleTVWire.Features(rawValue: 639), model: "Fake TV")),
             ("0a00", .configure(features: [], model: "")),
             ("1200", .setActive), ("120308ff04", .setActive),
-            ("c202020801", .start), ("c20200", .start),
+            ("c202020801", .start(on: true)), ("c202020800", .start(on: false)), ("c20200", .start(on: false)),
             ("420308ac02", .ping(300)), ("4200", .ping(0)),
             ("a2011e0a0f080510016207636f6d2e782e796801120b0807120361626318032003",
              .app(package: "com.x.y", counter: 5, field: .init(counter: 7, text: "abc"))),

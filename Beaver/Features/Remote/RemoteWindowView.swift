@@ -42,7 +42,7 @@ struct RemoteWindowView: View {
                 Text(subtitle(tv)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if let model, model.host == tv.host, model.driver.id == tv.driver, model.state != nil {
                     // Another TV is another view: text typed for the last one (often a password) doesn't follow.
-                    RemoteControlsView(model: model, layout: .window).id(shownKey)
+                    RemoteControlsView(model: model, layout: .window, title: tv.title).id(shownKey)
                 }
             } else if tvs != nil {
                 ContentUnavailableView {

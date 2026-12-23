@@ -415,6 +415,18 @@ public actor TVRemotes {
         }
     }
 
+    /// Turns the TV off (D108) and lets go of it at once: a kept connection would be the first thing to fail. False: the
+    /// TV said it is off already, so nothing was sent. A TV that hangs up or falls silent once it was told is told all
+    /// the same: that is what turning off looks like.
+    public func powerOff(_ host: String, driver: String? = nil) async throws -> Bool {
+        try await withRemote(host, driver: driver) { remote in
+            var told = true
+            do { told = try await remote.powerOff() } catch TVRemoteError.unconfirmed {}
+            await remote.disconnect()
+            return told
+        }
+    }
+
     /// Writes `<host>-<time>.jpg` into the screenshots folder and keeps the newest 20 there.
     public func saveScreenshot(_ image: RemoteImage, host: String, at date: Date) throws -> URL {
         let files = FileManager.default

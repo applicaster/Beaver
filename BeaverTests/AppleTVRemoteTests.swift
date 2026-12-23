@@ -329,7 +329,21 @@ struct AppleTVRemoteTests {
         }
         #expect(remote.keys.count == 15)
         #expect(remote.keys == RemoteDriver.appleTV().keys)
-        for absent: RemoteKey in [.red, .menu, .exit, .digit0, .digit9, .mute, .stop, .info] { #expect(!remote.keys.contains(absent)) }
+        for absent: RemoteKey in [.red, .menu, .exit, .digit0, .digit9, .mute, .stop, .info, .input] { #expect(!remote.keys.contains(absent)) }
+        await remote.disconnect()
+    }
+
+    @Test("Power off is the Sleep command's release alone; INPUT is no key of an Apple TV's")
+    func powerOff() async throws {
+        let setup = try await AppleTVSetup.start()
+        defer { setup.stop() }
+        let remote = setup.remote()
+        #expect(try await remote.powerOff())
+        let sent = setup.tv.received.filter { $0.name == "_hidC" }
+        #expect(sent.map(\.content) == [["_hBtS": 2, "_hidC": 12]])
+        let input = await Self.error { try await remote.press(.input) }
+        guard case .unsupported? = input as? TVRemoteError else { Issue.record("\(Self.text(input))"); return }
+        #expect(setup.tv.received.filter { $0.name == "_hidC" }.count == 1)
         await remote.disconnect()
     }
 
@@ -480,7 +494,7 @@ struct AppleTVRemoteTests {
 
         let status = try await call("remote_status", ["host": host])
         #expect(status["isError"] == false, "\(text(status))")
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power"])
         #expect(status["structuredContent"]?["foregroundApp"] == .null)
 
         let pressed = try await call("remote_press", ["host": host, "keys": ["OK", "BACK"]])

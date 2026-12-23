@@ -230,6 +230,91 @@ struct TVRemoteTests {
         #expect(tv.requests("ssap://system.launcher/close") == [["id": "com.x"]])
     }
 
+    // MARK: - INPUT and power off (D108)
+
+    private static let inputs = "ssap://tv/getExternalInputList", switchInput = "ssap://tv/switchInput"
+    private static let foreground = "ssap://com.webos.applicationManager/getForegroundAppInfo"
+    private static let powerState = "ssap://com.webos.service.tvpower/power/getPowerState", turnOff = "ssap://system/turnOff"
+
+    private static func input(_ n: Int, connected: Bool) -> JSON {
+        ["id": .string("HDMI_\(n)"), "label": .string("HDMI \(n)"), "connected": .bool(connected), "appId": .string("com.webos.app.hdmi\(n)")]
+    }
+
+    @Test("INPUT: the connected input after the one in front, round to the first; the first when an app is in front; all count when none is marked", arguments: [
+        ("com.webos.app.hdmi1", [true, false, true], "HDMI_3"),
+        ("com.webos.app.hdmi3", [true, false, true], "HDMI_1"),
+        ("com.example.app", [false, true, true], "HDMI_2"),
+        ("com.webos.app.hdmi1", [false, false, false], "HDMI_2"),
+        ("com.webos.app.hdmi1", [false, true], "HDMI_2"),
+    ])
+    func inputSwitches(_ front: String, _ connected: [Bool], _ expected: String) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer(Self.inputs, ["devices": .array(connected.enumerated().map { Self.input($0.offset + 1, connected: $0.element) })])
+        tv.answer(Self.foreground, ["appId": .string(front)])
+        tv.answer(Self.switchInput, [:])
+        let (_, remotes) = Self.setUp(tv)
+        try await remotes.withRemote("127.0.0.1") { try await $0.press(.input) }
+        #expect(tv.requests(Self.switchInput) == [["inputId": .string(expected)]])
+        #expect(tv.keyFrames.isEmpty && tv.requests(Self.pointerURI).isEmpty)
+    }
+
+    @Test("INPUT with nowhere to go sends nothing and says so; the TV's refusal of the list or of the switch is passed on")
+    func inputRefused() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer(Self.foreground, ["appId": "com.webos.app.hdmi1"])
+        let (_, remotes) = Self.setUp(tv)
+        func failure() async throws -> TVRemoteError? {
+            do { try await remotes.withRemote("127.0.0.1") { try await $0.press(.input) } } catch { return error as? TVRemoteError }
+            return nil
+        }
+        #expect(try await failure() == .refused(what: "tv/getExternalInputList", text: "404 no such service or method"))
+        tv.answer(Self.inputs, ["devices": [Self.input(1, connected: true), Self.input(2, connected: false)]])
+        let only = try #require(try await failure()?.localizedDescription)
+        #expect(only.contains("HDMI 1 is the TV's only connected input and is on screen already") && only.contains("sent nothing"), "\(only)")
+        tv.answer(Self.inputs, ["devices": []])
+        #expect(try await failure()?.localizedDescription.contains("lists no input") == true)
+        #expect(tv.requests(Self.switchInput).isEmpty)
+        tv.answer(Self.inputs, ["devices": [Self.input(1, connected: true), Self.input(2, connected: true)]])
+        tv.answer(Self.switchInput, ["returnValue": false, "errorText": "401 insufficient permissions"])
+        #expect(try await failure() == .refused(what: "tv/switchInput", text: "401 insufficient permissions"))
+        #expect(tv.requests(Self.switchInput).count == 1)
+    }
+
+    @Test("Power off: turnOff once, on a TV that says it is on or doesn't say; never to one in standby, which it would turn on", arguments: [
+        ("Active", true), ("Screen Off", true), (nil, true), ("Active Standby", false), ("Suspend", false), ("Power Off", false),
+    ])
+    func powerOff(_ state: String?, _ told: Bool) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        if let state { tv.answer(Self.powerState, ["state": .string(state)]) }
+        tv.answer(Self.turnOff, [:])
+        let (_, remotes) = Self.setUp(tv)
+        #expect(try await remotes.powerOff("127.0.0.1") == told)
+        #expect(tv.requests(Self.turnOff).count == (told ? 1 : 0))
+    }
+
+    @Test("A TV that hangs up on turnOff without a word was told, once; one that refuses it wasn't")
+    func powerOffHangsUp() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let (_, remotes) = Self.setUp(tv)
+        await #expect(throws: TVRemoteError.refused(what: "system/turnOff", text: "404 no such service or method")) {
+            try await remotes.powerOff("127.0.0.1")
+        }
+        tv.silence(Self.turnOff)
+        let told = Task { try await remotes.powerOff("127.0.0.1") }
+        try await until { tv.requests(Self.turnOff).count == 2 }
+        tv.drop()
+        #expect(try await told.value)
+        #expect(tv.requests(Self.turnOff).count == 2)
+    }
+
     // MARK: - Screenshot
 
     @Test("Screenshot: executeOneShot's image is fetched from the TV's own address")

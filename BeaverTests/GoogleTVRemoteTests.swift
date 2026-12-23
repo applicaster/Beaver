@@ -299,6 +299,31 @@ struct GoogleTVRemoteTests {
         await remote.disconnect()
     }
 
+    @Test("Power off: the sleep key, while the TV says it is on; once it says it isn't, nothing")
+    func powerOff() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        let remote = setup.remote()
+        #expect(try await remote.powerOff())
+        #expect(try await setup.tv.until("the sleep key") { !$0.keys.isEmpty }.keys == [223])
+        // It says so again when that changes, on the same connection.
+        setup.tv.send(FakeGoogleTV.stopped)
+        try await setup.tv.sync()
+        #expect(try await !remote.powerOff())
+        setup.tv.send(FakeGoogleTV.started)
+        try await setup.tv.sync()
+        #expect(try await remote.powerOff())
+        #expect(try await setup.tv.until("the second sleep key") { $0.keys.count == 2 }.commandLinks == 1)
+        await remote.disconnect()
+
+        // Off from the start: it takes commands all the same.
+        setup.tv.update { $0.starts = false; $0.afterStart = [FakeGoogleTV.stopped] }
+        #expect(try await !remote.powerOff())
+        try await remote.press(.home)
+        #expect(try await setup.tv.until("Home") { $0.keys.count == 3 }.keys == [223, 223, 3])
+        await remote.disconnect()
+    }
+
     @Test("A TV whose service takes no keys, text or links is refused before anything goes out")
     func missingFeatures() async throws {
         let setup = try await GoogleTVSetup.start()
@@ -837,6 +862,8 @@ final class FakeGoogleTV: Sendable {
     // MARK: What it says
 
     static let started = Protobuf.message { $0.message(40) { $0.number(1, 1) } }
+    /// The TV is off: a false is left out on the wire.
+    static let stopped = Protobuf.message { $0.message(40) { _ in } }
     static func ping(_ value: Int) -> Data { Protobuf.message { $0.message(8) { $0.number(1, value) } } }
     static func app(_ package: String, counter: Int, field: (counter: Int, text: String)?) -> Data {
         Protobuf.message {

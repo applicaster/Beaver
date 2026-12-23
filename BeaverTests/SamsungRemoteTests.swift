@@ -48,6 +48,7 @@ struct SamsungRemoteTests {
         #expect(SamsungRemote.keyName(.volumeUp) == "KEY_VOLUP")
         #expect(SamsungRemote.keyName(.channelDown) == "KEY_CHDOWN")
         #expect(SamsungRemote.keyName(.digit7) == "KEY_7")
+        #expect(SamsungRemote.keyName(.input) == "KEY_SOURCE")
         #expect(SamsungRemote.keyMessage(.ok).text
                 == #"{"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_ENTER","Option":"false","TypeOfRemote":"SendRemoteKey"}}"#)
         #expect(RemoteDriver.samsung().keys == RemoteKey.allCases)
@@ -333,6 +334,56 @@ struct SamsungRemoteTests {
             try await remote.press(.up)
         }
         try await waitUntil(.seconds(3)) { tv.endedSockets == 1 }
+    }
+
+    // MARK: - Power off (D108)
+
+    /// `KEY_POWER` is a toggle: the description is read right before it, and a TV in standby gets nothing.
+    @Test("Power off: KEY_POWER once to a TV that is on or names no state; one in standby is off already", arguments: [
+        ("on", true), (nil, true), ("standby", false),
+    ])
+    func powerOff(_ state: String?, _ told: Bool) async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        tv.update { $0.document = .samsung(power: state) }
+        let remote = Self.remote(tv, keys: Self.paired(tv))
+        #expect(try await remote.powerOff() == told)
+        if told { try await waitUntil { !tv.frames.isEmpty } }
+        #expect(tv.frames.map { $0["params"]?["DataOfCmd"]?.string } == (told ? ["KEY_POWER"] : []))
+        #expect(tv.http == ["GET /api/v2/"])
+        await remote.disconnect()
+    }
+
+    @Test("After power off the registry lets go of the TV at once, also when the TV hangs up on the key; the next call connects anew")
+    func powerOffLetsGo() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let f = try SamsungToolsFixture(tv)
+        try await f.remotes.withRemote(Self.host) { try await $0.press(.up) }
+        #expect(tv.endedSockets == 0)
+        #expect(try await f.remotes.powerOff(Self.host))
+        try await waitUntil { tv.endedSockets == 1 }
+        tv.update { $0.dropOnKey = "KEY_POWER" }
+        #expect(try await f.remotes.powerOff(Self.host))
+        #expect(tv.upgrades.count == 2)
+        try await f.remotes.withRemote(Self.host) { try await $0.press(.down) }
+        #expect(tv.upgrades.count == 3)
+        try await waitUntil { tv.frames.count == 4 }
+        #expect(tv.frames.map { $0["params"]?["DataOfCmd"]?.string } == ["KEY_UP", "KEY_POWER", "KEY_POWER", "KEY_DOWN"])
+    }
+
+    @Test("Through the tools: a TV in standby is off already, and nothing was sent")
+    func powerOffInStandby() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        tv.update { $0.document = .samsung(power: "standby") }
+        let f = try SamsungToolsFixture(tv)
+        let result = try await f.call("remote_power", ["action": "off"])
+        #expect(result["isError"] == false, "\(SamsungToolsFixture.text(result))")
+        #expect(result["structuredContent"]?["outcome"] == "alreadyOff")
+        #expect(result["structuredContent"]?["sessionEnds"] == false)
+        #expect(SamsungToolsFixture.text(result).contains("is off already, so nothing was sent"))
+        #expect(tv.upgrades.isEmpty)
     }
 
     // MARK: - Text
@@ -791,7 +842,7 @@ struct SamsungRemoteTests {
         let status = try await call("remote_status", ["host": host])
         #expect(status["isError"] == false, "\(text(status))")
         #expect(status["structuredContent"]?["driver"] == "samsung")
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power"])
         #expect(status["structuredContent"]?["foregroundApp"] == .null)
         #expect(status["structuredContent"]?["keys"]?.array?.count == RemoteKey.allCases.count)
 
