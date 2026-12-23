@@ -72,12 +72,26 @@ public struct RemoteDriver: Sendable {
     public var quietCheckConnects = false
     /// A box that turns the TV it is plugged into on and off with it (HDMI-CEC), if that TV's settings let it.
     public var drivesItsScreen = false
+    /// What it has over another kind of the same TV that no capability tells: lost when that kind is paired instead.
+    public var extras: [String] = []
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
 
     public func canHold(_ key: RemoteKey) -> Bool {
         capabilities.contains(.hold) && keys.contains(key) && !unheldKeys.contains(key)
+    }
+
+    /// What this remote does and `other`'s doesn't, in words: a TV's address holds one pairing (D107), so pairing it as
+    /// `other` loses these.
+    func lost(to other: RemoteDriver) -> [String] {
+        let words: [RemoteCapability: String] = [.keys: "keys", .text: "typing", .apps: "launching apps", .screenshot: "screenshots",
+                                                 .power: "turning the TV off", .hold: "long presses"]
+        let gone = capabilities.subtracting(other.capabilities)
+        return RemoteCapability.allCases.filter(gone.contains).compactMap { words[$0] }
+            + (endsHolds && !other.endsHolds && capabilities.intersection(other.capabilities).contains(.hold)
+                ? ["a long press that holds the key for real"] : [])
+            + (platforms.isDisjoint(with: other.platforms) ? [] : extras)
     }
 
     /// Every kind of TV Beaver drives.

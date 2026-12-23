@@ -52,7 +52,9 @@ does the same for a manual release.
   seeking on an arrow. A click is a short press, as before. It works on
   Samsung, Android TV, Google TV and Apple TV (not its play keys); an LG
   TV's remote can't hold a key. With Network debugging the TV gets one
-  second, or on Android 14 and older a length it picks itself.
+  second, or on Android 14 and older a length it picks itself, often none:
+  an app that times the press may not see a long one. The remote that needs
+  no debugging holds the key for real.
   - Agents use `remote_press(keys: ["OK"], holdMs: 1000)`, 500 to 5000 ms
     with one key, where `remote_status` lists `hold`.
 - **More keys of the TV Remote window from the Mac's keyboard.** With the
@@ -117,7 +119,8 @@ does the same for a manual release.
   has those, and its launch by package name works. When a TV
   answers both ways Beaver uses ADB; `driver: "googletv"`, or the kind in
   **Add TV…**, chooses this one. A TV holds one pairing: pairing it the
-  other way replaces the first.
+  other way replaces the first, and Beaver says what that loses: the
+  window asks before it, `remote_pair` names it in its result.
   - Agents: `remote_app` watches this TV for a few seconds after a launch
     and says which app is in front (`confirmed`, `foreground`): "Launched"
     only when the TV showed it. `remote_type` says "Typed" only when the TV

@@ -36,6 +36,8 @@ final class RemoteStripModel {
     private(set) var checkingCode = false
     /// Whether the TV is on, as `followPower` last heard; nil: not known, and nothing is shown.
     private(set) var power: RemoteStrip.Power?
+    /// The kind the TV is paired as, which pairing it as this one would end: the view asks first.
+    var replacing: RemoteDriver?
     /// Goes up when the TV should be asked again now: the window starts `followPower` anew.
     private(set) var powerAsks = 0
     /// Not asked before this: it was just told to turn off, and still says it is on.
@@ -424,7 +426,14 @@ final class RemoteStripModel {
         }
     }
 
-    /// The only path that lets the TV prompt or show a code; the person clicked Pair….
+    /// The person clicked Pair…: it pairs, unless that would end the TV's pairing as another kind (`replacing`).
+    func askToPair() async {
+        let old = await remotes.credentialDriver(host)
+        guard state != nil else { return }   // stopped meanwhile
+        if let old, old.id != driver.id { replacing = old } else { pair() }
+    }
+
+    /// The only path that lets the TV prompt or show a code; the person clicked Pair…, and said yes if it was asked.
     func pair() {
         guard work == nil else { return }
         pairing(code: nil)
@@ -481,6 +490,7 @@ final class RemoteStripModel {
     func stop() {
         queue = []
         turnsOn = false
+        replacing = nil
         letGo()
         work?.cancel()
         noteClear?.cancel()

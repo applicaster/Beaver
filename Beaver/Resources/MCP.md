@@ -314,7 +314,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
 | `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Android TV / Google TV with no debugging on, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. For one TV, `power` is what the TV itself says: `on`, `off` or `unknown` (the list has no `power`; a Samsung TV in standby says `off` though its remote can't be reached; an Apple TV that is asleep answers everything else). `canTurnOn`: whether `remote_power` has a way to turn it on. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and every TV on Beaver's list (saved or paired), with its `name` and `model`. Never pairs |
-| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote, and another kind than the TV is paired as replaces that pairing (`replaced`, `willReplace`); `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000), or hold one key with `holdMs` (500–5000: a long press; not on an LG TV); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key. `INPUT` is the TV's next source (not on an Apple TV). `POWER` isn't a key: `remote_power` |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, a `googletv` TV inserts at the cursor and can say what its field holds (`confirmedByTV`), an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV and a `googletv` TV only launch; `googletv` takes a link too); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen; a `googletv` TV answers nothing, so Beaver watches which app comes to the front (`confirmed`, `foreground`): a launch by package id often does nothing there, a link the app handles works. Closing it ends that session |
@@ -558,7 +558,10 @@ launch by link (by package id for few apps) and the foreground app. For an Andro
 the kind the TV is paired as; with no pairing, the one that answers there,
 and `androidtv` when both do. `driver: "googletv"` chooses the other. A TV
 holds one pairing: pairing it as the other kind replaces the first, and
-going back means pairing again. A Fire TV has only `androidtv`.
+going back means pairing again. `remote_pair` says so and names what is
+lost: `willReplace` with a code still to come (without the code the first
+pairing stays), `replaced` once it is done. The TV Remote window asks
+before it does it. A Fire TV has only `androidtv`.
 
 | TV (`driver`) | before pairing | pairing | its remote can't |
 |---|---|---|---|
@@ -624,8 +627,11 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    presses in a row are not the same to an app. It works where
    `remote_status` lists `hold` among the `capabilities`: not on an LG TV,
    and not with an Apple TV's play keys. Over ADB the time counts on
-   Android 15 and newer; an older one gets a long press whose length it
-   picks itself, and the result says so. Beaver always lets go of the key,
+   Android 15 and newer; an older one picks the length itself, and Android
+   12 and older let go of the key at once, so an app that times the press
+   itself (a launcher) may not see a long press at all. The result
+   (`timedByTV`) says so. The same TV paired as `googletv` holds the key
+   for real. Beaver always lets go of the key,
    also when the call is cancelled. "May still be down" means the TV went
    away in the middle: look at the TV, a short press of the same key may
    release it.

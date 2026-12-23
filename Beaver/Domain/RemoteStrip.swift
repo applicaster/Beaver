@@ -66,6 +66,13 @@ public enum RemoteStrip {
             + (driver.drivesItsScreen ? " The TV it is plugged into may turn off with it." : "")
     }
 
+    /// What the person reads before a pairing that ends the TV's pairing as another kind (D107). `tv`: what the window calls it.
+    public static func replaceWarning(_ old: RemoteDriver, by new: RemoteDriver, tv: String) -> String {
+        let lost = old.lost(to: new)
+        return "Beaver keeps one pairing per TV, and \(tv) is paired as \(old.name). Pairing it as \(new.name) ends that"
+            + (lost.isEmpty ? "." : ", and with it: " + lost.joined(separator: ", ") + ".") + " To go back, pair it as \(old.name) again."
+    }
+
     /// What became of a power on. `lasts`: it stays until the next key, and isn't gone in 2 s.
     public static func powerOnNote(_ result: TVRemotes.PowerOn, for driver: RemoteDriver) -> (text: String, lasts: Bool) {
         switch result.outcome {

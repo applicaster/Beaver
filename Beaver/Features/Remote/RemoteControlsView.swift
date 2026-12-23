@@ -43,12 +43,22 @@ struct RemoteControlsView: View {
         }
     }
 
-    @ViewBuilder
     private var statusLine: some View {
+        let name = title.isEmpty ? "the TV at \(model.host)" : title
+        return statusText
+            .confirmationDialog("Pair \(name) as \(model.driver.name)?", isPresented: .init(
+                get: { model.replacing != nil }, set: { if !$0 { model.replacing = nil } }), presenting: model.replacing) { _ in
+                Button("Pair as \(model.driver.name)", role: .destructive) { model.pair() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(RemoteStrip.replaceWarning($0, by: model.driver, tv: name)) }
+    }
+
+    @ViewBuilder
+    private var statusText: some View {
         switch model.state {
         case .unpaired:
             line("\(model.driver.name) at \(model.host) isn't paired", button: "Pair…",
-                 help: "Pair with the TV: \(Self.pairHow(model))") { model.pair() }
+                 help: "Pair with the TV: \(Self.pairHow(model))") { Task { await model.askToPair() } }
         case .pairing:
             line(model.checkingCode ? "Checking the code…" : model.driver.texts.pairingLine, button: "Cancel",
                  help: model.driver.pairing == .prompt ? "Stop waiting for the TV's prompt" : "Stop pairing with the TV") {
@@ -57,7 +67,7 @@ struct RemoteControlsView: View {
         case .codeEntry:
             codeLine(model)
         case .error(let reason, .pair):
-            line(reason, button: "Pair…", help: "Pair with the TV again: \(Self.pairHow(model))") { model.pair() }
+            line(reason, button: "Pair…", help: "Pair with the TV again: \(Self.pairHow(model))") { Task { await model.askToPair() } }
         case .error(let reason, .retry):
             line(reason, button: "Retry", help: "Dismiss this and try again") { Task { await model.refresh() } }
         case .turningOn:

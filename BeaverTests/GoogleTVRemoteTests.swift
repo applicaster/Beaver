@@ -797,6 +797,38 @@ struct GoogleTVRemoteTests {
         #expect(!tools.adb.calls.contains("hold"))
     }
 
+    @Test("remote_pair says which pairing it replaces and what that loses: before a code is typed, and once it is done")
+    func toolsReplace() async throws {
+        let setup = try await GoogleTVSetup.start(paired: false)
+        let adb = try await FakeADB.start()
+        defer { setup.stop(); adb.stop() }
+        adb.dialog = .acceptAlways(after: .zero)
+        let tools = try setup.tools(with: [.androidTV(port: adb.port)])
+        func pair(_ more: [String: JSON]) async throws -> JSON {
+            try await tools("remote_pair", .object(more.merging(["host": .string(Self.host)]) { $1 }))
+        }
+
+        let first = try await pair(["driver": "androidtv"])
+        #expect(first["structuredContent"]?["outcome"] == "paired" && first["structuredContent"]?["replaced"] == nil, "\(Self.text(first))")
+        #expect(!Self.text(first).contains("replace"))
+
+        let shown = try await pair(["driver": "googletv"]), before = Self.text(shown)
+        #expect(shown["structuredContent"]?["willReplace"] == "androidtv" && shown["structuredContent"]?["replaced"] == nil)
+        #expect(before.contains("will replace the TV's pairing as Android TV (androidtv)"), "\(before)")
+        #expect(before.contains("screenshots") && before.contains("the list of apps") && before.contains("package id"), "\(before)")
+        #expect(setup.keys.load(Self.host)?.driver == "androidtv")
+
+        let done = try await pair(["code": .string(setup.tv.code)])
+        #expect(done["structuredContent"]?["replaced"] == "androidtv" && Self.text(done).contains("This replaced"), "\(Self.text(done))")
+
+        let back = try await pair(["driver": "androidtv"])
+        #expect(back["structuredContent"]?["replaced"] == "googletv", "\(Self.text(back))")
+        #expect(Self.text(back).contains("holds the key for real") && Self.text(back).contains("no developer mode"), "\(Self.text(back))")
+
+        let again = try await pair([:])
+        #expect(again["structuredContent"]?["outcome"] == "alreadyPaired" && again["structuredContent"]?["replaced"] == nil)
+    }
+
     @Test("remote_pair with a 6-character code: a mistyped one leads back to the second call, the right one pairs, neither is said")
     func toolsPair() async throws {
         let setup = try await GoogleTVSetup.start(paired: false)
@@ -900,10 +932,10 @@ struct GoogleTVSetup: Sendable {
     }
 
     /// Beaver's tools in front of it, with no app connected.
-    func tools(settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100)) throws -> (String, JSON) async throws -> JSON {
+    func tools(with others: [RemoteDriver] = [], settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100)) throws -> (String, JSON) async throws -> JSON {
         let store = try LogStore(source: .inMemory)
         let server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(),
-                                                                            remotes: remotes(settle: settle, launchWatch: launchWatch)),
+                                                                            remotes: remotes(with: others, settle: settle, launchWatch: launchWatch)),
                                journal: AgentJournal(store: store))
         return { tool, arguments in
             let body = JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",

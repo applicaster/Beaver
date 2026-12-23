@@ -328,6 +328,7 @@ struct LongPressTests {
         let result = try await Self.call(tools.server, "remote_press", ["keys": ["OK"], "holdMs": 1000])
         #expect(!result.isError && result.text.hasPrefix("Sent a long press of OK to "), "\(result.text)")
         #expect(result.text.contains("The TV picked its length") && result.text.contains("Android 11"))
+        #expect(result.text.contains("may not see a long press at all") && result.text.contains("the googletv kind"), "\(result.text)")
         #expect(!result.text.contains("1000 ms"))
         #expect(result.structured?["timedByTV"] == "Android 11" && result.structured?["heldMs"] == nil)
     }

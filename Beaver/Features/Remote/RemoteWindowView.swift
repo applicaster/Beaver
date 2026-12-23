@@ -291,6 +291,8 @@ struct RemoteTVSheet: View {
     @State private var driver = ""
     @State private var problem: String?
     @State private var work: Task<Void, Never>?
+    /// The TV there is paired as `old`, and Add names another kind.
+    @State private var replacing: (old: RemoteDriver, new: RemoteDriver, tv: String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -325,6 +327,11 @@ struct RemoteTVSheet: View {
             case .move(let tv): host = tv.host
             }
         }
+        .confirmationDialog("Add \(replacing?.tv ?? "the TV") as \(replacing?.new.name ?? "another kind")?", isPresented: .init(
+            get: { replacing != nil }, set: { if !$0 { replacing = nil } }), presenting: replacing) { asked in
+            Button("Add as \(asked.new.name)", role: .destructive) { submit(replaces: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(RemoteStrip.replaceWarning($0.old, by: $0.new, tv: $0.tv)) }
     }
 
     private var title: String {
@@ -351,11 +358,17 @@ struct RemoteTVSheet: View {
     private var asksHost: Bool { if case .rename = edit { false } else { true } }
     private var asksName: Bool { if case .move = edit { false } else { true } }
 
-    private func submit() {
+    /// `replaces`: the person said yes to `replacing`.
+    private func submit(replaces: Bool = false) {
         problem = nil
         work = Task {
             defer { work = nil }
             do {
+                if case .add = edit, !replaces, let new = RemoteDriver.named(driver),
+                   let old = await env.remotes.credentialDriver(host), old.id != new.id {
+                    replacing = (old, new, await env.remotes.tv(at: host)?.title ?? "the TV at \(host)")
+                    return
+                }
                 let tv: SavedTV
                 switch edit {
                 case .add: tv = try await env.remotes.save(host, name: name.isEmpty ? nil : name, driver: driver.isEmpty ? nil : driver)

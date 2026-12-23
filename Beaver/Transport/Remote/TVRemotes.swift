@@ -690,7 +690,8 @@ public actor TVRemotes {
         RemoteHost.simulatorUDID(host) == nil ? nil : drivers.first(where: \.drivesSimulators)
     }
 
-    private func credentialDriver(_ host: String) -> RemoteDriver? {
+    /// The kind `host` is paired as; nil when it isn't.
+    func credentialDriver(_ host: String) -> RemoteDriver? {
         RemoteHost.normalize(host).flatMap(keys.load).flatMap { credential in drivers.first { $0.id == credential.driver } }
     }
 

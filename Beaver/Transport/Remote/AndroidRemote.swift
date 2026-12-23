@@ -612,6 +612,7 @@ extension RemoteDriver {
             id: AndroidRemote.id, name: "Android TV", platforms: ["android_tv", "amazon_fire_tv"], pairing: .prompt,
             capabilities: Set(RemoteCapability.allCases), keys: RemoteKey.allCases.filter { $0 != .exit },
             endsHolds: false, hasOwnWake: true,
+            extras: ["launching any app by its package id", "the list of apps", "closing an app"],
             texts: Texts(noRemote: "nothing answers like Android's debug bridge on port 5555",
                          check: "on the TV turn on Developer options → Network debugging "
                              + "(Fire TV: Settings → My Fire TV → Developer options → ADB debugging)",

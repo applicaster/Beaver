@@ -44,6 +44,47 @@ struct RemoteStripModelTests {
         #expect(!model.sending)
     }
 
+    @Test("Pair… on a TV paired as another kind asks first; nothing reaches the TV before the yes, and no other TV is asked about")
+    func replacingAsks() async throws {
+        // b's address, driven as a's kind.
+        let model = RemoteStripModel(remotes: remotes, host: b.host, driver: a.driver)
+        await model.refresh()
+        #expect(model.state == .unpaired)
+        await model.askToPair()
+        #expect(model.replacing?.id == "b" && model.state == .unpaired && a.log.calls.isEmpty)
+        #expect(keys.load(b.host)?.driver == "b")
+        model.pair()
+        try await idle(model)
+        #expect(model.state == .ready && keys.load(b.host)?.driver == "a")
+
+        let closed = RemoteStripModel(remotes: remotes, host: b.host, driver: b.driver)
+        await closed.refresh()
+        closed.stop()
+        await closed.askToPair()
+        #expect(closed.replacing == nil && !closed.sending)
+
+        let fresh = RemoteStripModel(remotes: remotes, host: "192.0.2.9", driver: a.driver)
+        await fresh.refresh()
+        await fresh.askToPair()
+        #expect(fresh.replacing == nil)
+        try await idle(fresh)
+        #expect(fresh.state == .ready)
+    }
+
+    @Test("The question names the TV, both kinds and what is lost")
+    func replaceWarning() {
+        let toADB = RemoteStrip.replaceWarning(.googleTV(), by: .androidTV(), tv: "Living room")
+        #expect(toADB == "Beaver keeps one pairing per TV, and Living room is paired as Google TV. Pairing it as Android TV ends that, and "
+            + "with it: a long press that holds the key for real, typing more than plain ASCII, working with no developer mode on the TV. "
+            + "To go back, pair it as Google TV again.")
+        #expect(RemoteDriver.androidTV().lost(to: .googleTV())
+            == ["screenshots", "launching any app by its package id", "the list of apps", "closing an app"])
+        // Another TV at that address: what its remote has and this one hasn't, and nothing of Android's two kinds.
+        #expect(RemoteDriver.googleTV().lost(to: .lg()) == ["long presses"])
+        #expect(RemoteDriver.lg().lost(to: .lg()).isEmpty)
+        #expect(RemoteStrip.replaceWarning(.samsung(), by: .appleTV(), tv: "it").contains("ends that. To go back"))
+    }
+
     @Test("Quick presses all arrive, in order; past five waiting they are dropped")
     func queue() async throws {
         let model = await model(a)

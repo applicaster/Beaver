@@ -281,7 +281,7 @@ enum RemoteTools {
     static let pair: MCPTool = MCPTool(
         name: "remote_pair",
         title: "Pair with a TV",
-        description: "Use once per TV, before the other remote_* tools: Beaver asks the TV for its remote (\(kinds)) and keeps the TV's key in the Keychain. Most TVs show a prompt a person must accept; a TV that shows a code instead answers codeNeeded at once: ask the user for the code and call again with code. Ask the user to be at the TV. A tvOS simulator shows its code on the simulator's screen, where `xcrun simctl io <its UDID> screenshot <file>` reads it. A TV already paired answers at once.",
+        description: "Use once per TV, before the other remote_* tools: Beaver asks the TV for its remote (\(kinds)) and keeps the TV's key in the Keychain. Most TVs show a prompt a person must accept; a TV that shows a code instead answers codeNeeded at once: ask the user for the code and call again with code. Ask the user to be at the TV. A tvOS simulator shows its code on the simulator's screen, where `xcrun simctl io <its UDID> screenshot <file>` reads it. A TV already paired answers at once. An address holds one pairing: pairing a TV as another kind (driver) replaces the first, and the result says what that loses.",
         kind: .change,
         idempotent: true,
         inputSchema: ToolSchema.object([
@@ -309,6 +309,7 @@ enum RemoteTools {
         // A code with no driver named finishes the pairing the remote kept for this TV started, whatever kind a stale
         // credential or the platform says: `TVRemotes.pair` picks that remote's driver first.
         let driver = code != nil && named == nil ? nil : target.driver?.id
+        let old = await ctx.remotes.credentialDriver(host)
         let outcome: TVRemotes.PairOutcome
         do {
             outcome = try await ctx.remotes.pair(host, driver: driver, code: code, timeout: .milliseconds(timeout))
@@ -331,13 +332,19 @@ enum RemoteTools {
             // A simulator's screen is a file away (D106); a TV's needs a person in front of it.
             let simulator = RemoteHost.simulatorUDID(host) != nil
             let read = "`xcrun simctl io \(host) screenshot <file>`, then read the picture"
+            var structured: [String: JSON] = ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
+                                              "timeoutMs": JSON(timeout)]
+            var replaces = ""
+            if let old, let new = RemoteDriver.known(shown.driver), old.id != new.id {
+                structured["willReplace"] = .string(old.id)
+                replaces = " Pairing with it will replace the TV's pairing as \(old.name) (\(old.id))\(lost(old, new)); without the code that one stays."
+            }
             return ToolResult(
                 // What the code looks like is the driver's to say: a person reads it out, or an agent off a picture.
                 summary: "The \(shown.label) shows a code (\(RemoteDriver.texts(of: shown.driver).pairHow))" + (simulator
                     ? " on the simulator's screen, a second or two after this call. Read it from a screenshot (\(read)) or ask the user, then call remote_pair again with it."
-                    : ". Ask the user for it, then call remote_pair again with it."),
-                structured: ["outcome": "codeNeeded", "host": .string(host), "driver": .string(shown.driver),
-                             "timeoutMs": JSON(timeout)],
+                    : ". Ask the user for it, then call remote_pair again with it.") + replaces,
+                structured: .object(structured),
                 next: (simulator ? [read] : [])
                     + [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\""
                                + (name.map { ", name: \(JSON.string($0).text)" } ?? ""))
@@ -350,14 +357,27 @@ enum RemoteTools {
         target.driver = RemoteDriver.known(info.driver) ?? target.driver
         if let name { target.tv = try await ctx.remotes.save(host, name: name, driver: info.driver) }
         let label = target.named(info.label)
+        var structured: [String: JSON] = [
+            "outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "name": JSON(target.name), "model": JSON(info.model),
+            "osVersion": JSON(info.osVersion), "timeoutMs": JSON(timeout), "driver": .string(info.driver)]
+        var replaced = ""
+        if let old, let new = RemoteDriver.known(info.driver), old.id != new.id {
+            structured["replaced"] = .string(old.id)
+            replaced = " This replaced the TV's pairing as \(old.name) (\(old.id))\(lost(old, new)); going back means pairing it again."
+        }
         return ToolResult(
-            summary: already ? "Already paired with \(label)." : "Paired with \(label); Beaver keeps its key in the Keychain.",
-            structured: ["outcome": already ? "alreadyPaired" : "paired", "host": .string(host), "name": JSON(target.name), "model": JSON(info.model),
-                         "osVersion": JSON(info.osVersion), "timeoutMs": JSON(timeout), "driver": .string(info.driver)],
+            summary: (already ? "Already paired with \(label)." : "Paired with \(label); Beaver keeps its key in the Keychain.") + replaced,
+            structured: .object(structured),
             next: [example("remote_status", host) + (target.knowsForegroundApp ? " for its foreground app and keys" : " for its keys")]
                 + (target.can(.screenshot) ? [example("remote_screenshot", host)] : []),
             sessionId: target.session?.id
         )
+    }
+
+    /// What a pairing that replaces another kind's ends: ", which ends …", or nothing.
+    private static func lost(_ old: RemoteDriver, _ new: RemoteDriver) -> String {
+        let lost = old.lost(to: new)
+        return lost.isEmpty ? "" : ", and with it goes: " + lost.joined(separator: ", ")
     }
 
     // MARK: remote_press
@@ -369,7 +389,7 @@ enum RemoteTools {
         kind: .change,
         inputSchema: ToolSchema.object([
             "keys": ToolSchema.strings("The keys in order, e.g. [\"DOWN\", \"DOWN\", \"OK\"]; one string with spaces works too. At most 30."),
-            "holdMs": ToolSchema.integer("Hold the key down this long, 500 to 5000: a long press, with exactly one key. Needs `hold` among the TV's capabilities (remote_status). An Android TV over ADB before Android 15 picks the length itself, and the result says so."),
+            "holdMs": ToolSchema.integer("Hold the key down this long, 500 to 5000: a long press, with exactly one key. Needs `hold` among the TV's capabilities (remote_status). An Android TV over ADB before Android 15 picks the length itself, often none, which an app may not take for a long press; the googletv kind holds the key for real."),
             "delayMs": ToolSchema.integer("Pause between keys. Default 500, 100 to 3000: keys sent back to back get lost on older TVs."),
             "collectLogsMs": ToolSchema.integer("With an app session on the TV, also collect the events logged for this long after the last key. Default 0, max 30000. The keys' pauses plus this: at most 45000."),
             "filter": ToolSchema.filter,
@@ -482,7 +502,9 @@ enum RemoteTools {
             structured["heldMs"] = JSON(millis)
         case .timedByTV(let system)?:
             summary = "Sent a long press of \(sent[0]) to \(target.label). The TV picked its length, not holdMs: it runs \(system), "
-                + "and only Android 15 and newer take a time"
+                + "and only Android 15 and newer take a time. Android 12 and older let go of the key at once, so an app that times the "
+                + "press itself (a launcher) may not see a long press at all; the \(GoogleTVRemote.id) kind of remote, on a TV that has it, holds "
+                + "the key for real"
             structured["timedByTV"] = .string(system)
         case nil: summary = "Sent \(sent.joined(separator: ", ")) to \(target.label)"
         }
