@@ -23,7 +23,7 @@ import Synchronization
 import dnssd
 
 actor AppleTVRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power, .hold]
     nonisolated let keys: [RemoteKey] = [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                                          .volumeUp, .volumeDown, .channelUp, .channelDown]
 
@@ -172,10 +172,7 @@ actor AppleTVRemote: RemoteConnection {
             try await request("_mcc", command, what: what, acts: true)
             return
         }
-        guard let code = Self.hidCode(key) else {
-            throw TVRemoteError.unsupported(what: "An Apple TV's remote has no \(key.rawValue) key",
-                                            instead: "its keys are " + keys.map(\.rawValue).joined(separator: " "))
-        }
+        guard let code = Self.hidCode(key) else { throw noKey(key) }
         let link = try await liveLink()
         // Both halves of the key.
         let deadline = ContinuousClock.now.advanced(by: requestTimeout)
@@ -198,6 +195,42 @@ actor AppleTVRemote: RemoteConnection {
             let error = await gaveUp(error, what: what, acts: true)
             throw error is TVRemoteError ? TVRemoteError.unconfirmed(what: what) : error
         }
+    }
+
+    /// The HID key's two halves with the wait between them. Its down isn't waited for: a TV slow to answer would hold the
+    /// key longer than asked, and past a cancel.
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        guard let code = Self.hidCode(key) else {
+            guard Self.mediaCommand(key) != nil else { throw noKey(key) }
+            let held = keys.filter { Self.hidCode($0) != nil }.map(\.rawValue)
+            throw TVRemoteError.unsupported(what: "An Apple TV takes \(key.rawValue) as a media command, which has no down and up to hold",
+                                            instead: "The keys it can hold are " + held.joined(separator: " "))
+        }
+        try await ensureConnected(by: readyDeadline())
+        let what = "the \(key.rawValue) key", link = try await liveLink()
+        let down = message("_hidC", type: 2, ["_hBtS": 1, "_hidC": .int(code)])
+        let result: Result<LongPress, any Error>
+        do {
+            result = .success(try await KeyHold.run(what, for: time) {
+                do {
+                    try await link.send(CompanionConnection.FrameType.encrypted, down, by: .now.advanced(by: self.requestTimeout))
+                } catch { throw TVRemoteError.unconfirmed(what: what) }
+            } up: {
+                do {
+                    try await self.exchange(link, "_hidC", ["_hBtS": 2, "_hidC": .int(code)], what: what,
+                                            by: .now.advanced(by: self.requestTimeout))
+                } catch { throw await self.gaveUp(error, what: what, acts: true) }
+            })
+        } catch { result = .failure(error) }
+        // Answers come in order, so the down's is in by now if there is one: a TV that refused it held nothing.
+        if let reply = try? await reply(to: down, on: link, by: .now), let problem = Self.problem(in: reply) {
+            throw TVRemoteError.refused(what: what, text: problem)
+        }
+        return try result.get()
+    }
+
+    private func noKey(_ key: RemoteKey) -> TVRemoteError {
+        .unsupported(what: "An Apple TV's remote has no \(key.rawValue) key", instead: "its keys are " + keys.map(\.rawValue).joined(separator: " "))
     }
 
     // ponytail: design §8 Apple TV 5 — the text session (`_tiStart`'s archive, `_tiC` clear then insert) on tvOS 26/27.
@@ -597,13 +630,17 @@ actor AppleTVRemote: RemoteConnection {
                           by deadline: ContinuousClock.Instant) async throws -> OPACK.Value {
         let deadline = min(deadline, .now.advanced(by: requestTimeout))
         let sent = message(name, type: 2, content)
-        let xid = sent["_x"]?.int
         try await connection.send(CompanionConnection.FrameType.encrypted, sent, by: deadline)
-        let reply = try await connection.next(by: deadline) {
+        let reply = try await reply(to: sent, on: connection, by: deadline)
+        if let problem = Self.problem(in: reply) { throw TVRemoteError.refused(what: what ?? name, text: problem) }
+        return reply["_c"] ?? [:]
+    }
+
+    private func reply(to sent: OPACK.Value, on connection: CompanionConnection, by deadline: ContinuousClock.Instant) async throws -> OPACK.Value {
+        let xid = sent["_x"]?.int
+        return try await connection.next(by: deadline) {
             $0.type == CompanionConnection.FrameType.encrypted && $0.message["_x"]?.int == xid && $0.message["_t"]?.int == 3
-        }
-        if let problem = Self.problem(in: reply.message) { throw TVRemoteError.refused(what: what ?? name, text: problem) }
-        return reply.message["_c"] ?? [:]
+        }.message
     }
 
     /// `acts`: the request does something on the TV, so once it was handed to a live connection, no reply that can be
@@ -859,10 +896,10 @@ extension RemoteDriver {
                         requestTimeout: Duration = .seconds(10)) -> RemoteDriver {
         RemoteDriver(
             id: "appletv", name: "Apple TV", platforms: ["tvos"], pairing: .code,
-            capabilities: [.keys, .text, .apps, .power],
+            capabilities: [.keys, .text, .apps, .power, .hold],
             keys: [.up, .down, .left, .right, .ok, .back, .home, .play, .pause, .rewind, .fastForward,
                    .volumeUp, .volumeDown, .channelUp, .channelDown],
-            knowsForegroundApp: false, hasEnter: false, drivesSimulators: true,
+            knowsForegroundApp: false, hasEnter: false, unheldKeys: [.play, .pause, .rewind, .fastForward], drivesSimulators: true,
             texts: Texts(noRemote: "no Apple TV advertises its remote there (Bonjour _companion-link._tcp)",
                          check: "that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network "
                              + "(System Settings → Privacy & Security → Local Network)",

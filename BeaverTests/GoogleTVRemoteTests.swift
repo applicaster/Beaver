@@ -289,13 +289,56 @@ struct GoogleTVRemoteTests {
         #expect(codes.count == RemoteKey.allCases.count - 1)
         let seen = try await setup.tv.until("every key") { $0.keys.count >= codes.count }
         #expect(seen.keys == codes)
-        #expect(seen.directions == [3])
+        #expect(Set(seen.directions) == [3])
         #expect(await Self.thrown { try await remote.press(.exit) }
                 == .unsupported(what: "Android has no EXIT key", instead: "Press BACK, or HOME to leave the app"))
         try await remote.erase(3)
         try await remote.erase(0)
         try await remote.enter()
         #expect(try await setup.tv.until("Backspaces and Enter") { $0.keys.count >= codes.count + 4 }.keys.suffix(4) == [67, 67, 67, 66])
+        await remote.disconnect()
+    }
+
+    @Test("A long press is START_LONG, then END_LONG, and a cancelled one ends at once; the next key is a short one")
+    func longPress() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        let remote = setup.remote()
+        guard case .held(let time) = try await remote.longPress(.ok, for: .milliseconds(500)) else { Issue.record("not held"); return }
+        #expect(time >= .milliseconds(500))
+        let first = try await setup.tv.until("both halves") { $0.keys.count == 2 }
+        #expect(first.keys == [23, 23] && first.directions == [1, 2])
+
+        // A minute: only the cancel can end it in time.
+        try await KeyHold.$limits.withValue(.init(longest: .seconds(60))) {
+            let press = Task { try await remote.longPress(.right, for: .seconds(60)) }
+            _ = try await setup.tv.until("START_LONG") { $0.keys.count == 3 }
+            press.cancel()
+            _ = try await setup.tv.until("END_LONG") { $0.keys.count == 4 }
+            guard case .held = try await press.value else { Issue.record("not held"); return }
+        }
+        try await remote.press(.ok)
+        let all = try await setup.tv.until("the short key") { $0.keys.count == 5 }
+        #expect(all.keys == [23, 23, 22, 22, 23] && all.directions == [1, 2, 1, 2, 3] && all.commandLinks == 1)
+        #expect(await Self.thrown { _ = try await remote.longPress(.exit, for: .seconds(1)) }
+                == .unsupported(what: "Android has no EXIT key", instead: "Press BACK, or HOME to leave the app"))
+        await remote.disconnect()
+    }
+
+    @Test("A TV gone in the middle of a long press: the key may still be down, and no END_LONG goes out on a new connection")
+    func longPressLosesTheTV() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        let remote = setup.remote(), tv = setup.tv
+        let failure = await KeyHold.$limits.withValue(.init(wait: { _ in
+            _ = try await tv.until("START_LONG") { !$0.keys.isEmpty }
+            tv.dropConnections()
+        })) { await Self.thrown { _ = try await remote.longPress(.ok, for: .seconds(1)) } }
+        #expect(failure == .mayBeDown(what: "the OK key"))
+        #expect(tv.seen.keys == [23])
+        try await remote.press(.ok)
+        let after = try await tv.until("the next key") { $0.keys.count == 2 }
+        #expect(after.directions == [1, 3] && after.commandLinks == 2)
         await remote.disconnect()
     }
 
@@ -775,7 +818,7 @@ final class FakeGoogleTV: Sendable {
         var pairingMessages = 0, secrets = 0, commands = 0
         var clientName: String?
         var configured: [Int] = [], active: [Int] = [], pongs: [Int] = []
-        var keys: [Int] = [], directions: Set<Int> = []
+        var keys: [Int] = [], directions: [Int] = []
         var links: [String] = [], edits: [Edit] = []
         /// How often it said back what it should have kept quiet about.
         var echoes = 0
@@ -1049,7 +1092,7 @@ final class FakeGoogleTV: Sendable {
         } else if let pong = try? message.message(9) {
             record { $0.pongs.append(pong.number(1)) }
         } else if let key = try? message.message(10) {
-            record { $0.keys.append(key.number(1)); $0.directions.insert(key.number(2)) }
+            record { $0.keys.append(key.number(1)); $0.directions.append(key.number(2)) }
             Self.send(script.onKey[key.number(1)] ?? [], on: c)
         } else if let link = try? message.message(90) {
             record { $0.links.append(link.string(1)) }

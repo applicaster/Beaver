@@ -13,7 +13,7 @@ import Foundation
 import Synchronization
 
 actor SamsungRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power, .hold]
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases
 
     struct Endpoints: Sendable { var rest: URL; var channel: URL }
@@ -138,11 +138,14 @@ actor SamsungRemote: RemoteConnection {
         }
     }
 
-    static func keyMessage(_ key: RemoteKey) -> JSON { keyMessage(keyName(key)) }
+    /// What a key message does: a whole press, or one half of it (D109).
+    enum KeyCommand: String { case click = "Click", press = "Press", release = "Release" }
 
-    private static func keyMessage(_ name: String) -> JSON {
+    static func keyMessage(_ key: RemoteKey, _ command: KeyCommand = .click) -> JSON { keyMessage(keyName(key), command) }
+
+    private static func keyMessage(_ name: String, _ command: KeyCommand = .click) -> JSON {
         ["method": "ms.remote.control",
-         "params": ["Cmd": "Click", "DataOfCmd": .string(name), "Option": "false", "TypeOfRemote": "SendRemoteKey"]]
+         "params": ["Cmd": .string(command.rawValue), "DataOfCmd": .string(name), "Option": "false", "TypeOfRemote": "SendRemoteKey"]]
     }
 
     /// The field's whole new text: `SendInputString` replaces what the field holds (design §4.5).
@@ -187,6 +190,18 @@ actor SamsungRemote: RemoteConnection {
         try await ensureConnected(by: readyDeadline())
         try await send(Self.keyMessage(key))
         try await settle("the \(key.rawValue) key")
+    }
+
+    // ponytail: what a TV does with a `Press` whose channel drops before its `Release` is unknown (D109, "Only a TV can tell").
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        try await ensureConnected(by: readyDeadline())
+        let what = "the \(key.rawValue) key"
+        return try await KeyHold.run(what, for: time, gap: keyGap) {
+            try await self.send(Self.keyMessage(key, .press))
+        } up: {
+            try await self.send(Self.keyMessage(key, .release))
+            try await self.settle(what)
+        }
     }
 
     /// `KEY_POWER` is a toggle, so the TV's description is read first: one in standby gets nothing, or it would turn on.
@@ -676,7 +691,7 @@ extension RemoteDriver {
                         requestTimeout: Duration = .seconds(10), keyGap: Duration = .milliseconds(120)) -> RemoteDriver {
         RemoteDriver(
             id: "samsung", name: "Samsung TV", platforms: ["samsung_tv"], pairing: .prompt,
-            capabilities: [.keys, .text, .apps, .power], keys: RemoteKey.allCases, knowsForegroundApp: false,
+            capabilities: [.keys, .text, .apps, .power, .hold], keys: RemoteKey.allCases, knowsForegroundApp: false,
             texts: Texts(noRemote: "nothing answers like a Samsung TV's remote on port 8002",
                          check: "that the TV is on (not in standby), a 2018 or newer model, and on this Mac's subnet",
                          pairHow: "a person chooses Allow on the TV",

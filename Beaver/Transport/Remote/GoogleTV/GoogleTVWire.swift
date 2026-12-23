@@ -123,8 +123,13 @@ enum GoogleTVWire {
 
     static func pong(_ value: Int) -> Data { Protobuf.message { $0.message(9) { $0.number(1, value) } } }
 
-    /// Android's keycode, pressed and let go (SHORT).
-    static func key(_ code: Int) -> Data { Protobuf.message { $0.message(10) { $0.number(1, code); $0.number(2, 3) } } }
+    /// The proto's RemoteDirection: a whole press, or a long one's two halves (D109).
+    enum Direction: Int { case startLong = 1, endLong = 2, short = 3 }
+
+    /// Android's keycode.
+    static func key(_ code: Int, _ direction: Direction = .short) -> Data {
+        Protobuf.message { $0.message(10) { $0.number(1, code); $0.number(2, direction.rawValue) } }
+    }
 
     static func launch(_ link: String) -> Data { Protobuf.message { $0.message(90) { $0.string(1, link) } } }
 

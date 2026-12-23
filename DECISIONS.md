@@ -4379,8 +4379,6 @@ driven with it.
     driver already.
   - *Power on.* Wake-on-LAN (a Samsung TV's "Power On with Mobile" must
     be on), which needs each TV's MAC address saved. Turning off is D108.
-  - *Long press.* Samsung: Press and Release. Here: `START_LONG` and
-    `END_LONG`.
   - **Not taken:** TVShot, a screenshot app for Samsung from
     getuliobr/samsung-tv-remote: it is installed on the TV, uses private
     Samsung libraries and serves the screen to anyone on the network.
@@ -4487,3 +4485,97 @@ Checked against the fake TVs only.
   agent that needs one can launch the input's app id with `remote_app`).
 - **Later:** turning a TV on (Wake-on-LAN, and the Apple TV's Wake
   command); choosing an input by name.
+
+## D109. A key can be held: the long press
+
+**Status:** Accepted (2026-12-23). Adds to D101, D104, D105 and D107;
+moved up from D107's "Later". Checked against the fake TVs only.
+
+- **Decision:** a remote key can be held down for a time, where the TV's
+  remote can do that: Samsung, Google TV, Apple TV, and Android over ADB
+  in its own way. `remote_press` takes `holdMs` (500 to 5000) with exactly
+  one key. In the TV Remote window, keeping the mouse down on a key for
+  half a second starts the hold and letting go ends it. A click, and
+  every call without `holdMs`, is the short press it always was. An LG TV
+  can't hold a key and says so.
+- **Why:** apps tell a long press of OK or an arrow from a short one
+  (a context menu, seeking, reordering), and until now every driver sent
+  short presses only. A held arrow on the Mac's keyboard is a run of short
+  presses (D105), which an app sees as several.
+- **How:**
+  - **One call, `longPress(key, for:)`, that can be cut short.** The driver
+    presses, waits and releases (`KeyHold.run`, the one place for it).
+    Cancelling the call releases at once, and so does anything else that
+    ends it: the press and the release each go out in a task of their
+    own, so a cancelled caller still sends them whole. The window's hold
+    is this call with the longest time, cancelled when the mouse goes up;
+    over ADB, which can't be cut short, the window asks for 1 s instead.
+    Down and up as two calls were refused: a caller that never makes the
+    second leaves a key down on the TV.
+  - **Per kind.**
+    - *Samsung:* the key message with `Cmd: "Press"`, then `"Release"`,
+      at least 120 ms apart: messages sent back to back get lost there.
+    - *Google TV:* `remote_key_inject` with `START_LONG`, then `END_LONG`,
+      on one connection. After the release Beaver waits its 300 ms, to
+      notice a connection the TV had closed.
+    - *Apple TV:* the HID key's down and up were always two messages; the
+      hold is the wait between them. The down's answer is read after the
+      up: waiting for it would hold the key longer than asked. The keys
+      sent as media commands (PLAY, PAUSE, REWIND, FASTFORWARD) have no
+      down and up: `unsupported`, and their buttons stay plain clicks.
+    - *Android over ADB* has one command and no release. Android 15 and
+      newer take the time: `input keyevent --duration <ms>`. Older ones
+      take `--longpress`, and the TV picks the length: its own long-press
+      time on Android 13 and 14 (about half a second), no time at all on
+      12 and older, where the key only carries the long-press mark. The
+      result says which it was, and never names a time Beaver couldn't
+      set. Cancelling can't shorten it: the command is already running.
+    - *LG:* its key socket takes whole presses (`type:button`) and nothing
+      in the sources Beaver was built from holds one. `unsupported`. It is
+      not imitated with repeats: the app would see several short presses.
+  - **A key never stays down.** The release is sent when the time is up,
+    when the call is cancelled (the mouse went up, the window closed, the
+    person chose another TV, an agent's call was cancelled), and when the
+    wait fails. The time is kept between 0.5 s and 5 s whoever asks. A
+    press the TV refused releases nothing: nothing is down. If the
+    connection is gone, or the press may or may not have arrived, there
+    is nothing to send the release on, and the call says the key may
+    still be down as far as Beaver knows; it doesn't connect again to
+    release, since a release on a new connection means nothing.
+    *Cost if wrong:* a TV that doesn't release a key when its remote's
+    connection drops would hold it until the next key.
+  - **The TV is held for the hold.** Another call on the same TV waits its
+    turn (up to 5 s, then "busy"), as during a key sequence (D101).
+  - **Agents:** `remote_press(keys: ["OK"], holdMs: 1000)`. More than one
+    key with `holdMs` is refused before anything is sent. `remote_status`
+    lists `hold` among the TV's `capabilities`.
+  - **The window:** mouse down for 0.5 s starts the hold, up ends it, 5 s
+    is the longest. The strip in the Log feed gets the same, since it
+    shares the buttons. The Mac keyboard's held arrow stays a run of
+    presses (D105); holding Return is D110.
+    - The model owns the timing (`keyDown`, `keyUp`), with nothing about
+      a mouse in it. The button's action stays the one sender of a short
+      press, and the click that ends a long press is not one more press,
+      whichever of the two SwiftUI delivers first.
+    - Only a `ButtonStyle` sees the mouse go down, and the system's say
+      nothing: where a key can be held its button has a style of Beaver's
+      own, drawn to look like the system's. Elsewhere (an LG TV, the
+      Apple TV's play keys) the system's button stays.
+    - Letting go before Beaver has reached the TV sends nothing, and a
+      note says so.
+    - The hold also ends when the TV is unpaired, another TV is chosen,
+      the window closes, the button goes away or another key goes down.
+- **Not checked by hand:** the buttons' own style on screen (compared
+  with the system's in off-screen renders only: the strip the same, the
+  window a few hundred pixels apart), how the half second feels, VoiceOver
+  on those buttons.
+- **Only a TV can tell:** that each TV's app sees one long press and not
+  two events; what a Samsung TV does with a `Press` that gets no
+  `Release` when the connection drops; whether `START_LONG` repeats the
+  key on the TV while it is down; what `--longpress` feels like on each
+  Android version; that an Apple TV's long OK and long arrows act as on
+  its own remote.
+- **Alternatives:** `down` and `up` as tools (a key left down by a caller
+  that stops); repeating short presses on LG (wrong events in the app);
+  a fixed "long" with no time (apps differ in what they call long).
+- **Later:** a hold in the middle of a sequence; holding two keys.

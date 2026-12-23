@@ -842,7 +842,7 @@ struct SamsungRemoteTests {
         let status = try await call("remote_status", ["host": host])
         #expect(status["isError"] == false, "\(text(status))")
         #expect(status["structuredContent"]?["driver"] == "samsung")
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power", "hold"])
         #expect(status["structuredContent"]?["foregroundApp"] == .null)
         #expect(status["structuredContent"]?["keys"]?.array?.count == RemoteKey.allCases.count)
 

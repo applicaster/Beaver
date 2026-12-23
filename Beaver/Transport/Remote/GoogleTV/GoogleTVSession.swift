@@ -113,7 +113,9 @@ actor GoogleTVSession {
     /// too many finds the field empty.
     var backspaces: Int? { fieldText.flatMap { $0.isEmpty ? nil : $0.unicodeScalars.count } }
 
-    func press(_ codes: [Int]) async throws { try await send(codes.map(GoogleTVWire.key)) }
+    func press(_ codes: [Int], _ direction: GoogleTVWire.Direction = .short) async throws {
+        try await send(codes.map { GoogleTVWire.key($0, direction) })
+    }
 
     func launch(_ link: String) async throws { try await send([GoogleTVWire.launch(link)]) }
 

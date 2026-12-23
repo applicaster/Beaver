@@ -76,6 +76,8 @@ actor AndroidRemote: RemoteConnection {
 
     /// `KEYCODE_SLEEP` does nothing to a TV that is asleep; `KEYCODE_POWER` (26) would wake it (D108).
     static let sleepKey = 223
+    /// Android 15: `input keyevent` takes how long a key is down.
+    static let timedKeysSDK = 35
 
     /// Android's keycodes (KeyEvent.java). MUTE is the speaker's (164): 91 is the microphone's.
     static func keyCode(_ key: RemoteKey) -> Int? {
@@ -228,13 +230,38 @@ actor AndroidRemote: RemoteConnection {
     // MARK: - TVRemote
 
     func press(_ key: RemoteKey) async throws {
-        guard let code = Self.keyCode(key) else {
-            throw TVRemoteError.unsupported(what: "Android has no \(key.rawValue) key", instead: "Press BACK, or HOME to leave the app")
-        }
+        guard let code = Self.keyCode(key) else { throw Self.noKey(key) }
         // Finished at the stream's CLSE: here a key is confirmed sent. Up to Android 11 each `input` starts a JVM
         // (0.74 s on a SHIELD); the tools stop a sequence at 45 s.
         let what = "the \(key.rawValue) key"
         try check(try await run("input keyevent \(code)", what: what, acts: true), what: what)
+    }
+
+    /// One command, and Android sends the up itself, so there is nothing to cut short: a cancelled call still waits for it.
+    /// Before Android 15 the length is the TV's (D109): its long-press time, or on 12 and older none, only the mark of one.
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        guard let code = Self.keyCode(key) else { throw Self.noKey(key) }
+        let what = "the \(key.rawValue) key", time = KeyHold.clamped(time)
+        let sdk = Int(try await text("getprop ro.build.version.sdk", what: "the Android version").trimmingCharacters(in: .whitespacesAndNewlines))
+        guard let sdk, sdk >= Self.timedKeysSDK else {
+            let release = try await text("getprop ro.build.version.release", what: "the Android version")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            try await hold("input keyevent --longpress \(code)", what: what, for: .seconds(1))
+            return .timedByTV(system: release.isEmpty ? "an Android that doesn't say its version" : TVText.clean("Android " + release))
+        }
+        try await hold("input keyevent --duration \(Int(time / .milliseconds(1))) \(code)", what: what, for: time)
+        return .held(time)
+    }
+
+    /// In a task of its own: cancelling a command closes the connection, and says nothing to the key.
+    private func hold(_ command: String, what: String, for time: Duration) async throws {
+        try Task.checkCancellation()
+        let output = try await Task { try await self.run(command, what: what, acts: true, timeout: self.requestTimeout + time) }.value
+        try check(output, what: what)
+    }
+
+    private static func noKey(_ key: RemoteKey) -> TVRemoteError {
+        .unsupported(what: "Android has no \(key.rawValue) key", instead: "Press BACK, or HOME to leave the app")
     }
 
     /// The text is in no error: not the command, not what `input` printed (an exception may quote it).
@@ -546,6 +573,7 @@ extension RemoteDriver {
         return RemoteDriver(
             id: AndroidRemote.id, name: "Android TV", platforms: ["android_tv", "amazon_fire_tv"], pairing: .prompt,
             capabilities: Set(RemoteCapability.allCases), keys: RemoteKey.allCases.filter { $0 != .exit },
+            endsHolds: false,
             texts: Texts(noRemote: "nothing answers like Android's debug bridge on port 5555",
                          check: "on the TV turn on Developer options → Network debugging "
                              + "(Fire TV: Settings → My Fire TV → Developer options → ADB debugging)",

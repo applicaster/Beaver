@@ -37,7 +37,15 @@ public enum RemoteKey: String, CaseIterable, Sendable {
     public static var names: [String] { allCases.map(\.rawValue) }
 }
 
-public enum RemoteCapability: String, Sendable, CaseIterable { case keys, text, apps, screenshot, power }
+public enum RemoteCapability: String, Sendable, CaseIterable { case keys, text, apps, screenshot, power, hold }
+
+/// What became of a long press (D109).
+public enum LongPress: Sendable, Equatable {
+    /// The key was down for this long: the time asked for, or less when the call was cancelled.
+    case held(Duration)
+    /// The TV got one command and picked the length itself; `system` is what it runs ("Android 13").
+    case timedByTV(system: String)
+}
 
 public struct RemoteApp: Sendable, Equatable {
     public var id: String
@@ -88,6 +96,8 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     /// It went out, and whether the TV did it is unknown (no answer in time, a dropped connection): never sent again,
     /// and never "nothing happened". `what` is "the OK key", "the text": never the text itself.
     case unconfirmed(what: String)
+    /// A long press whose release Beaver couldn't send, or can't tell that it arrived (D109). `what` is "the OK key".
+    case mayBeDown(what: String)
     /// The remote can't do this (a whole capability, or part of one): `what` says so, `instead` what to use.
     case unsupported(what: String, instead: String)
     /// The code given isn't the one the TV showed: that pairing is over.
@@ -146,6 +156,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
         case .unconfirmed(let what):
             "Beaver sent \(what), and the TV didn't confirm it: it may have gone through, wholly or in part. "
                 + "Check the TV before sending it again."
+        case .mayBeDown(let what):
+            "Beaver pressed \(what) and lost the TV before it could let go: as far as Beaver knows, the key may still be down. "
+                + "Look at the TV; a short press of the same key may release it."
         case .unsupported(let what, let instead):
             [what, instead].map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
         case .wrongCode(let host):
@@ -213,6 +226,9 @@ public protocol TVRemote: Sendable {
     var keys: [RemoteKey] { get }
     /// Sent, not acknowledged: the TV answers nothing per key.
     func press(_ key: RemoteKey) async throws
+    /// Down, `time`, up (D109), or the TV's own long press. Cancelling lets go at once where the remote can; the key is up
+    /// again when this returns or throws, or the error says that it may not be (`mayBeDown`). `KeyHold` limits the time.
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress
     /// Into the field the TV's on-screen keyboard is open for.
     func type(_ text: String, replace: Bool) async throws
     /// Takes the last `count` characters off that field (D105: the person's Backspace).
@@ -230,6 +246,14 @@ public protocol TVRemote: Sendable {
     func powerOff() async throws -> Bool
     func info() async throws -> RemoteInfo
     func disconnect() async
+}
+
+extension TVRemote {
+    /// A remote without the `hold` capability. Repeated short presses are no stand-in: the app sees several of them.
+    public func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        throw TVRemoteError.unsupported(what: "This TV's remote can't hold a key",
+                                        instead: "Don't repeat short presses instead: the app would see each of them, not a long one")
+    }
 }
 
 /// A TV address: an IP or a host name, no port.

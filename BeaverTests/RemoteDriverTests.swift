@@ -492,6 +492,8 @@ final class FakeRemoteDriver: RemoteConnection {
             /// A code that can't be one of this TV's: the driver says so by itself, and the pairing goes on waiting.
             var mistyped: String?
             var pressDelay: Duration = .zero
+            /// The connection drops while a key is held.
+            var losesReleases = false
             /// `close` is something this remote can't do.
             var noClose = false
             /// The TV says it is off already.
@@ -603,6 +605,19 @@ final class FakeRemoteDriver: RemoteConnection {
         let delay = log.script.pressDelay
         if delay > .zero { try await Task.sleep(for: delay) }
         log.record("press \(key.rawValue)")
+    }
+
+    /// Through the drivers' own `KeyHold`: "down OK", "up OK".
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        guard store.load(host) != nil else { throw TVRemoteError.notPaired(host: host, driver: id) }
+        let connecting = log.script.pressDelay
+        if connecting > .zero { try await Task.sleep(for: connecting) }
+        return try await KeyHold.run("the \(key.rawValue) key", for: time) { [log] in
+            log.record("down \(key.rawValue)")
+        } up: { [log] in
+            if log.script.losesReleases { throw TVRemoteError.unreachable(host: "", reason: "gone") }
+            log.record("up \(key.rawValue)")
+        }
     }
 
     func type(_ text: String, replace: Bool) async throws {

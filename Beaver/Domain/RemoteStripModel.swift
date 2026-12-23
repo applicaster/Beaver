@@ -40,10 +40,10 @@ final class RemoteStripModel {
     private var work: Task<Void, Never>?
     @ObservationIgnored private var noteClear: Task<Void, Never>?
     private enum Step {
-        case key(RemoteKey), text(String), enter, power
+        case key(RemoteKey), hold(RemoteKey), text(String), enter, power
         /// What is typed after it is another text, for wherever it leads.
         var endsText: Bool {
-            switch self { case .key(let key): RemoteStrip.endsText(key); case .text: false; case .enter, .power: true }
+            switch self { case .key(let key), .hold(let key): RemoteStrip.endsText(key); case .text: false; case .enter, .power: true }
         }
     }
     /// What waits while something is on its way, in order (D105). Newer text replaces text that still waits.
@@ -56,6 +56,26 @@ final class RemoteStripModel {
     /// see what is missing.
     @ObservationIgnored private var unsure: String?
     @ObservationIgnored private var lastKey: ContinuousClock.Instant?
+    /// The key a finger is on (D109): `wait` ends in its long press, `began` once that is on its way, `clicked` if
+    /// its click came before its up.
+    @ObservationIgnored private var down: (key: RemoteKey, wait: Task<Void, Never>, began: Bool, clicked: Bool)?
+    /// The long press on its way: cancelling it lets go of the key on the TV.
+    @ObservationIgnored private var holding: Task<LongPress, any Error>?
+    /// The long press that just ended: the click its finger makes may still come.
+    @ObservationIgnored private var ended: (key: RemoteKey, until: ContinuousClock.Instant)?
+    @ObservationIgnored private let holds: Holds
+
+    /// D109's times; tests shorten them.
+    struct Holds {
+        /// How long a key is down before it is a long press.
+        var begins = Duration.milliseconds(500)
+        var longest = Duration.seconds(5)
+        /// For a remote that can't end a long press early (`RemoteDriver.endsHolds`): long enough to be one, and no longer
+        /// than a finger that just wanted one.
+        var fixed = Duration.seconds(1)
+        /// How long after a long press its own click still counts as part of it. Both come with one mouse-up.
+        var clickFollows = Duration.milliseconds(250)
+    }
 
     /// Like `remote_pair`'s longest wait: the person walks to the TV.
     static let pairTimeout: Duration = .seconds(50)
@@ -63,10 +83,16 @@ final class RemoteStripModel {
     // ponytail: one pace for every TV; older LGs lose keys sent faster than they redraw, so raise it if a held arrow skips.
     static let repeatPause: Duration = .milliseconds(200)
 
-    init(remotes: TVRemotes, host: String, driver: RemoteDriver) {
+    init(remotes: TVRemotes, host: String, driver: RemoteDriver, holds: Holds = Holds()) {
         self.remotes = remotes
         self.host = host
         self.driver = driver
+        self.holds = holds
+    }
+
+    deinit {
+        down?.wait.cancel()
+        holding?.cancel()
     }
 
     var sending: Bool { work != nil }
@@ -77,6 +103,7 @@ final class RemoteStripModel {
     /// From the key store alone; also the error line's Retry.
     func refresh() async {
         state = await remotes.isPaired(host, driver: driver.id) ? .ready : .unpaired
+        if state != .ready { letGo() }
     }
 
     /// Follows pairings made or dropped elsewhere: the other view of this TV, an agent. Runs until cancelled.
@@ -92,6 +119,63 @@ final class RemoteStripModel {
         // What the TV took stays in its field; the next letters are for wherever the key leads.
         if !kept, RemoteStrip.endsText(key) { text = "" }
         next()
+    }
+
+    // MARK: - A key held down (D109)
+
+    /// A finger went down on `key` (a mouse button on it): held long enough, it is a long press. Its up is `keyUp`; a
+    /// short press stays the caller's to send, with `click`.
+    func keyDown(_ key: RemoteKey) {
+        letGo()
+        ended = nil
+        guard state == .ready, driver.canHold(key) else { return }
+        let wait = Task { [weak self, begins = holds.begins] in
+            try? await Task.sleep(for: begins)
+            if !Task.isCancelled { self?.hold(key) }
+        }
+        down = (key, wait, false, false)
+    }
+
+    /// The finger is off `key`, wherever it was let go. True when its long press had begun, which ends now.
+    @discardableResult
+    func keyUp(_ key: RemoteKey) -> Bool {
+        guard let was = down, was.key == key else { return false }
+        letGo()
+        if was.began, !was.clicked { ended = (key, .now.advanced(by: holds.clickFollows)) }
+        return was.began
+    }
+
+    /// A key's button was activated: one short press, unless this is the click that ends a long press. It comes before
+    /// or after `keyUp`, as SwiftUI likes.
+    func click(_ key: RemoteKey) {
+        if let was = down, was.key == key {
+            letGo()
+            if was.began {
+                // Its `keyUp` is still to come, and says that there was a long press.
+                down = (key, was.wait, true, true)
+                return
+            }
+        } else if let was = ended, was.key == key {
+            ended = nil
+            if .now < was.until { return }
+        }
+        press(key)
+    }
+
+    private func hold(_ key: RemoteKey) {
+        guard state == .ready, down?.key == key, queue.count < Self.mostQueued else { return }
+        queue.append(.hold(key))
+        if !kept, RemoteStrip.endsText(key) { text = "" }
+        next()
+    }
+
+    /// Ends the long press on its way, or the wait for one.
+    private func letGo() {
+        down?.wait.cancel()
+        down = nil
+        queue.removeAll { if case .hold = $0 { true } else { false } }
+        holding?.cancel()
+        holding = nil
     }
 
     /// The text field changed: the TV's field follows, a step at a time, always towards the newest text.
@@ -136,6 +220,17 @@ final class RemoteStripModel {
             if RemoteStrip.endsText(key) { (onTV, unsure, problem) = ("", nil, nil) }
             lastKey = .now
             perform { try await $0.press(key) }
+        case .hold(let key):
+            queue.removeFirst()
+            if RemoteStrip.endsText(key) { (onTV, unsure, problem) = ("", nil, nil) }
+            lastKey = .now
+            down?.began = true
+            // A task of its own, so that letting go ends the key and not what comes after it.
+            let press = Task { [remotes, host, id = driver.id, time = driver.endsHolds ? holds.longest : holds.fixed] in
+                try await remotes.longPress(key, on: host, driver: id, for: time, wait: false)
+            }
+            holding = press
+            run({ try await withTaskCancellationHandler { try await press.value } onCancel: { press.cancel() } })
         case .text(let wanted):
             guard let edit = RemoteStrip.typing(from: onTV, to: wanted) else {
                 queue.removeFirst()
@@ -269,6 +364,7 @@ final class RemoteStripModel {
     /// model takes nothing more. A model drives one TV for its whole life, so its keys can't reach another.
     func stop() {
         queue = []
+        letGo()
         work?.cancel()
         noteClear?.cancel()
         if state == .codeEntry { Task { [remotes, host] in await remotes.cancelPairing(host) } }
@@ -284,39 +380,50 @@ final class RemoteStripModel {
     }
 
     private func run<T: Sendable>(typing: (text: String, onTV: String)? = nil, _ call: @escaping @Sendable () async throws -> T,
-                                  then done: @escaping @MainActor (T) -> Void) {
+                                  then done: @escaping @MainActor (T) -> Void = { _ in }) {
         guard work == nil, state == .ready else { return }
-        work = Task {
-            var sent = false, given = false
-            do {
-                let value = try await call()
-                // Stopped meanwhile: the strip is gone or shows another TV.
-                if !Task.isCancelled {
-                    done(value)
-                    sent = true
-                }
-            } catch let error as TVRemoteError where typing != nil && Self.isAboutText(error) {
-                if let typing, text.isEmpty { (text, onTV, given) = (typing.text, typing.onTV, true) }
-                kept = !text.isEmpty && onTV != text
-                problem = error.localizedDescription
-            } catch TVRemoteError.busy {
-                // An agent's sequence holds the TV: the click is dropped.
-            } catch TVRemoteError.notPaired {
-                // The TV no longer knows the key: pairing again gets past it.
-                state = .unpaired
-            } catch {
-                if !Task.isCancelled { state = Self.failed(error) }
-            }
-            work = nil
-            // Keys that waited for one that didn't go would move the focus somewhere nobody expects.
-            if sent, state == .ready { return next() }
-            // Text typed after a key or Enter that now won't go is no edit of the text before it: nothing to erase.
-            if !given, queue.contains(where: \.endsText) { onTV = "" }
-            if text.isEmpty { kept = false }
-            // A power off the person confirmed meanwhile still goes, but only now: never later, behind another click.
-            queue = state == .ready ? queue.filter { if case .power = $0 { true } else { false } } : []
-            next()
+        // Not kept alive by a call on its way: a model let go ends its long press (`deinit`).
+        work = Task { [weak self] in
+            let result: Result<T, any Error>
+            do { result = .success(try await call()) } catch { result = .failure(error) }
+            self?.finish(result, typing: typing, then: done)
         }
+    }
+
+    /// Still inside `work`: cancelled means stopped meanwhile (the strip is gone or shows another TV).
+    private func finish<T: Sendable>(_ result: Result<T, any Error>, typing: (text: String, onTV: String)?, then done: @MainActor (T) -> Void) {
+        var sent = false, given = false
+        do {
+            let value = try result.get()
+            if !Task.isCancelled {
+                done(value)
+                sent = true
+            }
+        } catch let error as TVRemoteError where typing != nil && Self.isAboutText(error) {
+            if let typing, text.isEmpty { (text, onTV, given) = (typing.text, typing.onTV, true) }
+            kept = !text.isEmpty && onTV != text
+            problem = error.localizedDescription
+        } catch TVRemoteError.busy {
+            // An agent's sequence holds the TV: the click is dropped.
+        } catch TVRemoteError.notPaired {
+            // The TV no longer knows the key: pairing again gets past it.
+            state = .unpaired
+        } catch is CancellationError {
+            // A long press let go of before the TV was reached.
+            if !Task.isCancelled { say("Let go before Beaver reached the TV: nothing was sent") }
+        } catch {
+            if !Task.isCancelled { state = Self.failed(error) }
+        }
+        work = nil
+        holding = nil
+        // Keys that waited for one that didn't go would move the focus somewhere nobody expects.
+        if sent, state == .ready { return next() }
+        // Text typed after a key or Enter that now won't go is no edit of the text before it: nothing to erase.
+        if !given, queue.contains(where: \.endsText) { onTV = "" }
+        if text.isEmpty { kept = false }
+        // A power off the person confirmed meanwhile still goes, but only now: never later, behind another click.
+        queue = state == .ready ? queue.filter { if case .power = $0 { true } else { false } } : []
+        next()
     }
 
     private static func isAboutText(_ error: TVRemoteError) -> Bool {

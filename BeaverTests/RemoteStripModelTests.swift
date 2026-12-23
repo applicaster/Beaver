@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import BeaverCore
 
@@ -98,6 +99,203 @@ struct RemoteStripModelTests {
         try await idle(model)
         #expect(a.presses == ["press DOWN"])
     }
+
+    // MARK: - A key held down (D109)
+
+    /// Long presses that only letting go ends in time: the key's down is followed by its up long before the minute.
+    private static let minute = KeyHold.Limits(shortest: .zero, longest: .seconds(60))
+    private static let quick = RemoteStripModel.Holds(begins: .milliseconds(20), longest: .seconds(60), clickFollows: .seconds(60))
+
+    private func holder(_ holds: RemoteStripModel.Holds = quick, _ change: (inout RemoteDriver) -> Void = { _ in }) async -> RemoteStripModel {
+        var driver = a.driver
+        change(&driver)
+        let model = RemoteStripModel(remotes: remotes, host: a.host, driver: driver, holds: holds)
+        await model.refresh()
+        return model
+    }
+
+    /// What reached the TV: "down OK", "up OK", "press OK".
+    private var sent: [String] { a.log.calls.filter { $0.contains(" ") } }
+
+    private func until(_ what: [String]) async throws {
+        for _ in 0..<1000 where sent != what { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sent == what)
+    }
+
+    @Test("Held and let go: one long press, and its click sends nothing, whichever of the two comes first", arguments: [true, false])
+    func longPressSwallowsItsClick(_ clickFirst: Bool) async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            let model = await holder()
+            model.keyDown(.ok)
+            try await until(["down OK"])
+            if clickFirst { model.click(.ok) }
+            #expect(model.keyUp(.ok))
+            if !clickFirst { model.click(.ok) }
+            try await until(["down OK", "up OK"])
+            // Idle: a short press wrongly sent would be in by now.
+            try await idle(model)
+            #expect(sent == ["down OK", "up OK"])
+            // The memory of it is used up, or ends with the next key down: the next activation is its own.
+            if clickFirst { model.click(.ok) } else {
+                model.keyDown(.ok)
+                #expect(!model.keyUp(.ok))
+                model.click(.ok)
+            }
+            try await until(["down OK", "up OK", "press OK"])
+            #expect(model.state == .ready)
+        }
+    }
+
+    @Test("Let go before the half second: one short press and no long one, in either order", arguments: [true, false])
+    func shortPressStaysShort(_ clickFirst: Bool) async throws {
+        let model = await holder(.init(begins: .milliseconds(150)))
+        model.keyDown(.ok)
+        if clickFirst { model.click(.ok) }
+        #expect(!model.keyUp(.ok))
+        if !clickFirst { model.click(.ok) }
+        try await idle(model)
+        // Past when the long press would have begun.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(sent == ["press OK"])
+    }
+
+    @Test("Let go outside the button: no click comes, and a later one isn't taken for it")
+    func releasedOutside() async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            var holds = Self.quick
+            holds.clickFollows = .zero
+            let model = await holder(holds)
+            model.keyDown(.ok)
+            try await until(["down OK"])
+            #expect(model.keyUp(.ok))
+            try await until(["down OK", "up OK"])
+            model.click(.ok)
+            try await until(["down OK", "up OK", "press OK"])
+        }
+    }
+
+    @Test("Never let go: the longest time ends it, and the up that comes at last still says it was a long press")
+    func longestTimeEndsIt() async throws {
+        try await KeyHold.$limits.withValue(.init(shortest: .zero, longest: .milliseconds(50))) {
+            let model = await holder()
+            model.keyDown(.ok)
+            try await until(["down OK", "up OK"])
+            try await idle(model)
+            #expect(model.keyUp(.ok))
+            model.click(.ok)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(sent == ["down OK", "up OK"])
+        }
+    }
+
+    enum End: CaseIterable { case stopped, unpaired, released, anotherKey }
+
+    @Test("The view gone, the TV unpaired, the model released, another key down: each lets go of the key", arguments: End.allCases)
+    func otherEnds(_ end: End) async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            var model: RemoteStripModel? = await holder()
+            weak let released = model
+            model?.keyDown(.ok)
+            try await until(["down OK"])
+            switch end {
+            case .stopped: model?.stop()
+            case .unpaired:
+                keys.remove(a.host)
+                await model?.refresh()
+                #expect(model?.state == .unpaired)
+            case .released:
+                model = nil
+                #expect(released == nil)
+            case .anotherKey: model?.keyDown(.left)
+            }
+            try await until(["down OK", "up OK"])
+            model?.stop()
+        }
+    }
+
+    @Test("Stopped or unpaired in the half second: no long press begins")
+    func neverBegins() async throws {
+        let first = await holder(.init(begins: .milliseconds(100)))
+        first.keyDown(.ok)
+        first.stop()
+        let second = await holder(.init(begins: .milliseconds(100)))
+        second.keyDown(.ok)
+        keys.remove(a.host)
+        await second.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(sent.isEmpty)
+    }
+
+    @Test("Behind another key a long press waits its turn; let go meanwhile, it is a click. A key pressed during one comes after it")
+    func holdsAndTheQueue() async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            a.log.update { $0.pressDelay = .milliseconds(300) }
+            let model = await holder()
+            model.press(.down)
+            model.keyDown(.ok)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(!model.keyUp(.ok))
+            model.click(.ok)
+            try await until(["press DOWN", "press OK"])
+            try await idle(model)
+            model.keyDown(.ok)
+            try await until(["press DOWN", "press OK", "down OK"])
+            model.press(.right)
+            model.keyUp(.ok)
+            try await until(["press DOWN", "press OK", "down OK", "up OK", "press RIGHT"])
+        }
+    }
+
+    @Test("Let go before the TV was reached: nothing is sent, and the note says so")
+    func letGoTooSoon() async throws {
+        a.log.update { $0.pressDelay = .seconds(60) }
+        let model = await holder()
+        model.keyDown(.ok)
+        for _ in 0..<500 where !model.sending { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.keyUp(.ok))
+        try await idle(model)
+        #expect(sent.isEmpty && model.state == .ready)
+        #expect(model.note?.contains("nothing was sent") == true)
+    }
+
+    @Test("A release that didn't go out is said, and the next key works")
+    func lostRelease() async throws {
+        try await KeyHold.$limits.withValue(Self.minute) {
+            a.log.update { $0.losesReleases = true }
+            let model = await holder()
+            model.keyDown(.ok)
+            try await until(["down OK"])
+            model.keyUp(.ok)
+            try await idle(model)
+            guard case .error(let text, .retry)? = model.state else { Issue.record("\(String(describing: model.state))"); return }
+            #expect(text.contains("may still be down"))
+            await model.refresh()
+            model.keyDown(.ok)
+            model.keyUp(.ok)
+            model.click(.ok)
+            try await until(["down OK", "press OK"])
+        }
+    }
+
+    @Test("A key the remote can't hold stays a click, however long it is down; a remote that can't end one gets a short time")
+    func whatCannotBeHeld() async throws {
+        let model = await holder { $0.unheldKeys = [.play] }
+        model.keyDown(.play)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!model.keyUp(.play))
+        model.click(.play)
+        try await until(["press PLAY"])
+
+        let asked = Mutex<[Duration]>([])
+        try await KeyHold.$limits.withValue(.init(wait: { time in asked.withLock { $0.append(time) } })) {
+            let timed = await holder { $0.endsHolds = false }
+            timed.keyDown(.ok)
+            try await until(["press PLAY", "down OK", "up OK"])
+        }
+        #expect(asked.withLock { $0 } == [.seconds(1)])
+    }
+
+    // MARK: - Text
 
     @Test("Text goes out as typed: letters typed meanwhile go together, an erased one is erased, Enter comes last")
     func typing() async throws {

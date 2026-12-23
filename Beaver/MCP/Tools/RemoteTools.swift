@@ -352,10 +352,11 @@ enum RemoteTools {
     static let press: MCPTool = MCPTool(
         name: "remote_press",
         title: "Press TV remote keys",
-        description: "Use to press remote keys on a TV, one after another, like its remote: move the focus, select, go back, play or pause. Beaver can't see whether the app got a key (the TV acknowledges none): check with the logs it returns (collectLogsMs) or remote_screenshot. HOME and EXIT leave the app, and so does INPUT, the TV's next source: keys after it go to whatever is on screen then. Turning the TV off is remote_power, not a key. Keys: UP DOWN LEFT RIGHT OK BACK HOME MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD RED GREEN YELLOW BLUE 0-9 VOLUMEUP VOLUMEDOWN MUTE CHANNELUP CHANNELDOWN INPUT (ENTER and SELECT are OK, RETURN is BACK); remote_status lists the ones a TV has. The TV must be paired once (remote_pair).",
+        description: "Use to press remote keys on a TV, one after another, like its remote: move the focus, select, go back, play or pause. Beaver can't see whether the app got a key (the TV acknowledges none): check with the logs it returns (collectLogsMs) or remote_screenshot. holdMs holds one key down instead, a long press: apps open menus, seek or reorder with it. HOME and EXIT leave the app, and so does INPUT, the TV's next source: keys after it go to whatever is on screen then. Turning the TV off is remote_power, not a key. Keys: UP DOWN LEFT RIGHT OK BACK HOME MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD RED GREEN YELLOW BLUE 0-9 VOLUMEUP VOLUMEDOWN MUTE CHANNELUP CHANNELDOWN INPUT (ENTER and SELECT are OK, RETURN is BACK); remote_status lists the ones a TV has. The TV must be paired once (remote_pair).",
         kind: .change,
         inputSchema: ToolSchema.object([
             "keys": ToolSchema.strings("The keys in order, e.g. [\"DOWN\", \"DOWN\", \"OK\"]; one string with spaces works too. At most 30."),
+            "holdMs": ToolSchema.integer("Hold the key down this long, 500 to 5000: a long press, with exactly one key. Needs `hold` among the TV's capabilities (remote_status). An Android TV over ADB before Android 15 picks the length itself, and the result says so."),
             "delayMs": ToolSchema.integer("Pause between keys. Default 500, 100 to 3000: keys sent back to back get lost on older TVs."),
             "collectLogsMs": ToolSchema.integer("With an app session on the TV, also collect the events logged for this long after the last key. Default 0, max 30000. The keys' pauses plus this: at most 45000."),
             "filter": ToolSchema.filter,
@@ -386,6 +387,9 @@ enum RemoteTools {
             return key
         }
         let sent = keys.map(\.rawValue)
+        let hold = try holdMillis(args, sent)
+        // The call as it was, for the examples that repeat it.
+        let call = "keys: \(list(sent))" + (hold.map { ", holdMs: \($0)" } ?? "")
         let delay = min(3_000, max(100, try args.int("delayMs") ?? 500))
         let collect = min(CommandTools.maxCollectMillis, max(0, try args.int("collectLogsMs") ?? 0))
         let millis = (keys.count - 1) * delay + collect
@@ -395,7 +399,7 @@ enum RemoteTools {
                 + "or shorten delayMs or collectLogsMs. Example: remote_press(keys: \(list(sent.prefix(keys.count / 2))), delayMs: \(delay)).")
         }
         let limit = try args.limit(default: 100, max: 500)
-        let target = try await target(args, ctx, tool: "remote_press", rest: "keys: \(list(sent))")
+        let target = try await target(args, ctx, tool: "remote_press", rest: call)
         let host = target.host
         // The whole sequence or none of it: a key this kind of remote lacks is refused before the first goes out.
         if let driver = target.driver, case let missing = keys.filter({ !driver.keys.contains($0) }), !missing.isEmpty {
@@ -409,13 +413,18 @@ enum RemoteTools {
         if let session = target.session, collect > 0 { filter = try await ctx.resolveFilter(args, sessionId: session.id) }
 
         // All keys inside one hold of the TV: a click in Beaver can't land between them.
-        let before: Int64?
+        let before: Int64?, held: LongPress?
         // The logs to collect come out of the keys' time; getting ready has its own budget (`withRemote`).
         let stopAfter = sequenceLimit - .milliseconds(collect)
         do {
-            before = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
+            (before, held) = try await ctx.remotes.withRemote(host, driver: target.driver?.id) { remote in
                 // Read once the TV is held, right before the first key: earlier events weren't caused by the keys.
                 let before = try await latestEventId(target, ctx)
+                if let hold {
+                    do { return (before, try await remote.longPress(keys[0], for: .milliseconds(hold))) } catch {
+                        throw PressFailed(sent: 0, error: error)
+                    }
+                }
                 var first: ContinuousClock.Instant?
                 for (i, key) in keys.enumerated() {
                     do {
@@ -429,7 +438,7 @@ enum RemoteTools {
                         throw PressFailed(sent: i, error: error)
                     }
                 }
-                return before
+                return (before, nil)
             }
         } catch let failure as PressFailed where failure.sent > 0 || isUnconfirmed(failure.error) {
             let rest = Array(sent[failure.sent...])
@@ -447,12 +456,23 @@ enum RemoteTools {
                         + example("remote_press", host, "keys: \(list(rest))")) + ".")
         } catch {
             throw toolError((error as? PressFailed)?.error ?? error, host: host,
-                            retry: example("remote_press", host, "keys: \(list(sent))"), lead: "Nothing was sent: ", target: target)
+                            retry: example("remote_press", host, call), lead: "Nothing was sent: ", target: target)
         }
 
-        var summary = "Sent \(sent.joined(separator: ", ")) to \(target.label)"
-        var body = ""
         var structured: [String: JSON] = ["sent": .array(sent.map(JSON.string)), "host": .string(host), "delayMs": JSON(delay)]
+        var summary: String
+        switch held {
+        case .held(let time)?:
+            let millis = min(hold ?? 0, Int(time / .milliseconds(1)))
+            summary = "Held \(sent[0]) for \(millis) ms on \(target.label)"
+            structured["heldMs"] = JSON(millis)
+        case .timedByTV(let system)?:
+            summary = "Sent a long press of \(sent[0]) to \(target.label). The TV picked its length, not holdMs: it runs \(system), "
+                + "and only Android 15 and newer take a time"
+            structured["timedByTV"] = .string(system)
+        case nil: summary = "Sent \(sent.joined(separator: ", ")) to \(target.label)"
+        }
+        var body = ""
         var next = target.can(.screenshot)
             ? [example("remote_screenshot", host) + " to see whether they landed: the TV acknowledges no key"] : []
         var sessionId = target.session?.id
@@ -481,6 +501,19 @@ enum RemoteTools {
         }
         return ToolResult(summary: summary + (summary.hasSuffix(".") ? "" : "."), body: body, structured: .object(structured),
                           next: next, sessionId: sessionId)
+    }
+
+    /// `holdMs`, refused before anything is sent when it can't be a long press of one key.
+    private static func holdMillis(_ args: ToolArguments, _ keys: [String]) throws -> Int? {
+        guard args["holdMs"] != nil else { return nil }
+        let example = "Nothing was sent. Example: remote_press(keys: [\"\(keys[0])\"], holdMs: 1000)."
+        guard let millis = try? args.int("holdMs"), (500...5_000).contains(millis) else {
+            throw ToolError("holdMs is how long to hold the key: a whole number from 500 to 5000. \(example)")
+        }
+        guard keys.count == 1 else {
+            throw ToolError("holdMs holds exactly one key, and this call has \(keys.count). Send the others in calls of their own. \(example)")
+        }
+        return millis
     }
 
     /// A key that didn't go out, after `sent` that did.
@@ -977,7 +1010,7 @@ enum RemoteTools {
             // The second call again: without a code the TV would drop this pairing and show a new one.
             return ToolError("\(lead)\(error.localizedDescription) Example: "
                 + "\(example("remote_pair", host, "code: \"<the 6 characters>\", driver: \"\(driver)\"")).")
-        case .unconfirmed:
+        case .unconfirmed, .mayBeDown:
             return ToolError("\(error.localizedDescription) Example: \(check ?? Self.check(target)).")
         case .unsupported:
             let status = example("remote_status", host)

@@ -14,7 +14,7 @@ import Foundation
 import Network
 
 actor GoogleTVRemote: RemoteConnection {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power]
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .power, .hold]
     /// The ADB driver's: both send Android's keycodes.
     nonisolated let keys: [RemoteKey] = RemoteKey.allCases.filter { $0 != .exit }
 
@@ -104,6 +104,28 @@ actor GoogleTVRemote: RemoteConnection {
             throw TVRemoteError.unsupported(what: "Android has no \(key.rawValue) key", instead: "Press BACK, or HOME to leave the app")
         }
         try await act("the \(key.rawValue) key", .key) { try await $0.press([code]) }
+    }
+
+    /// Both halves on one connection: an END_LONG on another would end nothing.
+    func longPress(_ key: RemoteKey, for time: Duration) async throws -> LongPress {
+        guard let code = AndroidRemote.keyCode(key) else {
+            throw TVRemoteError.unsupported(what: "Android has no \(key.rawValue) key", instead: "Press BACK, or HOME to leave the app")
+        }
+        let what = "the \(key.rawValue) key", settle = setup.settle
+        let session = try await session(for: what, .key)
+        do {
+            return try await KeyHold.run(what, for: time) {
+                do { try await session.press([code], .startLong) } catch { throw TVRemoteError.unconfirmed(what: what) }
+            } up: {
+                try await session.press([code], .endLong)
+                // A socket the TV has closed takes a write all the same; the close shows a moment later.
+                try? await Task.sleep(for: settle)
+                guard await session.isOpen else { throw GoogleTVLink.Failure.closed }
+            }
+        } catch let error as TVRemoteError {
+            await closeSession()
+            throw error
+        }
     }
 
     // ponytail: a TV whose service ignores the sleep key stays on, and nothing says so; KEYCODE_POWER while it says it is
@@ -361,6 +383,17 @@ actor GoogleTVRemote: RemoteConnection {
     @discardableResult
     private func act<T: Sendable>(_ what: String, _ needs: GoogleTVWire.Features,
                                   _ send: (GoogleTVSession) async throws -> T) async throws -> T {
+        let session = try await session(for: what, needs)
+        do {
+            return try await send(session)
+        } catch {
+            await closeSession()
+            throw TVRemoteError.unconfirmed(what: what)
+        }
+    }
+
+    /// A connection that is ready, to a TV that takes what `what` needs.
+    private func session(for what: String, _ needs: GoogleTVWire.Features) async throws -> GoogleTVSession {
         let session = try await ensureConnected(by: readyDeadline())
         let missing = needs.subtracting(await session.features)
         guard missing.isEmpty else {
@@ -369,12 +402,7 @@ actor GoogleTVRemote: RemoteConnection {
             throw TVRemoteError.refused(what: what, text: "its remote service takes no \(kind) from Beaver. Clearing the storage of the "
                 + "TV's system app Android TV Remote Service may help; then pair again")
         }
-        do {
-            return try await send(session)
-        } catch {
-            await closeSession()
-            throw TVRemoteError.unconfirmed(what: what)
-        }
+        return session
     }
 
     private func closeSession() async {
@@ -409,7 +437,7 @@ extension RemoteDriver {
     static func googleTV(_ setup: GoogleTVRemote.Setup = GoogleTVRemote.Setup()) -> RemoteDriver {
         RemoteDriver(
             id: GoogleTVRemote.id, name: "Google TV", platforms: ["android_tv"], pairing: .code,
-            capabilities: [.keys, .text, .apps, .power], keys: RemoteKey.allCases.filter { $0 != .exit },
+            capabilities: [.keys, .text, .apps, .power, .hold], keys: RemoteKey.allCases.filter { $0 != .exit },
             yieldsTo: [AndroidRemote.id],
             texts: Texts(noRemote: "nothing answers like a Google TV's remote service on ports 6467 and 6466",
                          check: "that the TV is awake and runs Android TV or Google TV (nothing has to be turned on in its "

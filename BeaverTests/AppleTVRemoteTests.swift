@@ -494,7 +494,7 @@ struct AppleTVRemoteTests {
 
         let status = try await call("remote_status", ["host": host])
         #expect(status["isError"] == false, "\(text(status))")
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "power", "hold"])
         #expect(status["structuredContent"]?["foregroundApp"] == .null)
 
         let pressed = try await call("remote_press", ["host": host, "keys": ["OK", "BACK"]])

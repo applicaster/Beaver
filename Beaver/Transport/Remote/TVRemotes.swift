@@ -415,6 +415,12 @@ public actor TVRemotes {
         }
     }
 
+    /// Holds a key down (D109), and the TV with it: another call waits until the key is up. Cancelling lets go of the key.
+    public func longPress(_ key: RemoteKey, on host: String, driver: String? = nil, for time: Duration,
+                          wait: Bool = true) async throws -> LongPress {
+        try await withRemote(host, driver: driver, wait: wait) { try await $0.longPress(key, for: time) }
+    }
+
     /// Turns the TV off (D108) and lets go of it at once: a kept connection would be the first thing to fail. False: the
     /// TV said it is off already, so nothing was sent. A TV that hangs up or falls silent once it was told is told all
     /// the same: that is what turning off looks like.

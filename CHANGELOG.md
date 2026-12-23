@@ -33,6 +33,15 @@ does the same for a manual release.
   the TV's own remote does. Agents get `INPUT` among `remote_press`'s keys
   and a tool of its own for power, `remote_power(action: "off")`, marked
   destructive, so their app can ask you first.
+- **Hold a key of the TV remote.** Keep the mouse button down on a key for
+  half a second, in the TV Remote window or the strip, and the TV gets a
+  long press until you let go (5 seconds at most): the context menu on OK,
+  seeking on an arrow. A click is a short press, as before. It works on
+  Samsung, Android TV, Google TV and Apple TV (not its play keys); an LG
+  TV's remote can't hold a key. With Network debugging the TV gets one
+  second, or on Android 14 and older a length it picks itself.
+  - Agents use `remote_press(keys: ["OK"], holdMs: 1000)`, 500 to 5000 ms
+    with one key, where `remote_status` lists `hold`.
 - **Agents call a TV by its name:** `host: "Living room"` works in every
   `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
   saves, moves and forgets TVs.

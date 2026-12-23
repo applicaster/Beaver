@@ -221,7 +221,15 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    nothing shows on its screen. **Pair…**, then as in 20. A TV paired
    before is already on the list. Click ▼ quickly five times: the TV moves
    five steps, one after another. Hold ↓ on the Mac's keyboard: the focus
-   moves until you let go. Without touching the mouse, open the TV's
+   moves until you let go. On any TV but an LG (Beaver 4.29.0 or later):
+   keep the mouse button down on OK for a second, over something that has a
+   long-press menu in the TV's app: the menu opens once, and letting go
+   doesn't press OK again. Keep it down on ► in a player that seeks on a
+   held arrow: it stops when you let go, after 5 seconds at most. A click
+   is still one short press. On an LG TV,
+   and on an Apple TV's play keys, a button held down is a click when you
+   let go; over ADB a hold lasts a second or what the TV picks, whenever
+   you let go. Without touching the mouse, open the TV's
    search with the arrows and Return, type a word, erase a letter with ⌫,
    press ↓ to go to the results. With no keyboard open, an
    Apple TV refuses the text, and so does a Samsung TV once Beaver saw its
@@ -287,7 +295,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
 | `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Android TV / Google TV with no debugging on, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and every TV on Beaver's list (saved or paired), with its `name` and `model`. Never pairs |
 | `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote; `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
-| `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key. `INPUT` is the TV's next source (not on an Apple TV). `POWER` isn't a key: `remote_power` |
+| `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000), or hold one key with `holdMs` (500–5000: a long press; not on an LG TV); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key. `INPUT` is the TV's next source (not on an Apple TV). `POWER` isn't a key: `remote_power` |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, a `googletv` TV inserts at the cursor, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV and a `googletv` TV only launch; `googletv` takes a link too); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
 | `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV (`androidtv`); a Samsung TV, an Apple TV and a `googletv` TV answer what to use instead |
@@ -534,11 +542,11 @@ going back means pairing again. A Fire TV has only `androidtv`.
 
 | TV (`driver`) | before pairing | pairing | its remote can't |
 |---|---|---|---|
-| LG webOS (`lg`) | nothing | Accept on the TV's prompt | — |
+| LG webOS (`lg`) | nothing | Accept on the TV's prompt | hold a key |
 | Samsung Tizen, 2018 or newer (`samsung`) | the TV on (not in standby), on the Mac's subnet | Allow on the TV's prompt | take a screenshot; say which app is in front; list apps (2020 and newer); add to a field's text it hasn't seen |
-| Android TV, Fire TV (`androidtv`) | Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging) | "Allow USB debugging?" with **Always allow from this computer** ticked | press EXIT; type anything but printable ASCII; give app titles (ids only) |
+| Android TV, Fire TV (`androidtv`) | Developer options → Network debugging (Fire TV: Settings → My Fire TV → Developer options → ADB debugging) | "Allow USB debugging?" with **Always allow from this computer** ticked | press EXIT; type anything but printable ASCII; give app titles (ids only); hold a key for a given time before Android 15, or end a hold early |
 | Android TV, Google TV with no debugging on (`googletv`) | nothing: it is the remote the Google TV phone app uses (ports 6466 and 6467) | a 6-character code the TV shows (0-9 and A-F), in two calls | take a screenshot; list apps; close an app; press EXIT |
-| Apple TV (`appletv`) | an Apple TV on the Mac's network, or a booted tvOS simulator on this Mac | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; keys a Siri Remote lacks; a simulator doesn't list its apps either |
+| Apple TV (`appletv`) | an Apple TV on the Mac's network, or a booted tvOS simulator on this Mac | a 4-digit code the TV shows, in two calls | close an app; take a screenshot; say which app is in front; press Enter; hold PLAY, PAUSE, REWIND or FAST_FORWARD; keys a Siri Remote lacks; a simulator doesn't list its apps either |
 
 What a TV's remote can't do answers "unsupported" with what to use instead:
 don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
@@ -586,6 +594,18 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    connecting, or a screenshot). A call whose client dropped stops between
    keys: the keys already sent stay sent, so after a dropped call check the
    screen before repeating anything.
+   **A long press** (Beaver 4.29.0 or later): `remote_press(host:
+   "192.168.1.68", keys: ["OK"], holdMs: 1000)` holds the key for that long,
+   500 to 5000 ms, with exactly one key per call. Use it for what an app
+   does on a long OK or a held arrow (a context menu, seeking); short
+   presses in a row are not the same to an app. It works where
+   `remote_status` lists `hold` among the `capabilities`: not on an LG TV,
+   and not with an Apple TV's play keys. Over ADB the time counts on
+   Android 15 and newer; an older one gets a long press whose length it
+   picks itself, and the result says so. Beaver always lets go of the key,
+   also when the call is cancelled. "May still be down" means the TV went
+   away in the middle: look at the TV, a short press of the same key may
+   release it.
 4. `remote_type(host: "192.168.1.68", text: "news", submit: true)` — into the
    field the TV's on-screen keyboard is open for (focus it first with
    `remote_press`; a focused field in a Zapp app opens the TV's keyboard).

@@ -50,6 +50,10 @@ public struct RemoteDriver: Sendable {
     public var knowsForegroundApp = true
     /// Whether `enter()` can work: `remote_type` refuses `submit` and the strip shows no Enter without it.
     public var hasEnter = true
+    /// Keys it has and can't hold, though it holds others (D109).
+    public var unheldKeys: Set<RemoteKey> = []
+    /// Whether letting go ends a long press. Without it the whole length goes out with the press (D109).
+    public var endsHolds = true
     /// Whether this kind of remote drives a simulator on this Mac, whose `host` is its UDID (D106). No other driver
     /// is ever pointed at one.
     public var drivesSimulators = false
@@ -58,6 +62,10 @@ public struct RemoteDriver: Sendable {
     public let texts: Texts
     /// A remote for one TV. The key store it gets shows it only this driver's credential.
     let make: @Sendable (_ host: String, _ keys: any RemoteKeyStore, _ timing: Timing) -> any RemoteConnection
+
+    public func canHold(_ key: RemoteKey) -> Bool {
+        capabilities.contains(.hold) && keys.contains(key) && !unheldKeys.contains(key)
+    }
 
     /// Every kind of TV Beaver drives.
     public static let all: [RemoteDriver] = [.lg(), .samsung(), .androidTV(), .googleTV(), .appleTV()]

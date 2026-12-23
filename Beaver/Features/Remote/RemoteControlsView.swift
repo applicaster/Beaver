@@ -154,10 +154,8 @@ struct RemoteControlsView: View {
             key(.down, "chevron.down", "Down", model)
             key(.right, "chevron.right", "Right", model)
             if model.driver.keys.contains(.ok) {
-                Button { model.press(.ok) } label: {
-                    Text("OK").font(.caption.weight(.semibold)).frame(minWidth: 24, minHeight: 22)
-                }
-                .buttonStyle(.borderless).help("OK").accessibilityLabel("OK")
+                keyButton(.ok) { Text("OK").font(.caption.weight(.semibold)).frame(minWidth: 24, minHeight: 22) }
+                    .help("OK").accessibilityLabel("OK")
             }
             key(.back, "arrow.uturn.backward", "Back", model)
             key(.home, "house", "Home (leaves the app)", model)
@@ -209,7 +207,23 @@ struct RemoteControlsView: View {
     /// A key the driver's remote lacks isn't shown.
     @ViewBuilder
     private func key(_ key: RemoteKey, _ symbol: String, _ help: String, _ model: RemoteStripModel) -> some View {
-        if model.driver.keys.contains(key) { button(symbol, help, false) { model.press(key) } }
+        if model.driver.keys.contains(key) {
+            keyButton(key) { Image(systemName: symbol).frame(width: 22, height: 22) }.help(help).accessibilityLabel(help)
+        }
+    }
+
+    /// Every key of the TV is one of these: a click is a short press, and a mouse button kept down is a long one where the
+    /// TV can hold the key (D109). Elsewhere it is the system's own button.
+    @ViewBuilder
+    private func keyButton(_ key: RemoteKey, @ViewBuilder label: () -> some View) -> some View {
+        let button = Button { model.click(key) } label: { label() }
+        if model.driver.canHold(key) {
+            button.buttonStyle(HeldKeyStyle(model: model, key: key, bordered: layout == .window))
+        } else if layout == .strip {
+            button.buttonStyle(.borderless)
+        } else {
+            button
+        }
     }
 
     private func button(_ symbol: String, _ help: String, _ busy: Bool, action: @escaping () -> Void) -> some View {
@@ -231,7 +245,7 @@ struct RemoteControlsView: View {
                     GridRow { gap; big(.up, "chevron.up", "Up"); gap }
                     GridRow {
                         big(.left, "chevron.left", "Left")
-                        Button { model.press(.ok) } label: { Text("OK").fontWeight(.semibold).frame(width: 44, height: 36) }.help("OK")
+                        keyButton(.ok) { Text("OK").fontWeight(.semibold).frame(width: 44, height: 36) }.help("OK")
                         big(.right, "chevron.right", "Right")
                     }
                     GridRow { gap; big(.down, "chevron.down", "Down"); gap }
@@ -314,7 +328,7 @@ struct RemoteControlsView: View {
     @ViewBuilder
     private func big(_ key: RemoteKey, _ symbol: String, _ help: String) -> some View {
         if has(key) {
-            Button { model.press(key) } label: { Image(systemName: symbol).frame(width: 44, height: 36) }
+            keyButton(key) { Image(systemName: symbol).frame(width: 44, height: 36) }
                 .help(help).accessibilityLabel(help)
         }
     }
@@ -322,21 +336,63 @@ struct RemoteControlsView: View {
     @ViewBuilder
     private func word(_ key: RemoteKey, _ title: String, help: String? = nil) -> some View {
         if has(key) {
-            Button { model.press(key) } label: { Text(title).frame(width: 44, height: 24) }.help(help ?? title)
+            keyButton(key) { Text(title).frame(width: 44, height: 24) }.help(help ?? title)
         }
     }
 
     @ViewBuilder
     private func digit(_ key: RemoteKey) -> some View {
-        if has(key) { Button { model.press(key) } label: { Text(key.rawValue).monospacedDigit().frame(width: 28) } }
+        if has(key) { keyButton(key) { Text(key.rawValue).monospacedDigit().frame(width: 28) } }
     }
 
     @ViewBuilder
     private func color(_ key: RemoteKey, _ color: Color, _ name: String) -> some View {
         if has(key) {
-            Button { model.press(key) } label: { Circle().fill(color).frame(width: 12, height: 12).frame(width: 28) }
+            keyButton(key) { Circle().fill(color).frame(width: 12, height: 12).frame(width: 28) }
                 .help(name).accessibilityLabel(name)
         }
+    }
+}
+
+/// Tells the model when the mouse goes down on a key and when it is off it (D109). Only a `ButtonStyle` of our own sees
+/// that: the system's say nothing, so this one is drawn to look like `.bordered` and `.borderless`.
+private struct HeldKeyStyle: ButtonStyle {
+    let model: RemoteStripModel
+    let key: RemoteKey
+    let bordered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, bordered: bordered)
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { model.keyDown(key) } else { model.keyUp(key) }
+            }
+            // A button that goes away under the mouse (the strip lays out anew, the view closes) never says it came up.
+            .onDisappear { model.keyUp(key) }
+    }
+
+    private struct Face: View {
+        let configuration: Configuration
+        let bordered: Bool
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            if bordered {
+                HStack(spacing: 0) { side; configuration.label.padding(.vertical, 4); side }
+                    .foregroundStyle(Color(nsColor: enabled ? .controlTextColor : .disabledControlTextColor))
+                    .background(Color(nsColor: .systemFill).opacity(configuration.isPressed ? 1 : 0), in: shape)
+                    .background(Color(nsColor: .secondarySystemFill).opacity(enabled ? 1 : 0.5), in: shape)
+                    .contentShape(shape)
+            } else {
+                configuration.label
+                    .foregroundStyle(configuration.isPressed ? .primary : .secondary)
+                    .opacity(enabled ? 1 : 0.5)
+                    .contentShape(.rect)
+            }
+        }
+
+        private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 6) }
+        /// The system's side padding gives way in a row that is short of room.
+        private var side: some View { Color.clear.frame(minWidth: 4, idealWidth: 12, maxWidth: 12).frame(height: 0) }
     }
 }
 

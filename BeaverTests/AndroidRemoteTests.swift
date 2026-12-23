@@ -971,7 +971,7 @@ struct AndroidRemoteTests {
         #expect(status["structuredContent"]?["foregroundApp"] == "com.applicaster.companion")
         #expect(status["structuredContent"]?["osVersion"] == "Android 11")
         #expect(status["structuredContent"]?["keys"] == .array(RemoteKey.names.filter { $0 != "EXIT" }.map(JSON.string)))
-        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "screenshot", "power"])
+        #expect(status["structuredContent"]?["capabilities"] == ["keys", "text", "apps", "screenshot", "power", "hold"])
 
         let pressed = try await call("remote_press", ["host": "127.0.0.1", "keys": ["DOWN", "OK"], "delayMs": 100])
         #expect(pressed["isError"] == false)
