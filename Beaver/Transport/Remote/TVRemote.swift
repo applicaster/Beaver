@@ -64,7 +64,7 @@ public struct RemoteInfo: Sendable, Equatable {
     }
 
     /// How results name the TV: "OLED55C1 at 192.168.1.68", else its kind's name ("LG TV at …"), else "TV at …".
-    public var label: String { "\(model ?? RemoteDriver.known(driver)?.name ?? "TV") at \(host)" }
+    public var label: String { "\(model.map(AppleTVRemote.product) ?? RemoteDriver.known(driver)?.name ?? "TV") at \(host)" }
 }
 
 public struct RemoteImage: Sendable, Equatable {
@@ -129,6 +129,10 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
     /// A name that can't be told from an address, or too long.
     case badName(String)
 
+    private static let launchWords = "the launch of "
+    /// `what` of an app's launch: a refused one gets advice of its own.
+    static func launch(of appId: String) -> String { launchWords + appId }
+
     public var errorDescription: String? {
         switch self {
         case .badHost(let text):
@@ -151,6 +155,9 @@ public enum TVRemoteError: Error, Equatable, LocalizedError {
             "The TV at \(host) shows a different certificate than when it was paired, so Beaver sent it nothing. "
                 + "If the TV was reset or replaced, pair it again; otherwise check that this address is still your TV."
         // Capped here, not where the TV's text arrives: the driver scrubs typed text out of it first.
+        case .refused(let what, let text) where what.hasPrefix(Self.launchWords):
+            "The TV refused \(what): \(TVText.clean(text)). Open the app with the TV's own remote; "
+                + "if it doesn't open there either, reinstall it."
         case .refused(let what, let text):
             "The TV refused \(what): \(TVText.clean(text)). Check that the TV is on and showing what this needs."
         case .noAnswer(let what):

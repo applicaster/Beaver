@@ -293,7 +293,7 @@ actor SamsungRemote: RemoteConnection {
         }
     }
 
-    func launch(_ appId: String) async throws { try await appCall("POST", appId, what: "the launch of \(appId)") }
+    func launch(_ appId: String) async throws { try await appCall("POST", appId, what: TVRemoteError.launch(of: appId)) }
 
     func close(_ appId: String) async throws { try await appCall("DELETE", appId, what: "the close of \(appId)") }
 

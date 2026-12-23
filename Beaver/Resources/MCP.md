@@ -676,7 +676,9 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    app's own `app` toolbox restarts it. A `googletv` TV only launches: a
    package id, or a link (`https://…`); a package that isn't installed
    opens its store page. Closing and the app list answer "unsupported"
-   and name `driver: "androidtv"`.
+   and name `driver: "androidtv"`. "Refused the launch": ask the user to
+   open the app with the TV's own remote; one that doesn't open there
+   either (an expired build, say) has to be reinstalled.
 7. "It may have gone through": the request went out and the TV's answer
    never came. Look first (`remote_screenshot`, `remote_status`'s
    `foregroundApp`, or `beaver_status()` for the app's session; on a

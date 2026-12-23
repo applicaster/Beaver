@@ -98,6 +98,7 @@ does the same for a manual release.
   - **Apple TV:** the TV shows a 4-digit code; type it into the strip.
     Arrows, OK, Back, Home, play keys and volume, text while a text field
     has focus, launching apps. No screenshot, and it can't close an app.
+    It is called by its product name, e.g. "Apple TV 4K (3rd generation)".
     A tvOS simulator on this Mac is driven the same way (above).
 - **Agents:** `remote_status` and `remote_pair` take and return `driver`
   (`lg`, `samsung`, `androidtv`, `googletv`, `appletv`) and list what each TV's remote
@@ -135,6 +136,10 @@ does the same for a manual release.
 - Messages that said "LG" now name the TV's model or its kind.
 
 ### Fixed
+- **When a TV refuses to launch an app, Beaver says what to try:** open the
+  app with the TV's own remote, and reinstall it if it doesn't open there
+  either (an expired build, for example). It used to say to check that the
+  TV is on.
 - An LG TV screenshot whose picture is served over `https` no longer fails
   with a certificate error.
 - **A key, text or app launch the TV didn't confirm is no longer reported

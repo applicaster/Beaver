@@ -203,7 +203,7 @@ actor GoogleTVRemote: RemoteConnection {
                                         text: "that is neither an Android package name (e.g. com.example.app) nor a link "
                                             + "(e.g. https://example.com/show/1), so Beaver sent nothing")
         }
-        try await act("the launch of \(TVText.clean(appId))", .appLink) { try await $0.launch(link) }
+        try await act(TVRemoteError.launch(of: TVText.clean(appId)), .appLink) { try await $0.launch(link) }
     }
 
     func apps() async throws -> [RemoteApp] { throw Self.needsADB("can't list the apps") }

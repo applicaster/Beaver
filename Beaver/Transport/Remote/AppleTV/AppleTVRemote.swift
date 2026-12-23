@@ -92,6 +92,16 @@ actor AppleTVRemote: RemoteConnection {
 
     // MARK: - The pure parts
 
+    private static let products = [
+        "AppleTV5,3": "Apple TV HD",
+        "AppleTV6,2": "Apple TV 4K (1st generation)",
+        "AppleTV11,1": "Apple TV 4K (2nd generation)",
+        "AppleTV14,1": "Apple TV 4K (3rd generation)",
+    ]
+
+    /// What the box is sold as; any other model comes back as it is.
+    static func product(_ model: String) -> String { products[model] ?? model }
+
     static func hidCode(_ key: RemoteKey) -> Int64? {
         switch key {
         case .up: 1
@@ -302,7 +312,7 @@ actor AppleTVRemote: RemoteConnection {
 
     func launch(_ appId: String) async throws {
         try await ensureConnected(by: readyDeadline())
-        try await request("_launchApp", ["_bundleID": .string(appId)], what: "the launch of \(TVText.clean(appId))", acts: true)
+        try await request("_launchApp", ["_bundleID": .string(appId)], what: TVRemoteError.launch(of: TVText.clean(appId)), acts: true)
     }
 
     func close(_ appId: String) async throws {
@@ -366,7 +376,7 @@ actor AppleTVRemote: RemoteConnection {
             default: break
             }
         }
-        return RemoteInfo(driver: Self.id, host: host, model: service?.model.map(TVText.clean), osVersion: osVersion)
+        return RemoteInfo(driver: Self.id, host: host, model: service?.model.map(TVText.clean).map(Self.product), osVersion: osVersion)
     }
 
     func disconnect() async {

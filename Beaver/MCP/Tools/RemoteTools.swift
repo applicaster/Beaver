@@ -211,7 +211,7 @@ enum RemoteTools {
             let device = row.session.map { " — \(StatusTools.describeDevice($0)) (deviceId \"\($0.id)\")" } ?? " — no app connected"
             var o: [String: JSON] = ["host": JSON(row.host)]
             if let name = row.tv?.name { o["name"] = .string(name) }
-            if let model = row.tv?.model ?? row.session?.deviceModel { o["model"] = .string(model) }
+            if let model = row.tv?.model ?? row.session?.deviceModel { o["model"] = .string(AppleTVRemote.product(model)) }
             if let session = row.session { o["deviceId"] = .string(String(session.id)); o["app"] = JSON(session.appName) }
             guard let host = row.host else {
                 o["note"] = "Beaver doesn't know its network address: pass host"
@@ -904,7 +904,7 @@ enum RemoteTools {
 
     private static func listed(_ tv: SavedTV, paired: Bool, summary: String) -> ToolResult {
         ToolResult(summary: summary,
-                   structured: ["host": .string(tv.host), "name": JSON(tv.name), "model": JSON(tv.model), "driver": .string(tv.driver), "paired": .bool(paired)],
+                   structured: ["host": .string(tv.host), "name": JSON(tv.name), "model": JSON(tv.product), "driver": .string(tv.driver), "paired": .bool(paired)],
                    next: [paired ? example("remote_status", tv.host) : example("remote_pair", tv.host)
                        + (RemoteHost.simulatorUDID(tv.host) == nil ? " while someone is at the TV" : ": its code comes up on the simulator's screen")])
     }

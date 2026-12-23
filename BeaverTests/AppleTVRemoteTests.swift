@@ -185,7 +185,7 @@ struct AppleTVRemoteTests {
         #expect(setup.tv.received.first { $0.name == "TVRCSessionStart" }?.content["ProtocolVersionKey"] == "1.2")
         #expect(setup.tv.received.first { $0.name == "_interest" }?.type == 1)
         let info = try await remote.info()
-        #expect(info == RemoteInfo(driver: "appletv", host: Self.host, model: "AppleTV14,1", osVersion: "26.5.0"))
+        #expect(info == RemoteInfo(driver: "appletv", host: Self.host, model: "Apple TV 4K (3rd generation)", osVersion: "26.5.0"))
         await remote.disconnect()
     }
 
@@ -300,6 +300,7 @@ struct AppleTVRemoteTests {
             guard case .refused(let what, _)? = refused as? TVRemoteError else { Issue.record("\(reply): \(String(describing: refused))"); continue }
             #expect(what == "the launch of com.netflix.Netflix")
             #expect(!Self.text(refused).contains("TVWORDS"))
+            #expect(Self.text(refused).hasSuffix("Open the app with the TV's own remote; if it doesn't open there either, reinstall it."))
         }
         await remote.disconnect()
     }
@@ -489,7 +490,7 @@ struct AppleTVRemoteTests {
         let paired = try await call("remote_pair", ["host": host, "code": "0427", "driver": "appletv"])
         #expect(paired["isError"] == false, "\(text(paired))")
         #expect(paired["structuredContent"]?["outcome"] == "paired")
-        #expect(text(paired).contains("AppleTV14,1 at \(Self.host)"))
+        #expect(text(paired).contains("Apple TV 4K (3rd generation) at \(Self.host)"))
         #expect(!paired.text.contains("0427"))
 
         let status = try await call("remote_status", ["host": host])

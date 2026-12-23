@@ -315,7 +315,7 @@ actor AndroidRemote: RemoteConnection {
 
     func launch(_ appId: String) async throws {
         try checkId(appId)
-        let what = "the launch of \(appId)"
+        let what = TVRemoteError.launch(of: appId)
         for category in ["LEANBACK_LAUNCHER", "LAUNCHER"] {
             // ponytail: `--pct-syskeys 0` keeps monkey from aborting on a TV without physical system keys ("SYS_KEYS has
             // no physical keys"); AOSP's source, not yet seen on a device.

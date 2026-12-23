@@ -302,7 +302,7 @@ actor LGRemote: RemoteConnection {
     }
 
     func launch(_ appId: String) async throws {
-        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)], acts: "the launch of \(appId)")
+        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)], acts: TVRemoteError.launch(of: appId))
     }
 
     func close(_ appId: String) async throws {

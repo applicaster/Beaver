@@ -162,6 +162,32 @@ struct SavedTVTests {
         #expect(await remotes.tv(at: Self.a) == nil)
     }
 
+    @Test("An Apple TV is called by its product name, also one saved with its identifier; other models stay as they are")
+    func productNames() {
+        func kind(_ model: String) -> String { SavedTV(host: Self.a, driver: "appletv", model: model).kind }
+        #expect(kind("AppleTV5,3") == "Apple TV HD")
+        #expect(kind("AppleTV6,2") == "Apple TV 4K (1st generation)")
+        #expect(kind("AppleTV11,1") == "Apple TV 4K (2nd generation)")
+        #expect(kind("AppleTV14,1") == "Apple TV 4K (3rd generation)")
+        #expect(kind("Apple TV 4K (3rd generation)") == "Apple TV 4K (3rd generation)")
+        #expect(kind("AppleTV99,1") == "AppleTV99,1")
+        let simulator = "00000000-0000-0000-0000-000000000001"
+        #expect(SavedTV(host: simulator, driver: "appletv", model: "Apple TV 4K (tvOS simulator)").kind == "Apple TV 4K (tvOS simulator)")
+        // An app's session names its device by the identifier.
+        #expect(RemoteInfo(driver: "appletv", host: Self.a, model: "AppleTV14,1", osVersion: nil).label
+            == "Apple TV 4K (3rd generation) at \(Self.a)")
+        #expect(SavedTV(host: Self.a, driver: "lg", model: "OLED55C1").kind == "LG OLED55C1")
+    }
+
+    @Test("A refused launch says to try the app on the TV; anything else refused keeps its own advice")
+    func refusedLaunch() throws {
+        let launch = TVRemoteError.refused(what: TVRemoteError.launch(of: "com.example.app"), text: "error 1")
+        #expect(launch.localizedDescription == "The TV refused the launch of com.example.app: error 1. "
+            + "Open the app with the TV's own remote; if it doesn't open there either, reinstall it.")
+        #expect(TVRemoteError.refused(what: "the close of com.example.app", text: "error 1").localizedDescription
+            == "The TV refused the close of com.example.app: error 1. Check that the TV is on and showing what this needs.")
+    }
+
     @Test("Pairing keeps the model the TV gives; paired anew by a TV that says none, the old one isn't shown for it")
     func modelFromPairing() async throws {
         let tv = try await FakeLGTV.start()

@@ -27,11 +27,14 @@ public struct SavedTV: Codable, Sendable, Equatable, Identifiable {
     /// "LG 32SQ780S-WY", or "LG TV" while the model isn't known.
     public var kind: String {
         let kind = RemoteDriver.known(driver)?.name ?? "TV"
-        guard let model else { return kind }
+        guard let model = product else { return kind }
         if RemoteHost.simulatorUDID(host) != nil { return model }  // "Living Room (tvOS simulator)" is the whole of it (D106)
         let brand = kind.replacingOccurrences(of: " TV", with: "")
-        return model.localizedCaseInsensitiveContains(brand) ? model : "\(brand) \(model)"  // "AppleTV14,1" says it itself
+        return model.localizedCaseInsensitiveContains(brand) ? model : "\(brand) \(model)"  // "Apple TV 4K" says it itself
     }
+
+    /// `model` as people know it: a list saved earlier has an Apple TV's identifier.
+    var product: String? { model.map(AppleTVRemote.product) }
 
     static let nameLimit = 60
 
