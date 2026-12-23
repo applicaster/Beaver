@@ -554,8 +554,8 @@ tell, or says several kinds answer.
 
 An Android TV has two kinds. `androidtv` (ADB) needs Network debugging and
 does everything; `googletv` needs nothing turned on and has keys, text,
-launch by link (by package id for few apps) and the foreground app. For an Android TV app's session Beaver uses
-the kind the TV is paired as; with no pairing, the one that answers there,
+launch by link (by package id for few apps) and the foreground app. For
+an Android TV app's session Beaver uses the kind the TV is paired as; with no pairing, the one that answers there,
 and `androidtv` when both do. `driver: "googletv"` chooses the other. A TV
 holds one pairing: pairing it as the other kind replaces the first, and
 going back means pairing again. `remote_pair` says so and names what is
@@ -661,8 +661,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      keyboard, so ask the user what the field shows. If the TV hasn't named
      a text field since Beaver connected, or says the field holds something
      else, the call says the text may not have landed: check in the app's
-     logs. Some TVs show "Use keyboard on
-     mobile device screen" while Beaver is connected.
+     logs. Some TVs show "Use keyboard on mobile device screen" while
+     Beaver is connected.
    - Apple TV: only while a text field has focus (otherwise the call says
      so). No Enter: `submit: true` is refused before anything is typed, so
      leave it out and move to the keyboard's Done key with `remote_press`.

@@ -3792,6 +3792,12 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     error the TV answered, read as before. Instead of resending, the ADB driver checks a connection idle
     for over 1 s with a command that does nothing, and reconnects if that
     fails.
+  - **A refused launch says what to try.** A TV that refuses to launch an
+    app (`refused`, with its own words) usually can't open it from its
+    own remote either: an expired build, a missing entitlement. The error
+    says to open the app with the TV's remote, and to reinstall it if it
+    doesn't open there. One helper names a launch
+    (`TVRemoteError.launch(of:)`), so every kind gets the same advice.
   - **The 45 s stop.** D101 refused a sequence planned past 45 s; a driver
     whose key takes a second (ADB on Android ≤ 11) can run past a plan that
     fits. `remote_press` now also stops a sequence that has run more than
@@ -3964,6 +3970,12 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     a text-input session whose events get no reply: as with Samsung's
     keys, a short pause after the last event doubles as the check that
     the link is still up.
+  - **Its name is the product's.** An Apple TV says which model it is by
+    identifier (`AppleTV14,1`). Results, the list and the window say
+    "Apple TV 4K (3rd generation)" instead (`AppleTVRemote.product`: the
+    HD, and the 4K of the 1st, 2nd and 3rd generation; any other
+    identifier is shown as it is). A list saved by an older build holds
+    the identifier, so the name is made where it is shown as well.
   - No close, no foreground app, no screenshot, no Enter (the protocol
     has none: `remote_type(submit: true)` is refused before anything is
     typed, and the strip shows no Enter); 15 keys. A new identity per TV,
@@ -4305,8 +4317,8 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
   Android TV Remote protocol v2, the one the Google TV phone app uses: TLS
   on ports 6467 (pairing) and 6466 (commands). Nothing has to be turned on
   at the TV: no developer options, no debugging. It presses keys, types,
-  launches an app by package name or by link, and says which app is in
-  front. It has no screenshot, no app list and no close: those answer
+  launches an app by a link the app handles (by package name only where
+  the Play Store still does that), and says which app is in front. It has no screenshot, no app list and no close: those answer
   `unsupported` and name the ADB driver. The ADB driver (`androidtv`)
   stays for what only it has, and for Fire TV, which most likely has no
   such service.
@@ -4371,7 +4383,18 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     answers nothing per key.
   - **Text is inserted at the cursor** through the TV's remote keyboard
     (`remote_ime_batch_edit`), with the counters the TV sent for the
-    focused field. It is "sent", never "typed": the TV confirms nothing.
+    focused field. The TV answers nothing to the insert itself, but may
+    tell what its field holds afterwards (the field named anew, or an
+    edit's `text_field_status`). After the text it gets `settle` to do
+    so: a field that shows the text is `confirmedByTV: true` and "Typed";
+    a field that holds something else is `unconfirmed`; a TV that says
+    nothing is `confirmedByTV: false` and "Sent … the TV didn't confirm",
+    which names the usual cause, another remote (a phone) connected to
+    the same TV holding its keyboard. What the field holds stays in the
+    session's memory for this comparison and goes nowhere else (D101:
+    typed text is never recorded).
+    *Cost:* a field that shows dots, cuts or changes its text reads as
+    one that doesn't hold it.
     When the TV has named no text field on this connection the call says
     `unconfirmed`. Backspace and `replace` are keys, as with ADB: DEL, and
     MOVE_END then DEL once per character the TV says the field holds (200
@@ -4396,7 +4419,17 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     minutes after the last call (D101).
   - **Launch** sends `market://launch?id=<package>`, or a link as given
     (anything with a scheme). The TV answers nothing; a package that isn't
-    installed opens its store page.
+    installed opens its store page. So Beaver watches which app the TV
+    names in front for 4 s (`Setup.launchWatch`) and says what it saw
+    (`LaunchSeen`: `confirmed`, `foreground`): for a package, that app in
+    front; for a link, any other app than before. "Launched" is said only
+    then. Otherwise the result is "Sent the launch … but <app> is still
+    in front", not an error, and says why and what works: the Play Store
+    no longer opens many apps by package, so launch a link the app
+    handles (a Zapp app's own scheme, from `scheme_build`) or pair the TV
+    as `androidtv`, whose launch by package works.
+    *Cost:* a link that the app already in front takes reads as not
+    confirmed, and that call takes the whole 4 s.
   - **Which of the two Android drivers:**
     - *Both answer at an address* (a TV with Network debugging on): ADB,
       which does more. `driver: "googletv"` chooses this one. A driver
@@ -4424,7 +4457,15 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
       Android kinds are asked instead.
     - *One credential per address* (D101). Pairing a TV the other way
       replaces it, and going back means pairing again: ADB shows "Allow
-      USB debugging?" for a new key, this driver a new code.
+      USB debugging?" for a new key, this driver a new code. Nobody is
+      left to find that out afterwards: `remote_pair` names the pairing
+      it replaced (`replaced`) and what went with it, and for a code
+      already in the first call (`willReplace`: without the code the first
+      pairing stays); in the window **Pair…** asks first, naming what is
+      lost (`RemoteDriver.lost(to:)`: the capabilities the other kind
+      lacks, a real key hold, and each kind's `extras`). Adding a TV as
+      another kind in **Add TV…** changes its record and keeps the key;
+      only a pairing that succeeds replaces it.
       *Cost:* a tester who wants screenshots (ADB) and a quick check of
       this driver on one TV pairs twice.
     - *A pairing waiting for its code ends* if the TV is driven through
@@ -4440,7 +4481,8 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
   PLAY, FASTFORWARD and REWIND in a playing video: seen. Text added,
   replaced and cleared; typing and ⌫ from the window. Power off put it
   to sleep; asleep it still answers ping, port 6466 and `remote_status`,
-  and HOME alone woke it. `INPUT` wasn't pressed. Two things were wrong:
+  and HOME alone woke it. `INPUT` wasn't pressed. Two things were wrong,
+  and both are answered above since (the launch watch, `confirmedByTV`):
   - *A launch by package did nothing, and Beaver said "Launched".*
     `market://launch?id=<package>` of an installed app (it had been read
     as the foreground app a moment before) opened nothing, and neither
@@ -4460,7 +4502,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
   whether DEL keys reach a field while the remote keyboard has it, and
   whether an insert right after them is taken; the "keyboard on mobile
   device" notice; whether the foreground app is told on connect or only
-  when it changes; a TV with Google TV's own home; `INPUT`.
+  when it changes; a TV with Google TV's own home; `INPUT`; whether a TV
+  tells of its field after an insert at all (so that `confirmedByTV: true`
+  ever comes), and what a password field tells; whether `KEYCODE_WAKEUP`
+  wakes it (D111).
 - **Alternatives:** Home Assistant's integration or the Python library
   beside Beaver (a second runtime to install and keep; Beaver's own Swift
   drivers stay); a protobuf library (a dependency for a dozen small
@@ -4475,6 +4520,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     its own call. A Google TV reports level, maximum and mute to this
     driver already.
   - *Power on* is D111, turning off D108.
+  - *Both pairings of one Android TV at once*, and the kind picked per
+    action (ADB for a screenshot or a launch by package, this driver for a
+    real key hold and any text). Today an address holds one credential
+    (D101, D104).
   - **Not taken:** TVShot, a screenshot app for Samsung from
     getuliobr/samsung-tv-remote: it is installed on the TV, uses private
     Samsung libraries and serves the screen to anyone on the network.
@@ -4654,8 +4703,10 @@ Samsung TV (below).
       take `--longpress`, and the TV picks the length: its own long-press
       time on Android 13 and 14 (about half a second), no time at all on
       12 and older, where the key only carries the long-press mark. The
-      result says which it was, and never names a time Beaver couldn't
-      set. Cancelling can't shorten it: the command is already running.
+      result says which it was, never names a time Beaver couldn't set,
+      and says that an app which times the press itself may see no long
+      press at all there, while the Google TV kind holds the key for
+      real. Cancelling can't shorten it: the command is already running.
     - *LG:* its key socket takes whole presses (`type:button`) and nothing
       in the sources Beaver was built from holds one. `unsupported`. It is
       not imitated with repeats: the app would see several short presses.
