@@ -21,6 +21,15 @@ public actor TVRemotes {
         case codeNeeded(RemoteInfo)
     }
 
+    /// What became of a power off (D108).
+    public enum PowerOff: Sendable, Equatable {
+        case sent
+        /// The TV said it is off, so nothing was sent.
+        case alreadyOff
+        /// It was told this long ago, so nothing more was sent: a TV that is turning off may be turned back on by it.
+        case toldJustNow(ago: Duration)
+    }
+
     static let keptScreenshots = 20
     // ponytail: a fixed 5 minutes; a setting if testers want a TV kept connected longer.
     static let idleTimeout = Duration.seconds(300)
@@ -31,6 +40,10 @@ public actor TVRemotes {
     // ponytail: a TV whose debugging was just turned on reads as the other kind for up to 30 s; `driver:` names it at once.
     /// How long `driver(forSession:at:)` remembers which kind answered at an address.
     static let answerMemory = Duration.seconds(30)
+    // ponytail: a guess at how long a TV takes to turn off and say so. One turned on again within it can't be
+    // turned off from here until it has passed.
+    /// How long after a power off another one isn't sent.
+    static let powerOffMemory = Duration.seconds(20)
 
     /// The kinds of remote this registry drives: `RemoteDriver.all`, or a test's.
     public nonisolated let drivers: [RemoteDriver]
@@ -53,6 +66,9 @@ public actor TVRemotes {
     /// agent ask at the same moment, when an app connects.
     private nonisolated let answers = Mutex<[String: (kind: Task<RemoteDriver?, Never>, until: ContinuousClock.Instant)]>([:])
     private let answerMemory: Duration
+    /// By host, when a power off went out last.
+    private var toldOff: [String: ContinuousClock.Instant] = [:]
+    private let powerOffMemory: Duration
     private nonisolated let observers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
     /// `screenshots` nil: `<caches>/<bundle id>/tv-screenshots`.
@@ -70,13 +86,16 @@ public actor TVRemotes {
     }
 
     /// Tests: these drivers and no others. Their names and texts become what errors and labels with their ids say.
-    /// `probeTimeout` shortens a probe's budget, `answerMemory` how long what it found is remembered.
+    /// `probeTimeout` shortens a probe's budget, `answerMemory` how long what it found is remembered, `powerOffMemory` how
+    /// long a power off is.
     init(keys: any RemoteKeyStore, screenshots: URL? = nil, drivers: [RemoteDriver],
          busyWait: Duration = TVRemotes.busyWait, infoTimeout: Duration = LGRemote.infoTimeout,
          readyTimeout: Duration = LGRemote.readyTimeout, probeTimeout: Duration = TVRemotes.probeTimeout,
-         answerMemory: Duration = TVRemotes.answerMemory, storage: SavedTV.Storage = .memory) {
+         answerMemory: Duration = TVRemotes.answerMemory, powerOffMemory: Duration = TVRemotes.powerOffMemory,
+         storage: SavedTV.Storage = .memory) {
         RemoteDriver.register(drivers)
         self.answerMemory = answerMemory
+        self.powerOffMemory = powerOffMemory
         self.storage = storage
         saved = storage.load().flatMap { try? JSONDecoder().decode([SavedTV].self, from: $0) } ?? []
         self.drivers = drivers
@@ -421,16 +440,25 @@ public actor TVRemotes {
         try await withRemote(host, driver: driver, wait: wait) { try await $0.longPress(key, for: time) }
     }
 
-    /// Turns the TV off (D108) and lets go of it at once: a kept connection would be the first thing to fail. False: the
-    /// TV said it is off already, so nothing was sent. A TV that hangs up or falls silent once it was told is told all
-    /// the same: that is what turning off looks like.
-    public func powerOff(_ host: String, driver: String? = nil) async throws -> Bool {
-        try await withRemote(host, driver: driver) { remote in
+    /// Turns the TV off (D108) and lets go of it at once: a kept connection would be the first thing to fail. A TV that
+    /// hangs up or falls silent once it was told is told all the same: that is what turning off looks like.
+    public func powerOff(_ host: String, driver: String? = nil) async throws -> PowerOff {
+        let host = try normalized(host)
+        return try await withRemote(host, driver: driver) { remote in
+            if let ago = await self.sinceToldOff(host) { return .toldJustNow(ago: ago) }
             var told = true
             do { told = try await remote.powerOff() } catch TVRemoteError.unconfirmed {}
+            if told { await self.rememberToldOff(host) }
             await remote.disconnect()
-            return told
+            return told ? .sent : .alreadyOff
         }
+    }
+
+    private func rememberToldOff(_ host: String) { toldOff[host] = .now }
+
+    /// How long ago the TV was told to turn off; nil once that is long enough ago to tell it again.
+    private func sinceToldOff(_ host: String) -> Duration? {
+        toldOff[host].map { $0.duration(to: .now) }.flatMap { $0 < powerOffMemory ? $0 : nil }
     }
 
     /// Writes `<host>-<time>.jpg` into the screenshots folder and keeps the newest 20 there.

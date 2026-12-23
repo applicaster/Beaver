@@ -127,6 +127,7 @@ final class RemoteStripModel {
     /// A finger went down on `key` (a mouse button on it): held long enough, it is a long press. Its up is `keyUp`; a
     /// short press stays the caller's to send, with `click`.
     func keyDown(_ key: RemoteKey) {
+        returnUp()
         letGo()
         ended = nil
         guard state == .ready, driver.canHold(key) else { return }
@@ -258,7 +259,14 @@ final class RemoteStripModel {
                 try await remotes.longPress(key, on: host, driver: id, for: time, wait: false)
             }
             holding = press
-            run({ try await withTaskCancellationHandler { try await press.value } onCancel: { press.cancel() } })
+            run({
+                do {
+                    return try await withTaskCancellationHandler { try await press.value } onCancel: { press.cancel() }
+                } catch where press.isCancelled && Self.neverReached(error) {
+                    // Its connecting was cut short: no trouble with the TV.
+                    throw CancellationError()
+                }
+            })
         case .text(let wanted):
             guard let edit = RemoteStrip.typing(from: onTV, to: wanted) else {
                 queue.removeFirst()
@@ -303,13 +311,14 @@ final class RemoteStripModel {
             queue.removeFirst()
             (onTV, unsure, problem) = ("", nil, nil)
             // Unlike a key, it waits for an agent's sequence, and says so when the TV stays busy: the person said yes to it.
-            run({ [remotes, host, id = driver.id] () -> Bool? in
+            run({ [remotes, host, id = driver.id] () -> TVRemotes.PowerOff? in
                 do { return try await remotes.powerOff(host, driver: id) } catch TVRemoteError.busy { return nil }
-            }) { [self] told in
-                switch told {
+            }) { [self] outcome in
+                switch outcome {
                 case nil: problem = TVRemoteError.busy(host: host).localizedDescription
-                case true?: say("Told the TV to turn off")
-                case false?: say("The TV is off already")
+                case .sent?: say("Told the TV to turn off")
+                case .alreadyOff?: say("The TV is off already")
+                case .toldJustNow?: say("Told the TV to turn off a moment ago: a second command could turn it back on")
                 }
             }
         }
@@ -436,6 +445,9 @@ final class RemoteStripModel {
         } catch TVRemoteError.notPaired {
             // The TV no longer knows the key: pairing again gets past it.
             state = .unpaired
+        } catch TVRemoteError.unsupported(let what, let instead) {
+            // Not this key, or not now (an LG with no other input): the other keys still work.
+            if !Task.isCancelled { problem = TVRemoteError.unsupported(what: what, instead: instead).localizedDescription }
         } catch is CancellationError {
             // A long press let go of before the TV was reached.
             if !Task.isCancelled { say("Let go before Beaver reached the TV: nothing was sent") }
@@ -452,6 +464,12 @@ final class RemoteStripModel {
         // A power off the person confirmed meanwhile still goes, but only now: never later, behind another click.
         queue = state == .ready ? queue.filter { if case .power = $0 { true } else { false } } : []
         next()
+    }
+
+    /// What is left of a call cancelled before the TV took anything. Any other error is news of the TV itself, or says that
+    /// something did go out.
+    private nonisolated static func neverReached(_ error: any Error) -> Bool {
+        switch error as? TVRemoteError { case .unreachable, .noAnswer, .noRemote: true; default: false }
     }
 
     private static func isAboutText(_ error: TVRemoteError) -> Bool {

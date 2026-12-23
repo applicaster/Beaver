@@ -414,6 +414,21 @@ struct GoogleTVRemoteTests {
         }
     }
 
+    @Test("The app named at once and its field a moment later: the first text on a connection waits for the field")
+    func fieldAfterApp() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: nil)] }
+        let remote = setup.remote(settle: .seconds(1))
+        let typing = Task { try await remote.type("hi", replace: false) }
+        _ = try await setup.tv.until("the connection") { !$0.active.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        setup.tv.send(FakeGoogleTV.keyboard(9, ""))
+        try await typing.value
+        #expect(try await setup.tv.until("the text") { !$0.edits.isEmpty }.edits.map { [$0.counter, $0.field] } == [[5, 9]])
+        await remote.disconnect()
+    }
+
     @Test("replace clears as many characters as the TV says the field holds, 200 when it doesn't say or may be wrong by now")
     func replace() async throws {
         let setup = try await GoogleTVSetup.start()

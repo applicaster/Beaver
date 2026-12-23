@@ -305,7 +305,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, a `googletv` TV inserts at the cursor, an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV and a `googletv` TV only launch; `googletv` takes a link too); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen. Closing it ends that session |
 | `remote_screenshot` | What the TV shows, as an image content block; saved in Beaver's caches folder (`path`, `width`, `height`). LG and Android TV / Fire TV (`androidtv`); a Samsung TV, an Apple TV and a `googletv` TV answer what to use instead |
-| `remote_power` | Turn the TV off, only when the user asks: `action: "off"`, written out, is all it does. Sent, not confirmed; a TV that says it is off already gets nothing (outcome `alreadyOff`). The app's session on that TV ends, and Beaver can't turn the TV back on: someone presses its remote |
+| `remote_power` | Turn the TV off, only when the user asks: `action: "off"`, written out, is all it does. Sent, not confirmed; a TV that says it is off already gets nothing (outcome `alreadyOff`), and neither does one told less than 20 s ago (`toldJustNow`, with `secondsAgo`). The app's session on that TV ends, and Beaver can't turn the TV back on: someone presses its remote |
 | `remote_tv` | Change Beaver's list of TVs (the TV Remote window shows it): `save` adds or names one, `move` gives it a new address and keeps its pairing (not a simulator: its UDID never changes), `forget` removes it and deletes its key. `host` is required: never the connected app's TV by default. Nothing shows on the TV |
 | `beaver_guide` | These recipes, by topic |
 
@@ -581,7 +581,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    "192.168.1.68", driver: "googletv", code: "4A7F0C")`, the code as a
    string. A mistyped code is refused on the Mac and nothing is sent: the
    TV still shows its code, so ask for it again and send it. A code the TV
-   refuses means starting again. Once per TV; later calls say
+   refuses means starting again. Between the two calls send that TV nothing
+   else: a call through another kind of remote it is paired with (an
+   Android TV over ADB) takes the code off its screen and ends the
+   pairing. Once per TV; later calls say
    "already paired". The code never appears in results or the Agent panel.
 3. `remote_press(host: "192.168.1.68", keys: ["DOWN", "DOWN", "OK"],
    collectLogsMs: 3000)` — the keys in order, 500 ms apart (`delayMs`; 1000–1200
@@ -703,7 +706,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
     Only when the user asked for it: Beaver can't turn it back on, so
     someone has to press the TV's own remote, and nobody may be near it.
     The app's session on that TV ends. The TV confirms nothing: the result
-    says "sent", or that the TV is off already and nothing was sent.
+    says "sent", or that the TV is off already and nothing was sent. For
+    20 s after a power off another one isn't sent (`toldJustNow`): it could
+    turn a TV that is still turning off back on. An LG that doesn't say
+    whether it is on is sent nothing either; call again.
     `POWER` in `remote_press` is refused, so it can't end a sequence by
     accident.
 

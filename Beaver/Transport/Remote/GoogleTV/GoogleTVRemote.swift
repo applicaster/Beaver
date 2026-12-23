@@ -150,7 +150,8 @@ actor GoogleTVRemote: RemoteConnection {
         if replace { needs.insert(.key) }
         if !text.isEmpty { needs.insert(.ime) }
         let confirmed = try await act("the text", needs) { session in
-            await self.hearFirst(session)
+            // Its field, not only its app: the two may come apart.
+            if await !session.namesField { await self.settleFirst(session) }
             if replace {
                 let count = min(await session.backspaces ?? AndroidRemote.clearCount, Self.textLimit)
                 try await session.press([Self.moveEnd] + Array(repeating: Self.delete, count: count))
@@ -178,7 +179,7 @@ actor GoogleTVRemote: RemoteConnection {
 
     func foregroundApp() async throws -> String? {
         let session = try await ensureConnected(by: readyDeadline())
-        await hearFirst(session)
+        if await session.app == nil { await settleFirst(session) }
         return await session.app
     }
 
@@ -373,8 +374,7 @@ actor GoogleTVRemote: RemoteConnection {
 
     /// The TV says which app is in front and which field has focus right after it is ready: the first call on a
     /// connection gives it a moment to.
-    private func hearFirst(_ session: GoogleTVSession) async {
-        guard await session.app == nil else { return }
+    private func settleFirst(_ session: GoogleTVSession) async {
         try? await Task.sleep(until: await session.ready.advanced(by: setup.settle), clock: .continuous)
     }
 

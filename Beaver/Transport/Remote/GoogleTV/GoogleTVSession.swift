@@ -119,9 +119,12 @@ actor GoogleTVSession {
 
     func launch(_ link: String) async throws { try await send([GoogleTVWire.launch(link)]) }
 
+    /// The TV named the field text goes into.
+    var namesField: Bool { hasFieldCounter || fieldCounter != 0 }
+
     /// Into the field the TV last named; false when it named none.
     func insert(_ text: String) async throws -> Bool {
-        let named = hasFieldCounter || fieldCounter != 0
+        let named = namesField
         try await send([GoogleTVWire.insert(text, counter: counter, fieldCounter: fieldCounter)])
         return named
     }

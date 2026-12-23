@@ -329,7 +329,8 @@ enum RemoteTools {
                 next: (simulator ? [read] : [])
                     + [example("remote_pair", host, "code: \"<the code on the TV>\", driver: \"\(shown.driver)\""
                                + (name.map { ", name: \(JSON.string($0).text)" } ?? ""))
-                       + " — while the TV still shows it; it expires if the TV takes it off the screen"],
+                       + " — while the TV still shows it; it expires if the TV takes it off the screen. Send this TV nothing else "
+                       + "until then: another call may end the pairing"],
                 sessionId: target.session?.id
             )
         }
@@ -373,11 +374,12 @@ enum RemoteTools {
         }
         // Never a key (D108): a TV turned off by one name in a sequence may not come back.
         if names.contains(where: { ["POWER", "POWEROFF"].contains($0.uppercased().filter { $0 != "_" && $0 != "-" }) }) {
-            // The caller's own target: an example address could be another TV's.
-            let host = try args.string("host").flatMap(ToolContext.trimmedNonEmpty)
+            // The caller's own target, by whatever named it: any other could be another TV.
+            let place = try ["host", "deviceId"].compactMap { name in
+                try args.string(name).flatMap(ToolContext.trimmedNonEmpty).map { "\(name): \(JSON.string($0).text), " }
+            }.first ?? ""
             throw ToolError("POWER isn't one of remote_press's keys, and nothing was sent. Only when the user asks to turn the TV off, "
-                + "call remote_power. Example: "
-                + (host.map { example("remote_power", $0, "action: \"off\"") } ?? "remote_power(action: \"off\")") + ".")
+                + "call remote_power. Example: remote_power(\(place)action: \"off\").")
         }
         let keys = try names.map { name in
             guard let key = RemoteKey(parsing: name) else {
@@ -724,7 +726,7 @@ enum RemoteTools {
     static let power: MCPTool = MCPTool(
         name: "remote_power",
         title: "Turn a TV off",
-        description: "Use when the user asks to turn a TV off, and only then: Beaver can't turn it back on, someone has to press its remote. The app's session on that TV ends. Off is all it does. The TV confirms nothing, so success means sent; a TV that says it is off already is sent nothing.",
+        description: "Use when the user asks to turn a TV off, and only then: Beaver can't turn it back on, someone has to press its remote. The app's session on that TV ends. Off is all it does. The TV confirms nothing, so success means sent; a TV that says it is off already is sent nothing, and neither is one told less than 20 s ago (outcome toldJustNow): a second command could turn it back on.",
         kind: .destructive,
         inputSchema: ToolSchema.object([
             "action": ToolSchema.string("What to do: only \"off\", written out.", oneOf: ["off"]),
@@ -738,24 +740,37 @@ enum RemoteTools {
         }
         let target = try await target(args, ctx, tool: "remote_power", rest: "action: \"off\"")
         let host = target.host
-        let told: Bool
+        let outcome: TVRemotes.PowerOff
         do {
-            told = try await ctx.remotes.powerOff(host, driver: target.driver?.id)
+            outcome = try await ctx.remotes.powerOff(host, driver: target.driver?.id)
         } catch {
             throw toolError(error, host: host, retry: example("remote_power", host, "action: \"off\""),
                             lead: "The TV wasn't turned off: ", target: target)
         }
-        var structured: [String: JSON] = ["action": "off", "host": .string(host), "outcome": told ? "sent" : "alreadyOff",
-                                          "sessionEnds": .bool(told && target.session != nil)]
+        let on = "Beaver can't turn it back on: someone presses its remote."
+        let ends = target.session == nil ? "" : " The app's session on it ends."
+        var structured: [String: JSON] = ["action": "off", "host": .string(host),
+                                          "sessionEnds": .bool(outcome != .alreadyOff && target.session != nil)]
+        let summary: String
+        switch outcome {
+        case .sent:
+            structured["outcome"] = "sent"
+            summary = "Told \(target.label) to turn off (sent; a TV confirms nothing).\(ends) \(on)"
+        case .alreadyOff:
+            structured["outcome"] = "alreadyOff"
+            summary = "\(target.label) says it is off already, so nothing was sent. \(on)"
+        case .toldJustNow(let ago):
+            structured["outcome"] = "toldJustNow"
+            structured["secondsAgo"] = JSON(Int(ago / .seconds(1)))
+            summary = "\(target.label) was told to turn off \(Int(ago / .seconds(1))) s ago, so nothing more was sent: a second command "
+                + "could turn it back on.\(ends) \(on)"
+        }
         if let session = target.session {
             structured["sessionId"] = JSON(session.id)
-            if told { await ctx.watchForDisconnect(after: "remote_power off", sessionId: session.id) }
+            if outcome == .sent { await ctx.watchForDisconnect(after: "remote_power off", sessionId: session.id) }
         }
-        let on = "Beaver can't turn it back on: someone presses its remote."
         return ToolResult(
-            summary: told
-                ? "Told \(target.label) to turn off (sent; a TV confirms nothing). The app's session on it ends. \(on)"
-                : "\(target.label) says it is off already, so nothing was sent. \(on)",
+            summary: summary,
             structured: .object(structured),
             next: ["ask the user to turn the TV on with its remote when it is needed again, then \(example("remote_status", host))",
                    "beaver_status()"],

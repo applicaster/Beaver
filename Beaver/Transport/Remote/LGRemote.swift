@@ -195,11 +195,20 @@ actor LGRemote: RemoteConnection {
     /// Quick Start+ still answers there: these states get nothing.
     private static let offStates: Set<String> = ["Power Off", "Suspend", "Active Standby"]
 
-    // ponytail: an older webOS that doesn't name its state is taken to be on, since its remote answers.
+    // ponytail: an older webOS that doesn't name its state, or refuses to, is taken to be on, since its remote answers.
     func powerOff() async throws -> Bool {
         try await ensureConnected(by: readyDeadline())
-        let power = try await bestEffort("ssap://com.webos.service.tvpower/power/getPowerState", by: .now.advanced(by: infoTimeout))
-        if let state = power?["state"]?.string, Self.offStates.contains(state) { return false }
+        let by = ContinuousClock.now.advanced(by: infoTimeout), state: String?
+        do {
+            state = try await request("ssap://com.webos.service.tvpower/power/getPowerState", ready: by, replyBy: by)["state"]?.string
+        } catch TVRemoteError.refused {
+            state = nil
+        } catch TVRemoteError.noAnswer, TVRemoteError.unreachable {
+            // One in standby may be the one that doesn't answer.
+            throw TVRemoteError.unreachable(host: host, reason: "it didn't say whether it is on, and a power off can turn on a TV in "
+                + "standby, so Beaver sent none; try again")
+        }
+        if let state, Self.offStates.contains(state) { return false }
         _ = try await request("ssap://system/turnOff", acts: "power off")
         return true
     }

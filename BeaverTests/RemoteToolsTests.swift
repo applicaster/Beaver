@@ -534,6 +534,8 @@ struct RemoteToolsTests {
         // With no host given, an example address would be another TV's.
         let unnamed = try await f.call("remote_press", ["keys": [.string(name)]])
         #expect(Self.text(unnamed).contains("remote_power(action: \"off\")"), "\(Self.text(unnamed))")
+        let device = try await f.call("remote_press", ["deviceId": "7", "keys": [.string(name)]])
+        #expect(Self.text(device).contains("remote_power(deviceId: \"7\", action: \"off\")"), "\(Self.text(device))")
         #expect(tv.messages.isEmpty && tv.keyFrames.isEmpty)
         #expect(!RemoteKey.names.contains("POWER"))
         #expect(RemoteDriver.all.filter { $0.keys.contains(.input) }.map(\.id) == ["lg", "samsung", "androidtv", "googletv"])

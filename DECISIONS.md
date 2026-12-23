@@ -4310,7 +4310,9 @@ driven with it.
     said). Enter is the Enter key.
   - **The TV gets 300 ms to say what follows** (`Setup.settle`, a guess):
     after it is ready, to name the app in front and the focused field,
-    before the first text or foreground-app read on a connection; after
+    before the first text or foreground-app read on a connection (a read
+    of the app returns as soon as the app is named; a text waits for the
+    field, since the two may come apart); after
     the clearing keys, to send the field's new counters; after a text, to
     show that it had closed the connection. A `replace` with text takes
     about 0.6 s.
@@ -4356,6 +4358,11 @@ driven with it.
       USB debugging?" for a new key, this driver a new code.
       *Cost:* a tester who wants screenshots (ADB) and a quick check of
       this driver on one TV pairs twice.
+    - *A pairing waiting for its code ends* if the TV is driven through
+      the other kind meanwhile (a key or a status read over ADB): Beaver
+      keeps one connection per address. Nothing prevents it; `MCP.md` and
+      the result that shows the code tell agents to send that TV nothing
+      else until the code is in, and one more `remote_pair` gets past it.
 - **Only a TV can tell:** that the certificate's shape is taken; how long
   the code stays up; whether 6466 and 6467 show one certificate; what a TV
   that forgot Beaver does on 6466; whether the TV names the focused field,
@@ -4423,9 +4430,12 @@ Checked against the fake TVs only.
       still answers its remote, and `turnOff` can turn such a TV on (the
       two public webOS clients, bscpylgtv and aiowebostv, look first for
       that reason). In `Power Off`, `Suspend` and `Active Standby` nothing
-      is sent. The manifest has had `READ_POWER_STATE` since D101.
-      *Cost if wrong:* an older webOS that names no state is taken to be
-      on, since its remote answers.
+      is sent. A TV that doesn't answer the question in time is sent
+      nothing either, and the call says to try again: the one in standby
+      may be the one that is slow. The manifest has had
+      `READ_POWER_STATE` since D101.
+      *Cost if wrong:* an older webOS that names no state, or refuses the
+      question, is taken to be on, since its remote answers.
     - *Samsung* has only `KEY_POWER`, a toggle. Beaver reads the TV's
       description again right before (`PowerState`): a TV in standby gets
       nothing, and the call says it is off already. A TV that names no
@@ -4453,8 +4463,8 @@ Checked against the fake TVs only.
     with the tool to call. `remote_power`
     is marked destructive, like `sessions_delete`, so a client asks its
     user before the call, and `action: "off"` has to be written out. The
-    result says the app's session on that TV ends and that Beaver can't
-    turn the TV back on.
+    result says that Beaver can't turn the TV back on and, when an app on
+    that TV is connected, that its session ends.
   - **The window asks, naming the TV:** "Turn off Living room?", with what
     it means: the app on it disconnects, and Beaver can't turn it back on.
     No keyboard shortcut. The strip in the Log feed has neither button:
@@ -4464,6 +4474,16 @@ Checked against the fake TVs only.
     first thing to fail. A TV that hangs up or falls silent once it was
     told counts as told: that is what turning off looks like. A refusal
     is still an error.
+  - **For 20 s after a power off went out, another isn't sent** to that
+    address, whatever the kind (`toldJustNow`): a TV that is still
+    turning off says it is on, and a second `KEY_POWER` would turn it
+    back on. An agent's retry and a person's click after an agent's call
+    are the usual second ones.
+    *Cost:* a TV someone turns back on within those 20 s can't be turned
+    off from Beaver until they pass; and a TV that takes longer than 20 s
+    to say it is off can still be toggled.
+  - **`INPUT` with nowhere to go** (an LG with its one input in front) is
+    a line in the window, not an error: the other keys go on working.
   - **In the window, Power is not a key in the queue.** It drops the keys
     and text still waiting (they were for a TV that is on), and unlike a
     key it waits up to 5 s for an agent's sequence on that TV, then says
@@ -4472,7 +4492,8 @@ Checked against the fake TVs only.
   the names of the fields in an LG's input list (taken from the two
   public clients), whether an input's `appId` is the foreground app's,
   and which power states an LG names; what
-  `KEY_SOURCE` and key 178 do on each TV; that 223 turns an Android TV and
+  `KEY_SOURCE` and key 178 do on each TV; how long each TV takes to turn
+  off and say so (the 20 s); that 223 turns an Android TV and
   a Google TV off, through ADB and through the remote service; whether a
   Samsung TV from 2018 names its power state; that Sleep reaches an Apple
   TV and what a tvOS simulator does with it; whether each TV can be woken
@@ -4564,9 +4585,13 @@ moved up from D107's "Later". Checked against the fake TVs only.
       pad with two looks side by side reads as broken. On a key that
       can't be held the mouse kept down does nothing more than a click.
     - Letting go before Beaver has reached the TV sends nothing, and a
-      note says so.
+      note says so, whatever its cut-short connecting ends in (a closed
+      socket, a lookup with no answer). A refusal, a lost pairing or
+      something that may have gone out is still shown as the error it is.
     - The hold also ends when the TV is unpaired, another TV is chosen,
-      the window closes, the button goes away or another key goes down.
+      the window closes, the button goes away or the mouse goes down on
+      another key. A key from the Mac's keyboard meanwhile waits behind
+      it.
 - **Not checked by hand:** the buttons' own style on screen. Off screen
   it was compared with the system's twice: one render showed the two
   alike, another showed the system's bordered button white beside
@@ -4644,8 +4669,9 @@ itself was not run (see "Not checked").
     way down, as before.
     *Cost:* on those remotes a short OK is later by the length of the
     key press, some tens of milliseconds.
-    - *Another key, or text, before Return is up:* OK goes out at that
-      moment, first. Otherwise ↓ would reach the TV before the OK it
+    - *Another key, text, or the mouse going down on a key, before
+      Return is up:* OK goes out at that moment, first (or Return's long
+      press ends). Otherwise ↓ would reach the TV before the OK it
       followed.
     - *Known limit:* macOS delivers no key-up while ⌘ is down. Return let
       go with ⌘ held is missed: its long press runs until another key, a

@@ -358,18 +358,36 @@ struct SamsungRemoteTests {
     func powerOffLetsGo() async throws {
         let tv = try await FakeSamsungTV.start()
         defer { tv.stop() }
-        let f = try SamsungToolsFixture(tv)
+        let f = try SamsungToolsFixture(tv, powerOffMemory: .zero)
         try await f.remotes.withRemote(Self.host) { try await $0.press(.up) }
         #expect(tv.endedSockets == 0)
-        #expect(try await f.remotes.powerOff(Self.host))
+        #expect(try await f.remotes.powerOff(Self.host) == .sent)
         try await waitUntil { tv.endedSockets == 1 }
         tv.update { $0.dropOnKey = "KEY_POWER" }
-        #expect(try await f.remotes.powerOff(Self.host))
+        #expect(try await f.remotes.powerOff(Self.host) == .sent)
         #expect(tv.upgrades.count == 2)
         try await f.remotes.withRemote(Self.host) { try await $0.press(.down) }
         #expect(tv.upgrades.count == 3)
         try await waitUntil { tv.frames.count == 4 }
         #expect(tv.frames.map { $0["params"]?["DataOfCmd"]?.string } == ["KEY_UP", "KEY_POWER", "KEY_POWER", "KEY_DOWN"])
+    }
+
+    /// `KEY_POWER` again would turn it back on, and its description may still say that it is on.
+    @Test("A second power off soon after the first sends nothing and says so; after a while it is sent")
+    func powerOffTwice() async throws {
+        let tv = try await FakeSamsungTV.start()
+        defer { tv.stop() }
+        let f = try SamsungToolsFixture(tv, powerOffMemory: .seconds(2))
+        let first = SamsungToolsFixture.text(try await f.call("remote_power", ["action": "off"]))
+        #expect(first.contains("to turn off (sent;") && !first.contains("session on it ends"), "no app is connected: \(first)")
+        let again = try await f.call("remote_power", ["action": "off"]), said = SamsungToolsFixture.text(again)
+        #expect(again["isError"] == false && again["structuredContent"]?["outcome"] == "toldJustNow", "\(said)")
+        #expect(again["structuredContent"]?["secondsAgo"]?.int.map { (0...2).contains($0) } == true)
+        #expect(said.contains(" s ago, so nothing more was sent") && said.contains("could turn it back on"), "\(said)")
+        try await waitUntil { tv.frames.count == 1 }
+        try await Task.sleep(for: .seconds(2))
+        #expect(try await f.remotes.powerOff(Self.host) == .sent)
+        try await waitUntil { tv.frames.count == 2 }
     }
 
     @Test("Through the tools: a TV in standby is off already, and nothing was sent")
@@ -955,7 +973,7 @@ struct SamsungToolsFixture {
     let server: MCPServer
 
     init(_ tv: FakeSamsungTV, paired: Bool = true, requestTimeout: Duration = .seconds(10),
-         keyGap: Duration = .milliseconds(120)) throws {
+         keyGap: Duration = .milliseconds(120), powerOffMemory: Duration = TVRemotes.powerOffMemory) throws {
         self.tv = tv
         store = try LogStore(source: .inMemory)
         keys = MemoryRemoteKeyStore()
@@ -965,7 +983,8 @@ struct SamsungToolsFixture {
         }
         remotes = TVRemotes(keys: keys, screenshots: FileManager.default.temporaryDirectory
             .appendingPathComponent("samsung-\(UUID().uuidString)"), drivers: [.samsung(endpoints: { _ in tv.endpoints },
-                                                                                               requestTimeout: requestTimeout, keyGap: keyGap)])
+                                                                                               requestTimeout: requestTimeout, keyGap: keyGap)],
+                            powerOffMemory: powerOffMemory)
         server = MCPServer(tools: BeaverTools.all, context: makeContext(store, fakeUI: FakeUI(), remotes: remotes),
                            journal: AgentJournal(store: store))
     }

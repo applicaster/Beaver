@@ -496,6 +496,8 @@ final class FakeRemoteDriver: RemoteConnection {
             var losesReleases = false
             /// `close` is something this remote can't do.
             var noClose = false
+            /// A key it has and can't act on now (an LG's INPUT with one input).
+            var unsupportedKey: RemoteKey?
             /// The TV says it is off already.
             var isOff = false
             /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
@@ -604,6 +606,7 @@ final class FakeRemoteDriver: RemoteConnection {
         guard store.load(host) != nil else { throw TVRemoteError.notPaired(host: host, driver: id) }
         let delay = log.script.pressDelay
         if delay > .zero { try await Task.sleep(for: delay) }
+        if key == log.script.unsupportedKey { throw TVRemoteError.unsupported(what: "The \(name) can't do \(key.rawValue) now", instead: Self.instead) }
         log.record("press \(key.rawValue)")
     }
 

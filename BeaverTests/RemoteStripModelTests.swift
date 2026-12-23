@@ -258,6 +258,39 @@ struct RemoteStripModelTests {
         #expect(model.note?.contains("nothing was sent") == true)
     }
 
+    /// The driver reports its cut connecting as a TV it can't reach.
+    @Test("Let go while a real driver was still asking the TV: the note, not an error, whatever the driver made of it")
+    func letGoOfARealTV() async throws {
+        let fake = try await FakeADB.start()
+        defer { fake.stop() }
+        let question = "getprop ro.build.version.sdk"
+        fake.reply(question, .output(Data("30\n".utf8), delay: .milliseconds(500)))
+        let driver = RemoteDriver.androidTV(port: fake.port)
+        let model = RemoteStripModel(remotes: TVRemotes(keys: try fake.pairedKeys(), drivers: [driver]), host: "127.0.0.1", driver: driver,
+                                     holds: Self.quick)
+        await model.refresh()
+        model.keyDown(.ok)
+        for _ in 0..<500 where !fake.commands.contains(question) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.keyUp(.ok))
+        try await idle(model)
+        #expect(fake.commands == [question])
+        #expect(model.state == .ready && model.note?.contains("nothing was sent") == true, "\(String(describing: model.state))")
+    }
+
+    @Test("A key the TV can't act on now is said on its own line: the remote stays, what waited behind the key goes nowhere, the next key works")
+    func unsupportedKey() async throws {
+        a.log.update { $0.unsupportedKey = .input }
+        let model = await model(a)
+        model.press(.input)
+        model.press(.down)
+        try await idle(model)
+        #expect(a.presses.isEmpty)
+        #expect(model.state == .ready && model.problem?.contains("can't do INPUT") == true, "\(String(describing: model.state))")
+        model.press(.ok)
+        try await idle(model)
+        #expect(a.presses == ["press OK"] && model.problem == nil)
+    }
+
     @Test("A release that didn't go out is said, and the next key works")
     func lostRelease() async throws {
         try await KeyHold.$limits.withValue(Self.minute) {
@@ -355,12 +388,19 @@ struct RemoteStripModelTests {
         model.click(.home)
         model.returnUp()
         try await idle(model)
+        // The mouse goes down on a key: OK doesn't wait for its click.
+        model.returnDown()
+        model.keyDown(.right)
+        model.returnUp()
+        model.keyUp(.right)
+        model.click(.right)
+        try await idle(model)
         model.returnDown()
         model.type("a")
         model.returnUp()
         #expect(model.text == "a")
         try await idle(model)
-        #expect(sent == ["press OK", "press DOWN", "press OK", "press HOME", "press OK"])
+        #expect(sent == ["press OK", "press DOWN", "press OK", "press HOME", "press OK", "press RIGHT", "press OK"])
         #expect(a.log.texts == ["+a"])
     }
 
@@ -605,11 +645,17 @@ struct RemoteStripModelTests {
         #expect(model.state == .ready)
         #expect(model.note == "Told the TV to turn off")
 
-        a.log.update { $0.isOff = true }
         model.powerOff()
         try await idle(model)
-        #expect(steps(a) == ["press DOWN", "power off", "disconnect", "disconnect"])
-        #expect(model.note == "The TV is off already")
+        #expect(steps(a) == ["press DOWN", "power off", "disconnect"])
+        #expect(model.state == .ready && model.note?.contains("a moment ago") == true, "\(model.note ?? "")")
+
+        b.log.update { $0.isOff = true }
+        let off = await self.model(b)
+        off.powerOff()
+        try await idle(off)
+        #expect(steps(b) == ["disconnect"])
+        #expect(off.note == "The TV is off already")
     }
 
     @Test("A text the TV refuses meanwhile doesn't take the confirmed power off with it")

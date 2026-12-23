@@ -294,7 +294,7 @@ struct TVRemoteTests {
         if let state { tv.answer(Self.powerState, ["state": .string(state)]) }
         tv.answer(Self.turnOff, [:])
         let (_, remotes) = Self.setUp(tv)
-        #expect(try await remotes.powerOff("127.0.0.1") == told)
+        #expect(try await remotes.powerOff("127.0.0.1") == (told ? .sent : .alreadyOff))
         #expect(tv.requests(Self.turnOff).count == (told ? 1 : 0))
     }
 
@@ -311,8 +311,28 @@ struct TVRemoteTests {
         let told = Task { try await remotes.powerOff("127.0.0.1") }
         try await until { tv.requests(Self.turnOff).count == 2 }
         tv.drop()
-        #expect(try await told.value)
+        #expect(try await told.value == .sent)
         #expect(tv.requests(Self.turnOff).count == 2)
+    }
+
+    @Test("A TV that doesn't say in time whether it is on is sent no turnOff: in standby that would turn it on")
+    func powerOffUnsure() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.silence(Self.powerState)
+        tv.answer(Self.turnOff, [:])
+        let keys = MemoryRemoteKeyStore()
+        keys.save(RemoteCredential(driver: "lg", clientKey: "K1"), for: "127.0.0.1")
+        let remotes = TVRemotes(keys: keys, urls: { _ in [tv.url] }, infoTimeout: .milliseconds(300))
+        do {
+            _ = try await remotes.powerOff("127.0.0.1")
+            Issue.record("told a TV that may be off")
+        } catch {
+            #expect(error.localizedDescription.contains("didn't say whether it is on")
+                    && error.localizedDescription.contains("Beaver sent none; try again"), "\(error.localizedDescription)")
+        }
+        #expect(tv.requests(Self.powerState).count == 1 && tv.requests(Self.turnOff).isEmpty)
     }
 
     // MARK: - Screenshot
