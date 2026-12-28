@@ -449,14 +449,24 @@ public actor TVBridge {
 
     private enum Pong { case answered, failed, late }
 
+    /// How a ping ends. Halfway through `timeout` it pings once more:
+    /// URLSession can miss a reset that reaches the socket as a ping goes
+    /// out (that ping and `receive()` then wait forever), but whatever is
+    /// written to the socket afterwards fails at once.
     private static func pong(_ ws: URLSessionWebSocketTask, within timeout: Duration) async -> Pong {
         let waiting = Mutex<CheckedContinuation<Pong, Never>?>(nil)
         return await withCheckedContinuation { continuation in
             waiting.withLock { $0 = continuation }
             let answer: @Sendable (Pong) -> Void = { pong in waiting.withLock { $0.take() }?.resume(returning: pong) }
-            ws.sendPing { answer($0 == nil ? .answered : .failed) }
+            let send: @Sendable () -> Void = {
+                guard waiting.withLock({ $0 != nil }) else { return }
+                ws.sendPing { answer($0 == nil ? .answered : .failed) }
+            }
+            send()
             Task {
-                try? await Task.sleep(for: timeout)
+                try? await Task.sleep(for: timeout / 2)
+                send()
+                try? await Task.sleep(for: timeout / 2)
                 answer(.late)
             }
         }

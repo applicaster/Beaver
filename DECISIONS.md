@@ -3223,7 +3223,11 @@ the step order of D90.
   `attachFailed` and nothing reaches Beaver; later attach failures put
   their reason in the `bridge` line. A ping every 10 s with no pong in 5 s
   ends the page's socket ("the TV stopped answering"), so a TV that sleeps
-  or leaves the network is re-discovered like a closed page. A reattach to
+  or leaves the network is re-discovered like a closed page. A ping that
+  fails is a page that closed, not a quiet TV; halfway through the 5 s the
+  bridge pings once more, because `URLSession` can miss a reset that lands
+  as a ping goes out, and only a write brings it out (amended 2026-12-28).
+  A reattach to
   the same page (same debugger URL) drops lines at or before the newest
   TV time already sent — `Runtime.enable` / `Log.enable` replay what the
   page kept — until the reply to `Log.enable` (id 2), which ends the
