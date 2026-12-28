@@ -487,6 +487,7 @@ struct AppleTVRemoteTests {
         #expect(shown["isError"] == false, "\(text(shown))")
         #expect(shown["structuredContent"]?["outcome"] == "codeNeeded")
         #expect(shown["structuredContent"]?["driver"] == "appletv")
+        #expect(text(shown).contains("for about 30 seconds"), "\(text(shown))")
         let paired = try await call("remote_pair", ["host": host, "code": "0427", "driver": "appletv"])
         #expect(paired["isError"] == false, "\(text(paired))")
         #expect(paired["structuredContent"]?["outcome"] == "paired")

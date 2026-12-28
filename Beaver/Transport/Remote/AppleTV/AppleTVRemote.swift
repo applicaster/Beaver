@@ -955,9 +955,9 @@ extension RemoteDriver {
             texts: Texts(noRemote: "no Apple TV advertises its remote there (Bonjour _companion-link._tcp)",
                          check: "that the Apple TV is awake and on this Mac's network, and that Beaver may use the local network "
                              + "(System Settings → Privacy & Security → Local Network)",
-                         pairHow: "the Apple TV shows a 4-digit code that a person reads",
+                         pairHow: "the Apple TV shows a 4-digit code for about 30 seconds, which a person reads",
                          accept: "type the code the Apple TV shows",
-                         pairingLine: "Type the code the Apple TV shows"),
+                         pairingLine: "Type the code the Apple TV shows (it stays about 30 s)"),
             make: { host, keys, timing in
                 AppleTVRemote(host: host, keys: keys, resolve: resolve, timing: timing, requestTimeout: requestTimeout)
             })
