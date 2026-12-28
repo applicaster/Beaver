@@ -19,6 +19,11 @@ struct RemoteWindowView: View {
     /// The selected TV's address.
     static let selectedKey = "tvRemoteSelected"
     static let onTopKey = "tvRemoteOnTop"
+    /// The width the person dragged the window to (D105). The system keeps no frame for a window it doesn't restore.
+    static let widthKey = "tvRemoteWidth"
+    static let narrowest: CGFloat = 380, widest: CGFloat = 760
+    /// The width the window opens with: as it was left, 380 the first time.
+    static var openingWidth: CGFloat { min(max(UserDefaults.standard.double(forKey: widthKey), narrowest), widest) }
     /// `selected` when the TV left its address: matches none, and isn't empty, which lets an only TV be chosen by itself.
     private static let gone = "gone"
     private static let corner: CGFloat = if #available(macOS 26, *) { 16 } else { 10 }
@@ -26,6 +31,9 @@ struct RemoteWindowView: View {
     @Environment(AppEnvironment.self) private var env
     @AppStorage(Self.selectedKey) private var selected = ""
     @AppStorage(Self.onTopKey) private var onTop = false
+    @AppStorage(Self.widthKey) private var width = Double(Self.narrowest)
+    /// The content's height at the window's width.
+    @State private var fits: CGFloat?
     /// Nil until the list has been read.
     @State private var tvs: [SavedTV]?
     /// Connected apps' TVs that aren't on the list.
@@ -88,8 +96,13 @@ struct RemoteWindowView: View {
             if let problem { Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
         .padding(14)
-        .frame(width: 380, alignment: .leading)
+        // The width is the person's, between these two; the pad keeps its size, what holds text takes the rest.
+        .frame(minWidth: Self.narrowest, maxWidth: Self.widest, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        // A window sized by its content follows a height that is said outright; left to itself it keeps the one it had
+        // when a new width needs fewer lines, with the content and the border adrift in the middle.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { (width, fits) = (Double($0.width), $0.height) }
+        .frame(height: fits, alignment: .top)
         .background(WindowWatch(isVisible: $isVisible, isKey: $isKey))
         .overlay {
             // The Mac's keys go to the TV now.
@@ -165,6 +178,7 @@ struct RemoteWindowView: View {
             } label: {
                 Text(tv?.title ?? "Choose a TV").font(.headline).lineLimit(1)
             }
+            .help(tv?.title ?? "Choose a TV")  // A long name is cut.
             .accessibilityLabel("TV")
             Menu {
                 if let tv {

@@ -26,6 +26,8 @@ does the same for a manual release.
   - The Mac's keyboard works in the whole window as soon as it opens:
     arrows (hold one to repeat), Return, Esc, and letters to type. The pin
     keeps the window above others.
+  - Drag the window's edge to make it wider, up to twice its width, when
+    a TV's name or a message doesn't fit. Beaver remembers the width.
   - The strip in the Log feed has a button that opens its TV there.
 - **The TV Remote window switches the TV's input and turns the TV off.**
   **Input** goes to the TV's next source (an Apple TV has none). **Power

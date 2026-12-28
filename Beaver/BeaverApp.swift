@@ -176,7 +176,9 @@ struct BeaverApp: App {
             RemoteWindowView().environment(env)
         }
         .keyboardShortcut("r", modifiers: [.command, .option])
+        // Its width can be dragged, between the content's narrowest and widest; the height is the content's.
         .windowResizability(.contentSize)
+        .defaultSize(width: RemoteWindowView.openingWidth, height: 400)
         .windowLevel(tvRemoteOnTop ? .floating : .normal)
         .defaultPosition(.topTrailing)
         .defaultLaunchBehavior(.suppressed)

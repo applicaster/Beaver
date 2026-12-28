@@ -4175,6 +4175,25 @@ dropped click) and D104 (no new tool).
     Agents keep `remote_type`, which sends a text at once.
   - The window stays above other windows with its pin, doesn't open at
     launch, and nothing but the person opens it.
+  - **Its width can be dragged** (amended 2026-12-28), from 380 pt, the
+    size it had and still opens with, to 760: a TV's name or a line of
+    text may not fit. The text takes the extra width (the list's title,
+    the line under it, the text field, the hint and problem lines); the
+    keys reach their full size a little above 380 and stay centred. What
+    is still cut has its text as a tooltip. The height stays the
+    content's. The scene is `.windowResizability(.contentSize)` as before,
+    and the content says its narrowest and widest. A window sized by its
+    content keeps its old height when a new width needs fewer lines, with
+    the content and the focus border adrift in the middle, so the view
+    says its measured height outright. The width is kept in `UserDefaults`
+    (`tvRemoteWidth`) and given back as the scene's default size: the
+    system keeps no frame for a window it doesn't restore, and this one
+    isn't: it must not open by itself at launch, since opening it asks TVs.
+    *Checked* on a stand-in window with the same scene modifiers, not in
+    Beaver: widths from 380 to 760 are taken and others are held to them,
+    the height follows at each, and the width comes back after closing
+    the window and after a new launch. Beaver's own window was drawn off
+    screen at 380 and 760. *Not checked:* a drag by hand.
 - **Checked on a TV** (2026-12-22): pairing, typing and erasing from the
   window, on an LG 32SQ780S-WY (webOS 7.0). 2026-12-23: typing and ⌫
   from the window on a Samsung QN65S95BAFXZA (Tizen 6.5), with the keys
