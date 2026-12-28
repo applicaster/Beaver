@@ -12,6 +12,8 @@ does the same for a manual release.
 
 ## [Unreleased]
 
+## [4.28.0] - 2026-12-28
+
 ### Added
 - **TV Remote window: drive a TV with no app connected.** Window → **TV
   Remote** (⌥⌘R) is a remote of its own: arrows, OK, Back, Home, play
@@ -1287,7 +1289,7 @@ end-to-end. No code-visible changes versus 1.0.0.
 
 Initial Beaver release. See `DECISIONS.md` D1–D20 for the design history.
 
-[Unreleased]: https://github.com/applicaster/Beaver/compare/4.27.0...HEAD
+[Unreleased]: https://github.com/applicaster/Beaver/compare/4.28.0...HEAD
 [2.0.1]: https://github.com/applicaster/Beaver/releases/tag/2.0.1
 [2.0.0]: https://github.com/applicaster/Beaver/releases/tag/2.0.0
 [1.0.2]: https://github.com/applicaster/Beaver/releases/tag/1.0.2
