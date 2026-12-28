@@ -298,6 +298,37 @@ struct PowerOnTests {
         #expect(Self.sent(log) == ["wake"])
     }
 
+    @Test("A wake the TV dropped goes out again while the TV says it is off: a few times, and never to one that doesn't say")
+    func wakeAgain() async throws {
+        let log = FakeRemoteDriver.Log(), remotes = Self.fake(log, wakes: true, timing: Self.patient)
+        log.update { ($0.isOff, $0.wakesDropped) = (true, 2) }
+        let result = try await remotes.powerOn(Self.host)
+        guard case .on = result.outcome else { Issue.record("\(result)"); return }
+        #expect(result.command && Self.sent(log) == ["wake", "wake", "wake"], "\(Self.sent(log))")
+
+        // One that stays off gets the first and `wakes` more, then only questions.
+        let deaf = FakeRemoteDriver.Log(), quick = Self.fake(deaf, wakes: true)
+        deaf.update { ($0.isOff, $0.wakeWorks) = (true, false) }
+        guard case .noAnswerYet = try await quick.powerOn(Self.host).outcome else { Issue.record("it came on"); return }
+        #expect(Self.sent(deaf) == Array(repeating: "wake", count: 1 + Self.quick.wakes), "\(Self.sent(deaf))")
+        #expect(deaf.calls.filter { $0 == "is it on" }.count > 2 + Self.quick.wakes, "the wait ended with the wakes")
+
+        // One that answers and doesn't say what it is: nothing after the first.
+        let blind = FakeRemoteDriver.Log(), unsure = Self.fake(blind, wakes: true)
+        blind.update { ($0.saysNothing, $0.wakeWorks) = (true, false) }
+        #expect(try await unsure.powerOn(Self.host).outcome == .sent)
+        #expect(Self.sent(blind) == ["wake"])
+
+        // A kind with no wake of its own gets none, whatever it answers.
+        let plain = FakeRemoteDriver.Log(), listener = try WakeListener()
+        defer { listener.stop() }
+        plain.update { $0.isOff = true }
+        guard case .noAnswerYet = try await Self.fake(plain, network: listener.network()).powerOn(Self.host).outcome else {
+            Issue.record("it came on"); return
+        }
+        #expect(Self.sent(plain).isEmpty, "\(Self.sent(plain))")
+    }
+
     @Test("Cancelling ends the wait, and the TV is free again")
     func cancelled() async throws {
         let log = FakeRemoteDriver.Log(), listener = try WakeListener()

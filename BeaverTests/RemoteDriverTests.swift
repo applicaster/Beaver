@@ -506,6 +506,8 @@ final class FakeRemoteDriver: RemoteConnection {
             var askDelay: Duration = .zero
             /// Its own wake (`wakes`) turns it on.
             var wakeWorks = true
+            /// How many wakes it drops first (a box still going to sleep).
+            var wakesDropped = 0
             /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
             var probeHang: Duration?
             /// Every pairing meets a certificate other than the one stored.
@@ -690,7 +692,9 @@ final class FakeRemoteDriver: RemoteConnection {
 
     func wake() async throws -> Bool {
         log.record("wake")
-        if log.script.wakeWorks { log.update { $0.isOff = false } }
+        log.update {
+            if $0.wakesDropped > 0 { $0.wakesDropped -= 1 } else if $0.wakeWorks { $0.isOff = false }
+        }
         return true
     }
 

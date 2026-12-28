@@ -62,6 +62,10 @@ public actor TVRemotes {
         /// Before how many of those questions the magic packet goes out once more: an LG on Wi-Fi came on only with packets
         /// that went on for a few seconds.
         var repeats = 2
+        // ponytail: a guess from one box; more if a TV needs longer than this many questions to finish going to sleep.
+        /// After how many of the answers "off" the TV's own wake goes out once more: an Apple TV HD still going to sleep
+        /// dropped the first one (2026-12-28).
+        var wakes = 4
     }
 
     static let keptScreenshots = 20
@@ -560,7 +564,7 @@ public actor TVRemotes {
             guard result.packets || result.command else { throw cantTurnOn(host, picked, after: problem, reachable: !targets.isEmpty) }
 
             let start = ContinuousClock.now
-            var repeats = powerOnTiming.repeats
+            var repeats = powerOnTiming.repeats, wakes = picked.hasOwnWake ? powerOnTiming.wakes : 0
             while true {
                 let left = powerOnTiming.wait - start.duration(to: .now)
                 guard left > .zero else {
@@ -579,7 +583,13 @@ public actor TVRemotes {
                         toldOff[host] = nil
                         result.outcome = .on(after: start.duration(to: .now))
                         return result
-                    case false: continue
+                    case false:
+                        // It answers and is off: its wake reaches it, and does nothing to a TV that came on meanwhile.
+                        // One that fails is no news.
+                        if wakes > 0 {
+                            wakes -= 1
+                            if (try? await remote.wake()) == true { result.command = true }
+                        }
                     case nil: return result
                     }
                 } catch TVRemoteError.notPaired {

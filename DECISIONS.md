@@ -4999,7 +4999,13 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     "sent".
   - **Then Beaver waits, up to 30 s,** asking every 2 s, and answers
     `on` with the seconds it took, or `noAnswerYet` with the setting to
-    check on that kind of TV.
+    check on that kind of TV. The packets go out before the first two
+    questions again. A TV that answers "off" gets its own command again,
+    after each of the first four such answers: an Apple TV HD (tvOS
+    26.6.1) that had just been turned off dropped the first Wake and came
+    on at the second (2026-12-28, by hand; that it was still going to
+    sleep is a reading, not proven, and four is a guess). Not once it said
+    on, and not a TV that doesn't say.
   - **No way to turn it on is an error that says what to do:** no MAC yet
     (Beaver learns it the next time it reaches the TV while it is on:
     turn it on by its remote once), or the TV isn't on this Mac's
