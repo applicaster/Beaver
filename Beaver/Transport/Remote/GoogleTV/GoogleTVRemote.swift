@@ -177,7 +177,7 @@ actor GoogleTVRemote: RemoteConnection {
                 if count > 0 {
                     try await session.press([Self.moveEnd] + Array(repeating: Self.delete, count: count))
                     // Once it is through them the TV may tell of the field again, with new counters. A call cancelled
-                    // meanwhile only waits less: the keys are out, and a cancellation would read as "nothing happened".
+                    // meanwhile only waits less, and then sends no text (`insert`).
                     await session.keysSettle()
                     try? await Task.sleep(for: self.setup.settle)
                 }
@@ -188,7 +188,7 @@ actor GoogleTVRemote: RemoteConnection {
             // what the field holds now.
             try? await Task.sleep(for: self.setup.settle)
             guard await session.isOpen else { return nil }
-            return switch await session.holds(text) {
+            return switch await session.holds(text, alone: replace) {
             case true?: true
             case false?: nil
             case nil: named ? false : nil
@@ -231,22 +231,33 @@ actor GoogleTVRemote: RemoteConnection {
 
     private func watch(_ session: GoogleTVSession, for appId: String, inFront before: String?) async throws -> LaunchSeen {
         let package = AndroidRemote.isAppId(appId), end = ContinuousClock.now.advanced(by: setup.launchWatch)
+        var session = session, again = false
         func seen(_ app: String?) -> LaunchSeen {
-            // With no app named before, one named now may be the one that was there all along.
-            let changed = before != nil && app != before
-            return LaunchSeen(confirmed: package ? app == appId : changed, foreground: app, changed: changed, hint: package
+            // With no app named before, one named now may be the one that was there all along; none named (a new connection
+            // that hasn't been told yet) is no change either.
+            let changed = before != nil && app != nil && app != before
+            return LaunchSeen(confirmed: package ? app == appId : changed, foreground: app, changed: changed, hint:
+                (again ? "The TV ended the connection during the launch, so the launch may not have reached it: send it once more. "
+                    + "If the answer is the same: " : "") + (package
                 ? "The Play Store no longer opens many apps by package name. Launch a link the app handles instead (for a Zapp "
                     + "app its own scheme: scheme_build makes one), or pair the TV as Android TV, whose launch by package works: on "
                     + "the TV turn on Developer options → Network debugging, then remote_pair(driver: \"\(AndroidRemote.id)\")"
-                : "Maybe no app on the TV handles this link, or the app in front took it")
+                : "Maybe no app on the TV handles this link, or the app in front took it"))
         }
         while true {
             let now = seen(await session.app)
             // A call cancelled meanwhile only waits less: the launch is out.
             if now.confirmed || .now >= end || Task.isCancelled { return now }
             // The TV hung up, as a SHIELD seems to on a launch by package it can't make (D107): a new connection is told
-            // which app is in front, and that is the answer. No new connection: the launch stays unconfirmed.
-            guard await session.isOpen else { return seen(try await foregroundApp()) }
+            // which app is in front, and the watch goes on there for the time that is left. Once: no new connection, or one
+            // that ends too, and the launch stays unconfirmed.
+            if await !session.isOpen {
+                guard !again else { throw GoogleTVLink.Failure.closed }
+                again = true
+                session = try await ensureConnected(by: readyDeadline())
+                if await session.app == nil { await settleFirst(session) }
+                continue
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

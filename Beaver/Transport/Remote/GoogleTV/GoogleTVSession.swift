@@ -142,7 +142,9 @@ actor GoogleTVSession {
     /// Into the field the TV last named; false when it named none.
     func insert(_ text: String) async throws -> Bool {
         // A TV takes text at once and keys one by one: 200 backspaces sent just before would delete it (seen on a SHIELD).
+        // So does a text sent early because its call was cancelled: that one isn't sent.
         await keysSettle()
+        guard ContinuousClock.now >= keysDone else { throw CancellationError() }
         let named = namesField
         before = fieldText
         try await send([GoogleTVWire.insert(text, counter: counter, fieldCounter: fieldCounter)])
@@ -151,8 +153,9 @@ actor GoogleTVSession {
 
     // ponytail: a field that shows its text as dots, cuts it or changes it reads as one that doesn't hold it. Whether a TV
     // tells of its field after an insert at all is not known (D107).
-    /// Whether the text of the last `insert` is in the field, as the TV told since; nil when it told nothing.
-    func holds(_ text: String) -> Bool? { said.map { $0 != before && $0.contains(text) } }
+    /// Whether the text of the last `insert` is in the field, as the TV told since; nil when it told nothing. `alone`: it
+    /// replaced what was there, so the field holds nothing else (a field taken to be empty that wasn't shows here).
+    func holds(_ text: String, alone: Bool = false) -> Bool? { said.map { alone ? $0 == text : $0 != before && $0.contains(text) } }
 
     private func send(_ messages: [Data]) async throws {
         // Any key can type (a digit, OK on the on-screen keyboard).

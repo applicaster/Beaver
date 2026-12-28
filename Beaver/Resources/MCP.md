@@ -704,8 +704,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    Store, which no longer opens many apps that way: with `confirmed: false`
    launch a link the app handles instead (a Zapp app's own scheme, from
    `scheme_build`), or pair the TV as `androidtv`, whose launch by package
-   id works. A TV that hangs up on such a launch is asked again on a new
-   connection, so the answer is the same. Closing and the app list answer "unsupported"
+   id works. If the TV ends the connection during a launch, Beaver
+   connects again and goes on watching there; an answer that still isn't
+   confirmed then starts with that, since the launch may not have reached
+   the TV: send it once more. Closing and the app list answer "unsupported"
    and name `driver: "androidtv"`. "Refused the launch": ask the user to
    open the app with the TV's own remote; one that doesn't open there
    either (an expired build, say) has to be reinstalled.
@@ -764,7 +766,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
     that is on already gets nothing. Works when `remote_status` says
     `canTurnOn: true`: this Mac is on the TV's network, and Beaver has
     reached the TV once while it was on, which is how it learns the TV's
-    hardware address; or the TV still answers and has a command of its own
+    hardware address (for a TV it hasn't, the Mac's own network table is
+    read, which has the address if the Mac talked to the TV lately); or the TV still answers and has a command of its own
     (Apple TV, Android TV, Google TV). `noAnswerYet`: call `remote_status`
     in a few seconds; if the TV stays off, ask the user to check its
     setting: Samsung "Power On with Mobile", LG "Turn on via Wi-Fi" (Mobile

@@ -477,6 +477,18 @@ struct GoogleTVRemoteTests {
         let next = try await ContinuousClock().measure { try await remote.type("x", replace: false) }
         #expect(next >= .milliseconds(150), "\(next)")
         await remote.disconnect()
+
+        // Cancelled while the TV works through the keys: the text would overtake them, so none goes out.
+        setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: nil)] }
+        let slow = setup.remote(keyTime: .milliseconds(10))
+        let edits = setup.tv.seen.edits.count, keys = setup.tv.seen.keys.count
+        let typing = Task { await Self.thrown { try await slow.type("late", replace: true) } }
+        _ = try await setup.tv.until("the backspaces") { $0.keys.count > keys }
+        typing.cancel()
+        #expect(await typing.value == .unconfirmed(what: "the text"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(setup.tv.seen.edits.count == edits)
+        await slow.disconnect()
     }
 
     @Test("After clearing, the text waits for what the TV says of the field: the new counters are used")
@@ -631,14 +643,40 @@ struct GoogleTVRemoteTests {
 
         let remote = setup.remote(settle: .milliseconds(200), launchWatch: .seconds(60))
         let links = setup.tv.seen.links.count
-        // A TV that hangs up during the watch: a new connection is told the app in front, and the answer has the reason.
+        // A TV that hangs up during the watch: the watch goes on over a new connection, where the app comes to the front.
         let launching = Task { try await remote.launch("com.example.app") }
         _ = try await setup.tv.until("the link") { $0.links.count > links }
+        setup.tv.update { $0.beforeStart = [app("com.example.app")] }
         setup.tv.dropConnections()
         let after = try await launching.value
-        #expect(after?.confirmed == false && after?.foreground == "com.x.home" && after?.hint.contains("Play Store") == true,
-                "\(String(describing: after))")
+        #expect(after?.confirmed == true && after?.foreground == "com.example.app", "\(String(describing: after))")
         await remote.disconnect()
+
+        // The same with the old app still in front, or none named on the new connection (a link): not confirmed, with the
+        // reason, and never "changed" for an app that wasn't told.
+        for (asked, named) in [("com.example.app", "com.x.home"), ("https://example.com/x", nil)] as [(String, String?)] {
+            setup.tv.update { $0.beforeStart = [app("com.x.home")] }
+            let short = setup.remote(settle: .milliseconds(200), launchWatch: .seconds(2))
+            let sent = setup.tv.seen.links.count
+            let hung = Task { try await short.launch(asked) }
+            _ = try await setup.tv.until("the link") { $0.links.count > sent }
+            setup.tv.update { $0.beforeStart = named.map { [app($0)] } ?? [] }
+            setup.tv.dropConnections()
+            let still = try await hung.value
+            #expect(still?.confirmed == false && still?.changed == false && still?.foreground == named
+                    && still?.hint.contains("ended the connection") == true, "\(asked): \(String(describing: still))")
+            await short.disconnect()
+        }
+
+        // Gone for good: unconfirmed.
+        setup.tv.update { $0.beforeStart = [app("com.x.home")] }
+        let last = setup.remote(ready: .milliseconds(600), settle: .milliseconds(200), launchWatch: .seconds(60))
+        let count = setup.tv.seen.links.count
+        let lost = Task { await Self.thrown { try await last.launch("com.example.app") } }
+        _ = try await setup.tv.until("the link") { $0.links.count > count }
+        setup.stop()
+        #expect(await lost.value == .unconfirmed(what: "the launch of com.example.app"))
+        await last.disconnect()
     }
 
     @Test("remote_app says Launched only when the TV showed it, else what is in front and what works instead")

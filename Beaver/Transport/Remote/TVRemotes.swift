@@ -520,6 +520,8 @@ public actor TVRemotes {
         let picked = try await resolve(host, driver)
         return try await holding(host, wait: true) {
             if record(host) == nil, isPaired(host, driver: picked.id) { put(SavedTV(host: host, driver: picked.id)) }
+            // Read before the TV is asked: a connection to an address that answers no more can cost the Mac's table its entry.
+            let known = wakeMAC(host)
             let remote = await remote(for: host, picked)
             var result = PowerOn(), problem: TVRemoteError?
             do {
@@ -539,7 +541,7 @@ public actor TVRemotes {
             } catch let error as TVRemoteError {
                 problem = error
             }
-            let targets = network.wakeTargets(host), mac = wakeMAC(host)
+            let targets = network.wakeTargets(host), mac = record(host)?.mac ?? known
             if let mac, !targets.isEmpty {
                 do {
                     try await LocalNetwork.wake(mac, to: targets, for: host)
@@ -594,8 +596,13 @@ public actor TVRemotes {
 
     /// Where the magic packets for a TV on the list go: the MAC address kept for it, else what this Mac's ARP table has for
     /// its address right now (a TV paired before D111, never seen on since). That one is only used, and kept once the TV
-    /// itself answers (`learnMAC`). A TV off the list gets none: an address alone doesn't make Beaver wake a device.
-    private func wakeMAC(_ host: String) -> String? { record(host).flatMap { $0.mac ?? network.mac(host) } }
+    /// itself answers (`learnMAC`). A TV neither on the list nor paired gets none: an address alone doesn't make Beaver
+    /// wake a device.
+    private func wakeMAC(_ host: String) -> String? {
+        if let mac = record(host)?.mac { return mac }
+        // Paired and not on the list yet: `powerOn` puts it there first.
+        return record(host) != nil || credentialDriver(host) != nil ? network.mac(host) : nil
+    }
 
     /// Why nothing went out. `problem`: what the TV, or its kind's own command, failed with.
     private func cantTurnOn(_ host: String, _ driver: RemoteDriver, after problem: TVRemoteError?, reachable: Bool) -> TVRemoteError {

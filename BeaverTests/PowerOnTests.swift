@@ -252,7 +252,7 @@ struct PowerOnTests {
         guard case .on = result.outcome else { Issue.record("\(result)"); return }
         #expect(result.packets && listener.packets.first?.count == 102)
 
-        // Not on the list: its address alone gets nothing.
+        // Not on the list and not paired: its address alone gets nothing.
         let other = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [FakeRemoteDriver.driver(id: "fake", wakes: false, log: log)],
                               powerOnTiming: Self.quick, network: listener.network())
         #expect(await !other.canTurnOn(Self.host, answering: false))

@@ -4420,8 +4420,14 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     guess: that SHIELD was through 200 in under 2 s), and no text goes
     out before it, in the same call or the next. A `replace` into a field
     of unknown contents takes about 4 s for that.
+    A call cancelled during that wait sends no text (it would be
+    deleted) and reads `unconfirmed`. After a `replace` the field must
+    hold the text and nothing else to be confirmed, so a field taken to
+    be empty that wasn't shows as `unconfirmed`, not as typed.
     *Cost if wrong:* a slower TV still loses the text, and says so only
-    if it tells of its field (`unconfirmed`).
+    if it tells of its field (`unconfirmed`). *Cost:* a field the TV
+    says holds 1000 characters takes 15 s to replace, and the TV is busy
+    for other calls meanwhile.
   - **The TV gets 300 ms to say what follows** (`Setup.settle`, a guess):
     after it is ready, to name the app in front and the focused field,
     before the first text or foreground-app read on a connection (a read
@@ -4458,9 +4464,12 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     A connection that ends during the watch isn't the end of it: on a
     SHIELD a launch by package came back as a bare "didn't confirm",
     which by the code can only be the connection ending in those 4 s.
-    Beaver connects again once, is told the app in front, and answers
-    with that and the same advice; only when no new connection comes is
-    the launch `unconfirmed`.
+    Beaver connects again once and goes on watching there for the time
+    that is left; an answer that still isn't confirmed says first that
+    the connection ended and the launch may not have reached the TV (a
+    connection that was dead already takes the write all the same). No
+    new connection, or one that ends too: `unconfirmed`. An app that the
+    new connection hasn't named yet is no change.
   - **Which of the two Android drivers:**
     - *Both answer at an address* (a TV with Network debugging on): ADB,
       which does more. `driver: "googletv"` chooses this one. A driver
@@ -4530,8 +4539,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
   the code stays up; whether 6466 and 6467 show one certificate; what a TV
   that forgot Beaver does on 6466; whether the TV names the focused field,
   and its text, to a remote that connects after the field got focus;
-  whether DEL keys reach a field while the remote keyboard has it, and
-  whether an insert right after them is taken; the "keyboard on mobile
+  whether DEL keys reach a field while the remote keyboard has it (a
+  SHIELD's do, and an insert right after them is deleted by the rest:
+  "Text waits for the keys" above); how long another TV needs for a key;
+  the "keyboard on mobile
   device" notice; whether the foreground app is told on connect or only
   when it changes; a TV with Google TV's own home; `INPUT`; whether a TV
   tells of its field after an insert at all (so that `confirmedByTV: true`
@@ -4996,8 +5007,12 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     decision, and off) has no MAC kept. The Mac's ARP table often still
     has one for its address, so Turn On reads it then and there and
     sends the packets to it; it is kept only once the TV itself answers.
-    Only for a TV on the list: an address alone never makes Beaver wake
-    a device. `canTurnOn` counts it.
+    Only for a TV on the list or paired: an address alone never makes
+    Beaver wake a device. `canTurnOn` counts it. The table is read before
+    the TV is asked whether it is on: a connection to an address that
+    answers no more can cost the table its entry. (An agent that saves an
+    address as a TV and then turns it on wakes whatever the table has
+    there: two explicit calls, and a wake-up is all it is.)
   - **"On" is the TV's word.** `isOn` is nil when the TV answers and
     doesn't say: an LG that refuses `getPowerState` (the unsigned
     manifest may not carry the permission, D101) or names no state, a
