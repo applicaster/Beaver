@@ -456,6 +456,29 @@ struct GoogleTVRemoteTests {
         await remote.disconnect()
     }
 
+    @Test("replace sends no backspaces to a field the TV described as empty; after 200 of them the text waits until the TV is through")
+    func replaceWaits() async throws {
+        let setup = try await GoogleTVSetup.start()
+        defer { setup.stop() }
+        setup.tv.update { $0.beforeStart = [FakeGoogleTV.app("com.x.y", counter: 5, field: (7, ""))] }
+        let remote = setup.remote(keyTime: .milliseconds(2))
+        try await remote.type("new", replace: true)
+        var seen = try await setup.tv.until("the text") { $0.edits.count == 1 }
+        #expect(seen.keys.isEmpty)
+
+        // Beaver changed the field and the TV said nothing since: 200 backspaces, which a text sent at once would overtake.
+        let took = try await ContinuousClock().measure { try await remote.type("more", replace: true) }
+        seen = try await setup.tv.until("the second text") { $0.edits.count == 2 }
+        #expect(seen.keys.count == 1 + AndroidRemote.clearCount)
+        #expect(took >= .milliseconds(2 * AndroidRemote.clearCount), "\(took)")
+
+        // Across calls too: the keys of one, the text of the next.
+        try await remote.erase(100)
+        let next = try await ContinuousClock().measure { try await remote.type("x", replace: false) }
+        #expect(next >= .milliseconds(150), "\(next)")
+        await remote.disconnect()
+    }
+
     @Test("After clearing, the text waits for what the TV says of the field: the new counters are used")
     func settles() async throws {
         let setup = try await GoogleTVSetup.start()
@@ -935,16 +958,16 @@ struct GoogleTVSetup: Sendable {
 
     /// `address`: where the fake is, for a remote whose host is another.
     func setup(settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100), silence: Duration = .seconds(60),
-               address: String? = nil) -> GoogleTVRemote.Setup {
+               address: String? = nil, keyTime: Duration = .zero) -> GoogleTVRemote.Setup {
         GoogleTVRemote.Setup(pairingPort: tv.pairingPort, port: tv.port, address: address, from: Self.from, settle: settle,
-                             launchWatch: launchWatch, requestTimeout: .seconds(30),
+                             launchWatch: launchWatch, keyTime: keyTime, requestTimeout: .seconds(30),
                              silence: silence, identity: { FakeGoogleTV.client })
     }
 
     func remote(ready: Duration = .seconds(30), settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100),
-                silence: Duration = .seconds(60)) -> GoogleTVRemote {
+                silence: Duration = .seconds(60), keyTime: Duration = .zero) -> GoogleTVRemote {
         GoogleTVRemote(host: Self.host, keys: keys, timing: Self.timing(ready: ready),
-                       setup: setup(settle: settle, launchWatch: launchWatch, silence: silence))
+                       setup: setup(settle: settle, launchWatch: launchWatch, silence: silence, keyTime: keyTime))
     }
 
     func remotes(with others: [RemoteDriver] = [], settle: Duration = .milliseconds(20), launchWatch: Duration = .milliseconds(100),

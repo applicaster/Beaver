@@ -40,6 +40,9 @@ actor GoogleTVRemote: RemoteConnection {
         var settle: Duration = .milliseconds(300)
         /// How long a launch gets to bring another app to the front.
         var launchWatch: Duration = .seconds(4)
+        /// How long the TV gets for each key before a text that follows, a guess: a SHIELD was through 200 backspaces in
+        /// under 2 s, and lost a text sent 0.3 s after them.
+        var keyTime: Duration = .milliseconds(15)
         var requestTimeout: Duration = .seconds(10)
         var silence: Duration = GoogleTVSession.silence
         /// Beaver's identity for a TV being paired. Making one takes up to a second of CPU.
@@ -171,10 +174,13 @@ actor GoogleTVRemote: RemoteConnection {
             if await !session.namesField { await self.settleFirst(session) }
             if replace {
                 let count = min(await session.backspaces ?? AndroidRemote.clearCount, Self.textLimit)
-                try await session.press([Self.moveEnd] + Array(repeating: Self.delete, count: count))
-                // The TV may tell of the field again, with new counters. A call cancelled meanwhile only waits less: the
-                // field is empty by now, and a cancellation would read as "nothing happened".
-                try? await Task.sleep(for: self.setup.settle)
+                if count > 0 {
+                    try await session.press([Self.moveEnd] + Array(repeating: Self.delete, count: count))
+                    // Once it is through them the TV may tell of the field again, with new counters. A call cancelled
+                    // meanwhile only waits less: the keys are out, and a cancellation would read as "nothing happened".
+                    await session.keysSettle()
+                    try? await Task.sleep(for: self.setup.settle)
+                }
             }
             guard !text.isEmpty else { return await session.isOpen ? false : nil }
             let named = try await session.insert(text)
@@ -392,7 +398,7 @@ actor GoogleTVRemote: RemoteConnection {
         } catch {
             throw Self.hungUp(error) ? notPaired : tvError(error, what: "the connection")
         }
-        let started = GoogleTVSession(link, silence: setup.silence, requestTimeout: setup.requestTimeout)
+        let started = GoogleTVSession(link, silence: setup.silence, requestTimeout: setup.requestTimeout, keyTime: setup.keyTime)
         do {
             try await started.start(by: deadline)
         } catch {

@@ -19,6 +19,9 @@ actor GoogleTVSession {
     private let link: GoogleTVLink
     private let silence: Duration
     private let requestTimeout: Duration
+    private let keyTime: Duration
+    /// When the TV is through the keys sent so far (`keyTime` each): text sent sooner overtakes them (`insert`).
+    private var keysDone = ContinuousClock.now
 
     /// Something came from the TV: it knows Beaver's certificate.
     private(set) var heard = false
@@ -42,7 +45,8 @@ actor GoogleTVSession {
     /// The text the TV last told of since Beaver sent something, and what the field held before the last `insert`.
     private var said: String?, before: String?
 
-    init(_ link: GoogleTVLink, silence: Duration, requestTimeout: Duration) {
+    init(_ link: GoogleTVLink, silence: Duration, requestTimeout: Duration, keyTime: Duration) {
+        self.keyTime = keyTime
         self.link = link
         self.silence = silence
         self.requestTimeout = requestTimeout
@@ -116,14 +120,19 @@ actor GoogleTVSession {
 
     // MARK: - Sent, never acknowledged
 
-    /// Backspaces that empty the field; nil when the TV didn't say what it holds, or it may have changed since. An empty
-    /// text counts as not said: on the wire it looks like no text at all. One a Unicode scalar: never too few, and one
-    /// too many finds the field empty.
-    var backspaces: Int? { fieldText.flatMap { $0.isEmpty ? nil : $0.unicodeScalars.count } }
+    /// Backspaces that empty the field; nil when the TV described no field, or it may have changed since. One a Unicode
+    /// scalar: never too few, and one too many finds the field empty.
+    // ponytail: a field described with no text is taken to be empty (none to send), since a SHIELD tells the text of one
+    // that holds any (D107). A TV that never tells a field's text would keep what was there on `replace`.
+    var backspaces: Int? { fieldText?.unicodeScalars.count }
 
     func press(_ codes: [Int], _ direction: GoogleTVWire.Direction = .short) async throws {
         try await send(codes.map { GoogleTVWire.key($0, direction) })
+        keysDone = max(keysDone, .now).advanced(by: keyTime * codes.count)
     }
+
+    /// Returns once the TV has had time for the keys sent so far. A call cancelled meanwhile only waits less.
+    func keysSettle() async { try? await Task.sleep(until: keysDone) }
 
     func launch(_ link: String) async throws { try await send([GoogleTVWire.launch(link)]) }
 
@@ -132,6 +141,8 @@ actor GoogleTVSession {
 
     /// Into the field the TV last named; false when it named none.
     func insert(_ text: String) async throws -> Bool {
+        // A TV takes text at once and keys one by one: 200 backspaces sent just before would delete it (seen on a SHIELD).
+        await keysSettle()
         let named = namesField
         before = fieldText
         try await send([GoogleTVWire.insert(text, counter: counter, fieldCounter: fieldCounter)])
