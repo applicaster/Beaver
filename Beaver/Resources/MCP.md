@@ -683,7 +683,15 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      goes in). `confirmedByTV: true`: the TV showed the text in
      its field. `false`: the text was sent and the TV said nothing of it;
      another remote connected to the same TV (a phone) can hold its
-     keyboard, so ask the user what the field shows. If the TV hasn't named
+     keyboard, so ask the user what the field shows. Seen on a SHIELD:
+     while NVIDIA's SHIELD TV app is open on a phone, Beaver's keys and
+     launches work, its text goes nowhere, and `foreground` (also a
+     launch's `confirmed`) is stale. Calling again or pairing again doesn't
+     help: ask the user to close the app on the phone, then type again.
+     The TV Remote window shows the same in its message line. `replace`
+     clears from the end of the field: where the app keeps the cursor
+     elsewhere (the Play Store's search after LEFT), what is right of it
+     stays. If the TV hasn't named
      a text field since Beaver connected, or says the field holds something
      else, the call says the text may not have landed: check in the app's
      logs. Some TVs show "Use keyboard on mobile device screen" while

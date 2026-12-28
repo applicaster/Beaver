@@ -365,27 +365,31 @@ final class RemoteStripModel {
                 if kept { (kept, problem) = (false, unsure) }
                 return next()
             }
-            perform(typing: (wanted, onTV), { tv -> String? in
+            perform(typing: (wanted, onTV), { tv -> (doubt: String?, held: Bool?) in
                 do {
+                    var held: Bool?
                     do {
                         switch edit {
                         case .erase(let count, _): try await tv.erase(count)
-                        case .add(let added, _): try await tv.type(added, replace: false)
+                        case .add(let added, _): held = try await tv.type(added, replace: false)
                         }
                     } catch TVRemoteError.unsupported {
                         // A TV that takes only a field's whole text, and Beaver can't see what this one holds.
-                        try await tv.type(edit.result, replace: true)
+                        held = try await tv.type(edit.result, replace: true)
                     }
-                    return nil
+                    return (nil, held)
                 } catch let error as TVRemoteError {
                     // It went out and may be in the field: sending it again could type it twice.
                     guard case .unconfirmed = error else { throw error }
-                    return error.localizedDescription
+                    return (error.localizedDescription, nil)
                 }
-            }) { [self] doubt in
+            }) { [self] sent in
                 onTV = edit.result
                 kept = false
-                unsure = doubt ?? unsure
+                // A TV that says whether its field took a text, and said it didn't (D107): said until it confirms one.
+                if sent.held == false { unsure = unsure ?? RemoteStrip.textNotConfirmed }
+                if sent.held == true, unsure == RemoteStrip.textNotConfirmed { unsure = nil }
+                unsure = sent.doubt ?? unsure
                 problem = unsure
             }
         case .enter:

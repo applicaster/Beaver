@@ -137,6 +137,10 @@ does the same for a manual release.
     only when the TV showed it. `remote_type` says "Typed" only when the TV
     showed the text in its field (`confirmedByTV`), otherwise that the text
     was sent and not confirmed.
+  - The window and the strip say so too: "The TV didn't confirm the
+    text", until it confirms one. The usual cause is a remote app open on
+    a phone (NVIDIA's SHIELD TV app, for one), which holds the TV's
+    keyboard: keys still work, text goes nowhere. Close it on the phone.
 
 ### Changed
 - **Quick clicks on the TV remote are no longer lost.** Up to five keys

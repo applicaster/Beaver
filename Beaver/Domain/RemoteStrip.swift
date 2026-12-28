@@ -62,6 +62,10 @@ public enum RemoteStrip {
     /// How often the window's list asks the TVs that aren't chosen (D113), and how long what they said is shown.
     public static let listCheck = Duration.seconds(30), listFresh = Duration.seconds(60)
 
+    /// The TV can say whether its field took a text, and didn't (D107). The cause seen on a TV: NVIDIA's SHIELD TV app,
+    /// open on a phone, holds the TV's keyboard and its reports.
+    public static let textNotConfirmed = "The TV didn't confirm the text. A remote app open on a phone may hold the TV's keyboard: close it there."
+
     /// What the list knows of a TV, and since when.
     public struct ListEntry: Equatable, Sendable {
         enum State: Equatable, Sendable { case notPaired, otherNetwork, power(Power?) }

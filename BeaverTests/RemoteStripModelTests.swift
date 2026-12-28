@@ -588,6 +588,34 @@ struct RemoteStripModelTests {
         #expect(model.problem == nil)
     }
 
+    @Test("A text the TV says its field didn't take is said until the TV confirms one or the text ends; a TV that never says shows nothing")
+    func notConfirmedIsSaid() async throws {
+        let model = await model(a)
+        model.type("a")
+        try await idle(model)
+        #expect(model.problem == nil, "a TV that never says")
+
+        a.log.update { $0.typeSays = false }
+        for text in ["ab", "abc", "ab"] {
+            model.type(text)
+            try await idle(model)
+            #expect(model.problem == RemoteStrip.textNotConfirmed, "after \(text)")
+        }
+        a.log.update { $0.typeSays = true }
+        model.type("abc")
+        try await idle(model)
+        #expect(model.problem == nil, "the TV confirmed a text")
+
+        a.log.update { $0.typeSays = false }
+        model.type("abcd")
+        try await idle(model)
+        #expect(model.problem == RemoteStrip.textNotConfirmed)
+        model.press(.down)
+        try await idle(model)
+        #expect(model.problem == nil, "the text ended")
+        #expect(a.log.texts == ["+a", "+b", "+c", "-1", "+c", "+d"], "\(a.log.texts)")
+    }
+
     @Test("The volume doesn't end the text")
     func volumeKeepsTheText() async throws {
         a.log.update { $0.wholeTextOnly = true }

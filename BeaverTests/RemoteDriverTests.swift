@@ -506,6 +506,8 @@ final class FakeRemoteDriver: RemoteConnection {
             var askDelay: Duration = .zero
             /// Its own wake (`wakes`) turns it on.
             var wakeWorks = true
+            /// What it says of a text it took: whether its field shows it (nil: this kind never says).
+            var typeSays: Bool?
             /// How many wakes it drops first (a box still going to sleep).
             var wakesDropped = 0
             /// A probe stuck this long, deaf to cancellation (an `NWConnection` left waiting).
@@ -640,7 +642,7 @@ final class FakeRemoteDriver: RemoteConnection {
         log.record("type")
         if text == log.script.lostText { throw TVRemoteError.unconfirmed(what: "the text") }
         log.edit((replace ? "=" : "+") + text) { $0 = replace ? text : $0 + text }
-        return nil
+        return log.script.typeSays
     }
 
     func erase(_ count: Int) async throws {

@@ -4406,6 +4406,21 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     the same TV holding its keyboard. What the field holds stays in the
     session's memory for this comparison and goes nowhere else (D101:
     typed text is never recorded).
+    *A remote app open on a phone* (a SHIELD, 2026-12-28): while NVIDIA's
+    SHIELD TV app is open on a phone it owns the TV's keyboard and the
+    TV's reports. Beaver's keys and launches go on working, its text goes
+    nowhere, and the foreground app Beaver knows is stale, so
+    `foreground` and a launch's `confirmed` may name an app that is no
+    longer in front. A new connection doesn't help; closing the phone app
+    heals it at once on the same connection.
+    *The window says it too.* It used to drop the answer, and a person
+    typed into nothing. A text the TV didn't confirm puts "The TV didn't
+    confirm the text. A remote app open on a phone may hold the TV's
+    keyboard: close it there." in the window's and the strip's problem
+    line (`RemoteStrip.textNotConfirmed`), until the TV confirms a text or
+    the text ends. A kind that never says (every other one) shows nothing.
+    *Cost:* a Google TV app whose field never reports its text would show
+    the line the whole time the person types there; none was met.
     *Cost:* a field that shows dots, cuts or changes its text reads as
     one that doesn't hold it.
     When the TV has named no text field on this connection the call says
@@ -4414,7 +4429,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     when it described no field, or anything was sent since it said; none
     for a field it described with no text, which is taken to be empty: a
     SHIELD tells the text of a field that holds any). Enter is the Enter
-    key.
+    key. MOVE_END doesn't move the cursor everywhere: in the Play Store's
+    search on a SHIELD, `replace` with the cursor not at the end (after
+    LEFT) left what was right of it, the "n" of "beaver seven"; Beaver
+    answered "wholly or in part", which is right (2026-12-28).
   - **Text waits for the keys before it.** A TV takes a text at once and
     keys one by one. On a SHIELD, 200 backspaces followed 0.3 s later by
     the text left the field empty, three times out of three: the rest of
