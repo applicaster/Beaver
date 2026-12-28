@@ -650,6 +650,8 @@ public actor TVRemotes {
             // Another kind's remote is kept there (a pairing waiting for its code, a connection in use): asking as this
             // kind would end it.
             if let kept = remotes[host], kept.driver != driver.id { return .unknown }
+            // Whoever watches that TV would see the connection: not for a question nobody at it asked.
+            if !keeps, remotes[host] == nil, driver.showsWhenConnected { return .unknown }
             checking.insert(host)
             defer { checking.remove(host) }
             let once = keeps || remotes[host] != nil ? nil : driver.make(host, view(of: driver), timing)

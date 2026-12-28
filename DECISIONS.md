@@ -5230,8 +5230,12 @@ the fake TVs only.
     a call is skipped, and one where another kind's remote is kept (a
     pairing waiting for its code) isn't asked.
   - **What each kind can say.** *Samsung:* On or Off, from its
-    description. *Google TV, Apple TV:* On or Off, over the paired
-    connection. *LG:* with no connection only whether its port answers,
+    description. *Apple TV:* On or Off, over a connection with the stored
+    key, closed right after. *Google TV:* nothing, unless Beaver is
+    connected to it: some Google TVs put "Use keyboard on mobile device
+    screen" in place of their own keyboard while a remote is connected
+    (D107), and whoever is typing on a TV nobody chose would see that
+    every 30 s (`RemoteDriver.showsWhenConnected`). *LG:* with no connection only whether its port answers,
     which reads On: registering could bring up the pairing prompt of a TV
     that forgot Beaver. *Android TV over ADB:* nothing, unless Beaver is
     connected to it (D104: no bare connect to 5555).
@@ -5244,8 +5248,8 @@ the fake TVs only.
   - **A word, not a dot:** a menu's row can't be relied on to draw one,
     a word doesn't rest on color, and VoiceOver reads it with the name.
   - **The tool** asks the same way, only a paired TV whose probe answered:
-    `on`, `off`, else `unknown` (an LG with no connection, a TV that
-    doesn't answer).
+    `on`, `off`, else `unknown` (an LG or a Google TV with no connection,
+    a TV that doesn't answer).
 - **Limits:**
   - A TV reached over a VPN or a router reads Other network though its
     keys may work; choose it and the indicator asks it.
@@ -5253,9 +5257,7 @@ the fake TVs only.
   - One TV that takes long to answer delays the next round for all, by a
     few seconds.
 - **Only a TV can tell:** that being connected to for a moment every 30 s
-  shows nothing on a Google TV or an Apple TV. A Google TV that puts "Use
-  keyboard on mobile device screen" at a text field while a remote is
-  connected (D107) may flash it. And only a hand at the window can tell
+  shows nothing on an Apple TV and wakes none. And only a hand at the window can tell
   that the list opens with the latest states, and that an open one stays
   open when a state in it changes.
 - **Alternatives:** a second connection beside one Beaver keeps (could

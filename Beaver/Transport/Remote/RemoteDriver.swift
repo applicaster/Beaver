@@ -70,6 +70,10 @@ public struct RemoteDriver: Sendable {
     /// Whether asking quietly if the TV is on (`quietPower`) connects to it when Beaver isn't connected: asked less often
     /// while it gives no answer.
     public var quietCheckConnects = false
+    /// Whether a connected remote of this kind can show on the TV: some Google TVs put "Use keyboard on mobile device
+    /// screen" in place of their own keyboard while one is connected (D107). A TV nobody chose is then only asked over a
+    /// connection Beaver has anyway (D113).
+    public var showsWhenConnected = false
     /// A box that turns the TV it is plugged into on and off with it (HDMI-CEC), if that TV's settings let it.
     public var drivesItsScreen = false
     /// What it has over another kind of the same TV that no capability tells: lost when that kind is paired instead.

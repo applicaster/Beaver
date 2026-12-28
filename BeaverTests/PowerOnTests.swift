@@ -580,6 +580,16 @@ struct PowerOnTests {
         #expect(await remotes.power(of: Self.host, driver: "fake") == .on)
         #expect(try #require(await remotes.idleAt[Self.host]) > due)
         #expect(log.calls.filter { $0 == "make" }.count == made && log.calls.last == "is it on", "another connection, or this one closed")
+
+        // A kind whose connection may show on the TV (a Google TV's keyboard notice) is only asked over one Beaver has.
+        var shown = FakeRemoteDriver.driver(id: "fake", wakes: false, log: log)
+        shown.showsWhenConnected = true
+        let quiet = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [shown])
+        let before = log.calls.count
+        #expect(await quiet.power(of: Self.host, driver: "fake", keeps: false) == .unknown && log.calls.count == before)
+        #expect(await quiet.power(of: Self.host, driver: "fake") == .on, "the chosen TV is asked as before")
+        #expect(await quiet.power(of: Self.host, driver: "fake", keeps: false) == .on, "over the connection it has")
+        #expect(RemoteDriver.all.filter(\.showsWhenConnected).map(\.id) == ["googletv"])
     }
 
     @Test("The list skips a TV a call holds, and the call goes on; a use that waited for the list's question counts from its own end")

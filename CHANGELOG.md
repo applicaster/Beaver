@@ -50,7 +50,9 @@ does the same for a manual release.
   name is followed by **On**, **Off**, **No answer**, **Not paired** or
   **Other network**, or by nothing when Beaver can't tell. It is asked
   every 30 s while the window can be seen, and shows nothing on the TVs.
-  An LG TV Beaver isn't connected to reads On as soon as it answers.
+  An LG TV Beaver isn't connected to reads On as soon as it answers; a
+  Google TV and an Android TV over ADB say nothing until Beaver is
+  connected to them.
   Agents get `power` for each TV from `remote_status` without a host.
 - **A line around the TV Remote window** shows when the Mac's keys go to
   the TV.

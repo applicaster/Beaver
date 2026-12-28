@@ -273,8 +273,9 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    network** (its address is in none of this Mac's networks; neither is
    asked). Every 30 s while the window can be seen, all TVs at once,
    and a word older than a minute goes. An LG TV Beaver isn't connected to
-   reads On when its port answers; an Android TV over ADB says nothing
-   until Beaver is connected to it.
+   reads On when its port answers; an Android TV over ADB and a Google TV
+   say nothing until Beaver is connected to them (a connection can show
+   on a Google TV, so one nobody chose gets none).
    The power button follows the TV: **Power Off** while it is on or can't
    say, **Power On** while it says Off or No answer. It is gray, reading
    **Power**, until the TV's first answer; gray for 3 s after a power off;

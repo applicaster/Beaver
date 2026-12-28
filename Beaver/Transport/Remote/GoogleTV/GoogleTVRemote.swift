@@ -507,7 +507,7 @@ extension RemoteDriver {
         RemoteDriver(
             id: GoogleTVRemote.id, name: "Google TV", platforms: ["android_tv"], pairing: .code,
             capabilities: [.keys, .text, .apps, .power, .hold], keys: RemoteKey.allCases.filter { $0 != .exit },
-            yieldsTo: [AndroidRemote.id], hasOwnWake: true, quietCheckConnects: true,
+            yieldsTo: [AndroidRemote.id], hasOwnWake: true, quietCheckConnects: true, showsWhenConnected: true,
             extras: ["typing more than plain ASCII", "working with no developer mode on the TV"],
             texts: Texts(noRemote: "nothing answers like a Google TV's remote service on ports 6467 and 6466",
                          check: "that the TV is awake and runs Android TV or Google TV (nothing has to be turned on in its "
