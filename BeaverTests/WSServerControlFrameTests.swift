@@ -9,25 +9,12 @@ import Foundation
 @Suite("WSServer control frames", .timeLimit(.minutes(1)))
 struct WSServerControlFrameTests {
 
-    /// Away from 9080 (a running Beaver), 19080 (the rebind suite) and
-    /// 19081/19084/19085 (the inbound suite): with several clients allowed
-    /// (D73), a client landing on another suite's server shows up there.
-    private static let port: UInt16 = 19_086
-
     @Test("Pings from the client are answered, not forwarded as messages")
     func pingIsNotForwarded() async throws {
-        let server = WSServer(port: Self.port)
-        try await server.start()
-        let listening = await race(timeout: .seconds(10)) {
-            for await state in server.state {
-                if case .listening = state { return true }
-            }
-            return false
-        }
-        #expect(listening == true)
+        let (server, port) = try await listeningServer()
 
         let client = URLSession.shared.webSocketTask(
-            with: URL(string: "ws://127.0.0.1:\(Self.port)")!
+            with: URL(string: "ws://127.0.0.1:\(port)")!
         )
         client.resume()
 
@@ -42,12 +29,11 @@ struct WSServerControlFrameTests {
         // A pong comes back only once the server has read its ping, so
         // anything a ping yielded is already on `inbound` before the text.
         // Several, as the SDK keeps pinging: each must still be answered.
-        for _ in 1...3 {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                client.sendPing { error in
-                    if let error { cont.resume(throwing: error) } else { cont.resume() }
-                }
+        for ping in 1...3 {
+            let failure: (any Error)? = try await callback("No pong for ping \(ping)") { done in
+                client.sendPing { done($0) }
             }
+            if let failure { throw failure }
         }
         try await client.send(.string(#"{"type":"marker"}"#))
 

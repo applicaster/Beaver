@@ -8,13 +8,8 @@ import Network
 @Suite("WSServer errors", .timeLimit(.minutes(1)))
 struct WSServerErrorTests {
 
-    private func listening(port: UInt16, handshakeTimeout: Duration = .seconds(10)) async throws -> WSServer {
-        let server = WSServer(port: port, handshakeTimeout: handshakeTimeout)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
-        return server
+    private func listening(handshakeTimeout: Duration = .seconds(10)) async throws -> (WSServer, port: UInt16) {
+        try await listeningServer { WSServer(port: $0, handshakeTimeout: handshakeTimeout) }
     }
 
     /// Polls until `condition` holds or `timeout` passes.
@@ -39,9 +34,8 @@ struct WSServerErrorTests {
 
     @Test("A connection that fails before the handshake leaves the listener's state alone and is recorded")
     func failedConnectionIsNotAListenerFailure() async throws {
-        let server = try await listening(port: 19_500)
-        let raw = NWConnection(host: "127.0.0.1", port: 19_500, using: .tcp)
-        raw.start(queue: .global())
+        let (server, port) = try await listening()
+        let raw = try await connect(toLocalPort: port)
         raw.send(content: Data("not a websocket upgrade\r\n\r\n".utf8), completion: .idempotent)
 
         #expect(await eventually { await !server.recentProblems.isEmpty })
@@ -50,7 +44,7 @@ struct WSServerErrorTests {
         raw.cancel()
 
         // A connection that gets through clears the old failures.
-        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19500")!)
+        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
         client.resume()
         _ = try await client.receive() // handshake
         #expect(await eventually { await server.recentProblems.isEmpty })
@@ -60,8 +54,8 @@ struct WSServerErrorTests {
 
     @Test("A device leaving while the listener is down doesn't hide the failure")
     func disconnectKeepsListenerFailure() async throws {
-        let server = try await listening(port: 19_501)
-        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19501")!)
+        let (server, port) = try await listening()
+        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
         client.resume()
         _ = try await client.receive() // handshake
         _ = await race(timeout: .seconds(10)) {
@@ -87,7 +81,10 @@ struct WSServerErrorTests {
 
     @Test("A first start that can't create the listener retries instead of staying deaf")
     func failedStartRetries() async throws {
-        let server = WSServer(port: 19_502)
+        // A port of this test's own: a server that has just stopped had it.
+        let (holder, port) = try await listening()
+        await holder.stop()
+        let server = WSServer(port: port)
         await server.failNextBind(NWError.posix(.EADDRINUSE))
         try await server.start()
         let state = await server.currentState
@@ -96,7 +93,7 @@ struct WSServerErrorTests {
             await server.stop()
             return
         }
-        #expect(reason.contains("19502 is in use"))
+        #expect(reason.contains("\(port) is in use"))
         #expect(reason.contains("retrying"))
         #expect(await eventually { await isListening(server.currentState) })
         await server.stop()
@@ -104,9 +101,8 @@ struct WSServerErrorTests {
 
     @Test("A connection that never finishes the WebSocket upgrade is closed and recorded")
     func unfinishedUpgradeIsClosed() async throws {
-        let server = try await listening(port: 19_503, handshakeTimeout: .milliseconds(300))
-        let raw = NWConnection(host: "127.0.0.1", port: 19_503, using: .tcp)
-        raw.start(queue: .global())
+        let (server, port) = try await listening(handshakeTimeout: .milliseconds(300))
+        let raw = try await connect(toLocalPort: port)
         // TCP only: no upgrade request.
         #expect(await eventually {
             await server.recentProblems.contains { $0.reason.contains("didn't finish the WebSocket handshake") }
@@ -119,10 +115,10 @@ struct WSServerErrorTests {
 
     @Test("stop() ends every connected client's session")
     func stopEndsSessions() async throws {
-        let server = try await listening(port: 19_504)
+        let (server, port) = try await listening()
         var clients: [URLSessionWebSocketTask] = []
         for _ in 0..<3 {
-            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19504")!)
+            let c = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
             c.resume()
             _ = try await c.receive() // handshake
             clients.append(c)
@@ -157,8 +153,8 @@ struct WSServerErrorTests {
 
     @Test("A binary frame is delivered like a text one")
     func binaryFrame() async throws {
-        let server = try await listening(port: 19_505)
-        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:19505")!)
+        let (server, port) = try await listening()
+        let client = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
         client.resume()
         _ = try await client.receive() // handshake
         let payload = Data(#"{"type":"handshake"}"#.utf8)

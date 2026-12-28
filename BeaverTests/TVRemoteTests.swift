@@ -7,7 +7,7 @@ import Synchronization
 @testable import BeaverCore
 
 /// D101: Beaver drives an LG TV like its remote, over LG's network remote (SSAP).
-@Suite("TV remote (LG SSAP, D101)")
+@Suite("TV remote (LG SSAP, D101)", .timeLimit(.minutes(1)))
 struct TVRemoteTests {
 
     private static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
@@ -115,10 +115,91 @@ struct TVRemoteTests {
         defer { tv.stop() }
         tv.register = .declines
         let (keys, remotes) = Self.setUp(tv, key: nil)
+        defer { #expect(Self.signed(tv) == [true], "a TV that takes the signed manifest never sees the other") }
         await #expect(throws: TVRemoteError.pairingDeclined(host: "127.0.0.1")) {
             try await remotes.pair("127.0.0.1", timeout: .seconds(5))
         }
         #expect(keys.hosts().isEmpty)
+    }
+
+    /// Whether each `register` the TV got had the signed manifest.
+    private static func signed(_ tv: FakeLGTV) -> [Bool] { tv.registers.map { $0["manifest"]?["signed"] != nil } }
+
+    @Test("A TV that refuses the signed manifest is paired with the unsigned one, on the same socket, and gets that first from then on")
+    func unsignedPairs() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.x"])
+        let (keys, remotes) = Self.setUp(tv, key: nil)
+        guard case .paired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .paired"); return
+        }
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+        #expect(Self.signed(tv) == [true, false] && tv.opened == 1)
+        let asked = tv.registers.last?["manifest"]?["permissions"]?.array ?? []
+        #expect(asked.contains("LAUNCH") && asked.contains("READ_LGE_SDX") && asked.filter { $0 == "CONTROL_POWER" }.count == 1)
+        #expect(tv.registers.last?["manifest"]?["signatures"] == nil)
+
+        guard case .alreadyPaired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .alreadyPaired"); return
+        }
+        #expect(Self.signed(tv) == [true, false, false])
+    }
+
+    @Test("The same with a stored key: a call registers unsigned with it, and the key stays")
+    func unsignedWithKey() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.x"])
+        let (keys, remotes) = Self.setUp(tv)
+        #expect(try await remotes.withRemote("127.0.0.1") { try await $0.foregroundApp() } == "com.x")
+        #expect(Self.signed(tv) == [true, false] && tv.registers.map { $0["client-key"] } == ["K1", "K1"])
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+    }
+
+    @Test("Both manifests refused: the TV's own words, not a declined pairing nobody was asked about", arguments: [nil, "K1"])
+    func bothRefused(key: String?) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refuses
+        let (keys, remotes) = Self.setUp(tv, key: key)
+        let refused = TVRemoteError.refused(what: "the registration", text: FakeLGTV.refusal)
+        await #expect(throws: refused) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(Self.signed(tv) == [true, false])
+        #expect(refused.localizedDescription.contains(FakeLGTV.refusal))
+        #expect(keys.load("127.0.0.1")?.clientKey == key)
+        // Nothing was learned: the signed one goes first again.
+        await #expect(throws: refused) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(Self.signed(tv) == [true, false, true, false])
+    }
+
+    @Test("A TV that hangs up after refusing the signed manifest gets the unsigned one first on the next connection")
+    func refusesAndHangsUp() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .prompts(thenKey: "K1"))
+        tv.hangUpAfterRefusing()
+        let (keys, remotes) = Self.setUp(tv, key: nil)
+        await #expect(throws: TVRemoteError.self) { try await remotes.pair("127.0.0.1", timeout: .seconds(5)) }
+        #expect(keys.hosts().isEmpty)
+        guard case .paired = try await remotes.pair("127.0.0.1", timeout: .seconds(5)) else {
+            Issue.record("expected .paired"); return
+        }
+        #expect(Self.signed(tv) == [true, false] && tv.opened == 2)
+        #expect(keys.load("127.0.0.1")?.clientKey == "K1")
+    }
+
+    @Test("The unsigned manifest's prompt declined is pairingDeclined")
+    func unsignedDeclined() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .refusesSigned(then: .declines)
+        let (_, remotes) = Self.setUp(tv, key: nil)
+        await #expect(throws: TVRemoteError.pairingDeclined(host: "127.0.0.1")) {
+            try await remotes.pair("127.0.0.1", timeout: .seconds(5))
+        }
     }
 
     @Test("Without a key nothing registers: withRemote is notPaired, reachable only opens a socket")
@@ -195,12 +276,15 @@ struct TVRemoteTests {
         tv.register = .acceptsKey("K1")
         tv.answer("ssap://com.webos.service.ime/insertText", [:])
         tv.answer("ssap://com.webos.service.ime/sendEnterKey", [:])
+        tv.answer("ssap://com.webos.service.ime/deleteCharacters", [:])
         let (_, remotes) = Self.setUp(tv)
         try await remotes.withRemote("127.0.0.1") { remote in
             try await remote.type("héllo", replace: true)
+            try await remote.erase(2)
             try await remote.enter()
         }
         #expect(tv.requests("ssap://com.webos.service.ime/insertText") == [["text": "héllo", "replace": true]])
+        #expect(tv.requests("ssap://com.webos.service.ime/deleteCharacters") == [["count": 2]])
         #expect(tv.requests("ssap://com.webos.service.ime/sendEnterKey").count == 1)
     }
 
@@ -225,6 +309,111 @@ struct TVRemoteTests {
         #expect(list == [RemoteApp(id: "com.x", title: "X"), RemoteApp(id: "youtube.leanback.v4", title: "YouTube")])
         #expect(tv.requests("ssap://system.launcher/launch") == [["id": "com.x"]])
         #expect(tv.requests("ssap://system.launcher/close") == [["id": "com.x"]])
+    }
+
+    // MARK: - INPUT and power off (D108)
+
+    private static let inputs = "ssap://tv/getExternalInputList", switchInput = "ssap://tv/switchInput"
+    private static let foreground = "ssap://com.webos.applicationManager/getForegroundAppInfo"
+    private static let powerState = "ssap://com.webos.service.tvpower/power/getPowerState", turnOff = "ssap://system/turnOff"
+
+    private static func input(_ n: Int, connected: Bool) -> JSON {
+        ["id": .string("HDMI_\(n)"), "label": .string("HDMI \(n)"), "connected": .bool(connected), "appId": .string("com.webos.app.hdmi\(n)")]
+    }
+
+    @Test("INPUT: the connected input after the one in front, round to the first; the first when an app is in front; all count when none is marked", arguments: [
+        ("com.webos.app.hdmi1", [true, false, true], "HDMI_3"),
+        ("com.webos.app.hdmi3", [true, false, true], "HDMI_1"),
+        ("com.example.app", [false, true, true], "HDMI_2"),
+        ("com.webos.app.hdmi1", [false, false, false], "HDMI_2"),
+        ("com.webos.app.hdmi1", [false, true], "HDMI_2"),
+    ])
+    func inputSwitches(_ front: String, _ connected: [Bool], _ expected: String) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer(Self.inputs, ["devices": .array(connected.enumerated().map { Self.input($0.offset + 1, connected: $0.element) })])
+        tv.answer(Self.foreground, ["appId": .string(front)])
+        tv.answer(Self.switchInput, [:])
+        let (_, remotes) = Self.setUp(tv)
+        try await remotes.withRemote("127.0.0.1") { try await $0.press(.input) }
+        #expect(tv.requests(Self.switchInput) == [["inputId": .string(expected)]])
+        #expect(tv.keyFrames.isEmpty && tv.requests(Self.pointerURI).isEmpty)
+    }
+
+    @Test("INPUT with nowhere to go sends nothing and says so; the TV's refusal of the list or of the switch is passed on")
+    func inputRefused() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer(Self.foreground, ["appId": "com.webos.app.hdmi1"])
+        let (_, remotes) = Self.setUp(tv)
+        func failure() async throws -> TVRemoteError? {
+            do { try await remotes.withRemote("127.0.0.1") { try await $0.press(.input) } } catch { return error as? TVRemoteError }
+            return nil
+        }
+        #expect(try await failure() == .refused(what: "tv/getExternalInputList", text: "404 no such service or method"))
+        tv.answer(Self.inputs, ["devices": [Self.input(1, connected: true), Self.input(2, connected: false)]])
+        let only = try #require(try await failure()?.localizedDescription)
+        #expect(only.contains("HDMI 1 is the TV's only connected input and is on screen already") && only.contains("sent nothing"), "\(only)")
+        tv.answer(Self.inputs, ["devices": []])
+        #expect(try await failure()?.localizedDescription.contains("lists no input") == true)
+        #expect(tv.requests(Self.switchInput).isEmpty)
+        tv.answer(Self.inputs, ["devices": [Self.input(1, connected: true), Self.input(2, connected: true)]])
+        tv.answer(Self.switchInput, ["returnValue": false, "errorText": "401 insufficient permissions"])
+        #expect(try await failure() == .refused(what: "tv/switchInput", text: "401 insufficient permissions"))
+        #expect(tv.requests(Self.switchInput).count == 1)
+    }
+
+    @Test("Power off: turnOff once, on a TV that says it is on or doesn't say; never to one in standby, which it would turn on", arguments: [
+        ("Active", true), ("Screen Off", true), (nil, true), ("Active Standby", false), ("Suspend", false), ("Power Off", false),
+    ])
+    func powerOff(_ state: String?, _ told: Bool) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        if let state { tv.answer(Self.powerState, ["state": .string(state)]) }
+        tv.answer(Self.turnOff, [:])
+        let (_, remotes) = Self.setUp(tv)
+        #expect(try await remotes.powerOff("127.0.0.1") == (told ? .sent : .alreadyOff))
+        #expect(tv.requests(Self.turnOff).count == (told ? 1 : 0))
+    }
+
+    @Test("A TV that hangs up on turnOff without a word was told, once; one that refuses it wasn't")
+    func powerOffHangsUp() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let (_, remotes) = Self.setUp(tv)
+        await #expect(throws: TVRemoteError.refused(what: "system/turnOff", text: "404 no such service or method")) {
+            try await remotes.powerOff("127.0.0.1")
+        }
+        tv.silence(Self.turnOff)
+        let told = Task { try await remotes.powerOff("127.0.0.1") }
+        try await until { tv.requests(Self.turnOff).count == 2 }
+        tv.drop()
+        #expect(try await told.value == .sent)
+        #expect(tv.requests(Self.turnOff).count == 2)
+    }
+
+    @Test("A TV that doesn't say in time whether it is on is sent no turnOff: in standby that would turn it on")
+    func powerOffUnsure() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.silence(Self.powerState)
+        tv.answer(Self.turnOff, [:])
+        let keys = MemoryRemoteKeyStore()
+        keys.save(RemoteCredential(driver: "lg", clientKey: "K1"), for: "127.0.0.1")
+        let remotes = TVRemotes(keys: keys, urls: { _ in [tv.url] }, infoTimeout: .milliseconds(300))
+        do {
+            _ = try await remotes.powerOff("127.0.0.1")
+            Issue.record("told a TV that may be off")
+        } catch {
+            #expect(error.localizedDescription.contains("didn't say whether it is on")
+                    && error.localizedDescription.contains("Beaver sent none; try again"), "\(error.localizedDescription)")
+        }
+        #expect(tv.requests(Self.powerState).count == 1 && tv.requests(Self.turnOff).isEmpty)
     }
 
     // MARK: - Screenshot
@@ -389,7 +578,7 @@ struct TVRemoteTests {
             try await remote.launch("com.nope")
         }
         tv.silence("ssap://system.launcher/close")
-        await #expect(throws: TVRemoteError.noAnswer(what: "system.launcher/close")) {
+        await #expect(throws: TVRemoteError.unconfirmed(what: "the close of com.nope")) {
             try await remote.close("com.nope")
         }
         #expect(TVRemoteError.refused(what: "system.launcher/launch", text: "app not found").localizedDescription
@@ -680,6 +869,10 @@ final class FakeLGTV: Sendable {
         case prompts(thenKey: String)
         case promptsForever
         case declines
+        /// An error before any prompt.
+        case refuses
+        /// `.refuses` a signed manifest, as new firmware does, and answers an unsigned one as `then` says.
+        indirect case refusesSigned(then: Register)
         /// Never registers: sends `frames` unrelated replies to the register id, 100 ms apart.
         case chatters(frames: Int)
     }
@@ -697,6 +890,7 @@ final class FakeLGTV: Sendable {
 
     /// What the TV names as its key socket: its own interface, not ours.
     static let pointerPath = "ws://10.0.0.99:1/resources/7a2c/netinput.pointer.sock?token=1"
+    static let refusal = "403 Pairing rejected: blacklisted certificate detected"
     static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
 
     private struct State {
@@ -721,6 +915,7 @@ final class FakeLGTV: Sendable {
         var keySocketSilent = false
         /// `hangUpAfterRegistering()`: close the main socket after `registered`, then answer no connection.
         var hangUp = false
+        var hangUpAfterRefusing = false
         var deaf = false
     }
     private let state = Mutex(State())
@@ -757,6 +952,8 @@ final class FakeLGTV: Sendable {
     }
     /// The TV closes the main socket right after `registered`, and from then on never answers a connection.
     func hangUpAfterRegistering() { state.withLock { $0.hangUp = true } }
+    /// Closes the connection right after an error that refuses a registration.
+    func hangUpAfterRefusing() { state.withLock { $0.hangUpAfterRefusing = true } }
 
     var messages: [JSON] { state.withLock { $0.messages } }
     var keyFrames: [String] { state.withLock { $0.keyFrames } }
@@ -785,13 +982,9 @@ final class FakeLGTV: Sendable {
         let ws = try NWListener(using: params)
         let http = try NWListener(using: httpParams)
         let queue = DispatchQueue(label: "FakeLGTV.start")
-        for listener in [ws, http] {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                let once = Mutex(false)
-                listener.newConnectionHandler = { $0.cancel() }
-                listener.stateUpdateHandler = { if case .ready = $0, !once.withLock({ let was = $0; $0 = true; return was }) { done.resume() } }
-                listener.start(queue: queue)
-            }
+        for (listener, name) in [(ws, "The fake LG TV's socket listener"), (http, "The fake LG TV's HTTP listener")] {
+            listener.newConnectionHandler = { $0.cancel() }
+            try await listener.startListening(as: name, on: queue)
         }
         let tv = FakeLGTV(ws: ws, http: http)
         ws.newConnectionHandler = { [weak tv] in tv?.serveSocket($0) }
@@ -850,7 +1043,12 @@ final class FakeLGTV: Sendable {
                 let hangUp = state.withLock { s in s.deaf = s.deaf || s.hangUp; return s.hangUp }
                 if hangUp { Self.send(reply, on: c) { c.cancel() } } else { Self.send(reply, on: c) }
             }
+            var register = register
+            if case .refusesSigned(let then) = register { register = m["payload"]?["manifest"]?["signed"] == nil ? then : .refuses }
             switch register {
+            case .refuses, .refusesSigned:
+                let refusal: JSON = ["type": "error", "id": id, "error": .string(Self.refusal), "payload": [:]]
+                if state.withLock({ $0.hangUpAfterRefusing }) { Self.send(refusal, on: c) { c.cancel() } } else { Self.send(refusal, on: c) }
             case .acceptsKey(let k):
                 registered(k)
             case .prompts(let k):

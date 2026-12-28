@@ -5,7 +5,7 @@ import Synchronization
 @testable import BeaverCore
 
 /// D94: Beaver reads a smart TV over the Chrome DevTools Protocol itself.
-@Suite("Connect a TV (native CDP bridge, D94)")
+@Suite("Connect a TV (native CDP bridge, D94)", .timeLimit(.minutes(1)))
 struct TVConnectTests {
 
     private static func json(_ s: String) -> [String: Any] {
@@ -162,18 +162,14 @@ struct TVConnectTests {
 
     @Test("Connect: register, the TV's lines, a page reload re-registers, Disconnect stops the bridge")
     func endToEnd() async throws {
-        let server = WSServer(port: 19_400)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        let (server, port) = try await listeningServer()
         let inbound = Inbox()
         let drain = Task { for await item in server.inbound { inbound.add(item) } }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
 
         let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort),
-                                  beaver: URL(string: "ws://127.0.0.1:19400")!, retryDelay: .milliseconds(100),
+                                  beaver: URL(string: "ws://127.0.0.1:\(port)")!, retryDelay: .milliseconds(100),
                                   ping: .milliseconds(100), timeout: .seconds(2))
         try await bridge.start()
         #expect(await bridge.isRunning)
@@ -226,12 +222,15 @@ struct TVConnectTests {
     func errors() async throws {
         let tv = try await FakeTV.start()
         defer { tv.stop() }
-        func start(_ port: Int = 0, beaver: String = "ws://127.0.0.1:19401") async throws {
+        // The fake TV answers on loopback, but a busy Mac can take it past a
+        // short timeout, and a late answer is "unreachable". Only the step
+        // that waits for the timeout gets a short one.
+        func start(_ port: Int = 0, timeout: Duration = .seconds(30)) async throws {
             try await TVBridge(host: "127.0.0.1", port: port == 0 ? Int(tv.httpPort) : port,
-                               beaver: URL(string: beaver)!, timeout: .milliseconds(300)).start()
+                               beaver: URL(string: "ws://127.0.0.1:19401")!, timeout: timeout).start()
         }
-        func error(_ port: Int = 0) async -> TVBridgeError? {
-            do { try await start(port); return nil } catch { return error as? TVBridgeError }
+        func error(timeout: Duration = .seconds(30)) async -> TVBridgeError? {
+            do { try await start(timeout: timeout); return nil } catch { return error as? TVBridgeError }
         }
         tv.pages = { _ in "[]" }
         await #expect(throws: TVBridgeError.noPage) { try await start() }
@@ -244,8 +243,8 @@ struct TVConnectTests {
         // The page is listed but doesn't answer Runtime.enable: the first attach fails, nothing "connects".
         tv.pages = FakeTV.onePage
         tv.answers = false
-        guard case .attachFailed(_, let reason) = await error() else { Issue.record("attachFailed"); return }
-        #expect(reason == "no answer in 0 s")
+        guard case .attachFailed(_, let reason) = await error(timeout: .seconds(2)) else { Issue.record("attachFailed"); return }
+        #expect(reason == "no answer in 2 s")
         tv.answers = true
         // The TV is fine but Beaver isn't listening: the reason, and where to look.
         guard case .beaverUnavailable(let why) = await error() else { Issue.record("beaverUnavailable"); return }
@@ -274,17 +273,13 @@ struct TVConnectTests {
 
     @Test("A TV that stops answering pings is found again: the bridge reattaches when it wakes")
     func sleepingTV() async throws {
-        let server = WSServer(port: 19_402)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        let (server, port) = try await listeningServer()
         let inbound = Inbox()
         let drain = Task { for await item in server.inbound { inbound.add(item) } }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
-        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19402")!,
-                                  retryDelay: .milliseconds(100), ping: .milliseconds(100), timeout: .milliseconds(300))
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!,
+                                  retryDelay: .milliseconds(100), ping: .milliseconds(100), timeout: .seconds(2))
         try await bridge.start()
         try await until { tv.methods.count == 2 }
 
@@ -294,23 +289,56 @@ struct TVConnectTests {
         tv.title = "Zapp App (woke up)"
         tv.asleep = false
         _ = try await inbound.first { $0.handshake?.appName == "Zapp App (woke up) @ 127.0.0.1:\(tv.httpPort)" }
-        #expect(tv.methods.count == 4)
+        // The bridge registers once Runtime.enable is answered; the TV reads Log.enable after that.
+        try await until { tv.methods.count == 4 }
         #expect(await bridge.isRunning)
         await bridge.stop()
         await server.stop()
     }
 
+    @Test("A page that logs and closes isn't a TV that stopped answering: a ping fails on the closed socket")
+    func closeWhileReading() async throws {
+        // A ping every millisecond: the bridge needs longer than that to read the lines, so a ping goes
+        // out onto the closed socket before the bridge has seen the close. Now and then the close is a
+        // reset that lands as a ping goes out; URLSession misses it, and the second ping of that wait fails.
+        let end = try await pageEnd(ping: .milliseconds(1)) { $0.closePage(afterLogging: 500) }
+        #expect(!end.contains("stopped answering"), "\(end)")
+    }
+
+    @Test("A page that logs and is reset isn't a TV that stopped answering: URLSession hides the reset, the next ping fails on it")
+    func resetWhileReading() async throws {
+        // A reset that comes behind lines not yet read never ends `receive()`. The first ping goes out
+        // after it and fails at once; that ends the socket.
+        let end = try await pageEnd(ping: .milliseconds(200)) { $0.closePage(afterLogging: 200, reset: true) }
+        #expect(!end.contains("stopped answering"), "\(end)")
+    }
+
+    /// The bridge's line about a page that `end` ended.
+    private func pageEnd(ping: Duration, _ end: (FakeTV) -> Void) async throws -> String {
+        let (server, port) = try await listeningServer()
+        let inbound = Inbox()
+        let drain = Task { for await item in server.inbound { inbound.add(item) } }
+        let tv = try await FakeTV.start()
+        defer { drain.cancel(); tv.stop() }
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!,
+                                  ping: ping, timeout: .seconds(2))
+        try await bridge.start()
+        try await until { tv.methods.count == 2 }
+
+        end(tv)
+        let line = try await inbound.first { $0.event?.category == "bridge" && $0.event?.message.hasSuffix("— reconnecting") == true }
+        await bridge.stop()
+        await server.stop()
+        return line.event?.message ?? ""
+    }
+
     @Test("Cancelling a Connect after the bridge started stops it: no TV appears")
     func cancelStops() async throws {
-        let server = WSServer(port: 19_403)
-        try await server.start()
-        _ = await race(timeout: .seconds(10)) {
-            for await state in server.state { if case .listening = state { return } }
-        }
+        let (server, port) = try await listeningServer()
         let drain = Task { for await _ in server.inbound {} }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
-        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19403")!)
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!)
         let connect = Task { try await bridge.connect(wait: .seconds(30)) { nil } }
         try await until { await bridge.isRunning }
         connect.cancel()
@@ -324,14 +352,21 @@ struct TVConnectTests {
     @MainActor func oneConnectPerTV() async throws {
         let connects = TVConnects()
         let runs = Mutex(0)
+        // The Connect stays unfinished until both callers are in, however long the second takes to get there.
+        let (held, hold) = AsyncStream<Never>.makeStream()
         let work: @MainActor () async throws -> Int64 = {
             runs.withLock { $0 += 1 }
-            try await Task.sleep(for: .milliseconds(200))
+            for await _ in held {}
             return 42
         }
-        async let a = connects.run("cdp-10.0.0.5:9222", work)
-        async let b = connects.run("cdp-10.0.0.5:9222", work)
-        #expect(try await [a, b] == [42, 42])
+        // A caller says it is here and, without leaving the main actor, is in `run` waiting for the Connect.
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let callers = (0..<2).map { _ in
+            Task { arrived.yield(); return try await connects.run("cdp-10.0.0.5:9222", work) }
+        }
+        for caller in 1...2 { try await next(of: arrivals, "caller \(caller) didn't start") }
+        hold.finish()
+        #expect(try await [callers[0].value, callers[1].value] == [42, 42])
         #expect(runs.withLock { $0 } == 1)
         // Done: the next Connect runs again.
         #expect(try await connects.run("cdp-10.0.0.5:9222", work) == 42)
@@ -343,15 +378,18 @@ struct TVConnectTests {
     @MainActor func cancelOnlyMine() async throws {
         let connects = TVConnects()
         let runs = Mutex(0)
+        // The first Connect never finishes by itself: only the cancel ends it, whenever it comes
+        // (after a minute the test fails instead of waiting on). The second caller's own is done at once.
         let work: @MainActor () async throws -> Int64 = {
-            runs.withLock { $0 += 1 }
-            try await Task.sleep(for: .milliseconds(200))
+            if runs.withLock({ $0 += 1; return $0 }) == 1 { try await Task.sleep(for: .seconds(60)) }
             return 7
         }
         let first = Task { try await connects.run("cdp-tv:9222", work) }
         try await until { runs.withLock { $0 } == 1 }
-        let second = Task { try await connects.run("cdp-tv:9222", work) }
-        try await Task.sleep(for: .milliseconds(20))
+        // The second caller says it is here and, without leaving the main actor, waits in `run` for the first Connect.
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let second = Task { arrived.yield(); return try await connects.run("cdp-tv:9222", work) }
+        try await next(of: arrivals, "the second caller didn't start")
         first.cancel()
         await #expect(throws: CancellationError.self) { try await first.value }
         #expect(try await second.value == 7)
@@ -489,13 +527,9 @@ private final class FakeTV: Sendable {
         params.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
         let ws = try NWListener(using: params, on: .any)
         let queue = DispatchQueue(label: "FakeTV.start")
-        for listener in [http, ws] {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                let once = Mutex(false)
-                listener.newConnectionHandler = { $0.cancel() }
-                listener.stateUpdateHandler = { if case .ready = $0, !once.withLock({ let was = $0; $0 = true; return was }) { done.resume() } }
-                listener.start(queue: queue)
-            }
+        for (listener, name) in [(http, "The fake TV's HTTP listener"), (ws, "The fake TV's page listener")] {
+            listener.newConnectionHandler = { $0.cancel() }
+            try await listener.startListening(as: name, on: queue)
         }
         let tv = FakeTV(http: http, ws: ws)
         http.newConnectionHandler = { [weak tv] in tv?.serveHTTP($0) }
@@ -548,9 +582,11 @@ private final class FakeTV: Sendable {
         }
     }
 
-    private static func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode = .text, on c: NWConnection) {
+    private static func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode = .text, on c: NWConnection,
+                             then sent: (@Sendable () -> Void)? = nil) {
         let context = NWConnection.ContentContext(identifier: "cdp", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)])
-        c.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        let completion: NWConnection.SendCompletion = if let sent { .contentProcessed { _ in sent() } } else { .idempotent }
+        c.send(content: data, contentContext: context, isComplete: true, completion: completion)
     }
 
     /// A CDP notification from the TV.
@@ -561,4 +597,15 @@ private final class FakeTV: Sendable {
 
     /// The app reloads: its page's socket closes.
     func closePage() { state.withLock { $0.page }?.cancel() }
+
+    /// The app logs `lines` lines and goes at once, as on a reload or a crash: its page's socket is
+    /// closed, or with `reset` torn down, while the bridge still has most of them to read.
+    func closePage(afterLogging lines: Int, reset: Bool = false) {
+        guard let c = state.withLock({ $0.page }) else { return }
+        func line(_ n: Int) -> Data {
+            Data(#"{"method":"Runtime.consoleAPICalled","params":{"type":"log","args":[{"type":"string","value":"last words \#(n)"}]}}"#.utf8)
+        }
+        for n in 1..<lines { Self.send(line(n), on: c) }
+        Self.send(line(lines), on: c) { reset ? c.forceCancel() : c.cancel() }
+    }
 }

@@ -12,19 +12,14 @@ private final class Inbound {
     var disconnected = 0
     private var tasks: [Task<Void, Never>] = []
 
-    init(port: UInt16) throws {
+    init(_ server: WSServer) throws {
         store = try LogStore(source: .inMemory)
-        server = WSServer(port: port)
+        self.server = server
         router = SessionRouter(store: store, host: host)
         host.onClose = { [server] in await server.close($0) }  // as AppEnvironment.closeConnection
     }
 
-    func start() async throws {
-        try await server.start()
-        let ready = AsyncStream<Void>.makeStream()
-        tasks.append(Task { @MainActor in
-            for await state in self.server.state { if case .listening = state { ready.continuation.yield() } }
-        })
+    func start() {
         tasks.append(Task { @MainActor in
             for await item in self.server.inbound {
                 switch item {
@@ -47,7 +42,6 @@ private final class Inbound {
                 }
             }
         })
-        _ = await race(timeout: .seconds(10)) { for await _ in ready.stream { return } }
     }
 
     func stop() async {
@@ -99,16 +93,15 @@ private func socket(_ port: UInt16) async throws -> URLSessionWebSocketTask {
     return c
 }
 
-/// Ports 19600-19609 are this suite's; other WS suites use 19080-19098, 19400s, 19500s.
 @Suite("One app launch, one session, over a socket (D97)", .serialized, .timeLimit(.minutes(2)))
 @MainActor
 struct LaunchTakeoverSocketTests {
 
     @Test("Same launch reconnects while the old socket is still open: one session, the old socket closed")
     func reconnectWhileOldOpen() async throws {
-        let port: UInt16 = 19_600
-        let p = try Inbound(port: port)
-        try await p.start()
+        let (server, port) = try await listeningServer()
+        let p = try Inbound(server)
+        p.start()
         let a = try await socket(port)
         try await a.send(.data(handshakeFrame(launch: "L1", device: "D1")))
         try await a.send(.data(eventFrame("a1")))
@@ -143,9 +136,9 @@ struct LaunchTakeoverSocketTests {
 
     @Test("20 overlapping reconnects of one launch stay one session with every event")
     func overlappingReconnects() async throws {
-        let port: UInt16 = 19_601
-        let p = try Inbound(port: port)
-        try await p.start()
+        let (server, port) = try await listeningServer()
+        let p = try Inbound(server)
+        p.start()
         var sockets: [URLSessionWebSocketTask] = []
         for i in 0..<20 {
             let c = try await socket(port)

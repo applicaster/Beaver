@@ -5,19 +5,20 @@
 //  D101: an LG webOS TV's network remote (SSAP), the protocol LG's own
 //  phone app and bscpylgtv speak. A port of tester-army's
 //  `runner/drivers/lg-ssap.js`, plus text, apps and screenshot. A WebSocket
-//  registers with a signed manifest; the TV prompts the first time and
+//  registers with a signed manifest (new firmware takes only an unsigned one);
+//  the TV prompts the first time and
 //  answers with a client key that later registrations send instead. Remote
 //  buttons go to a second socket, the pointer input socket, as small text
 //  frames.
 //
 
-import CryptoKit
 import Foundation
 import ImageIO
-import Synchronization
 
-actor LGRemote: TVRemote {
-    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .screenshot]
+actor LGRemote: RemoteConnection {
+    nonisolated let capabilities: Set<RemoteCapability> = [.keys, .text, .apps, .screenshot, .power]
+    /// LG's names are the neutral ones (OK is ENTER on the wire, `press`; INPUT is a request, `nextInput`): every key.
+    nonisolated let keys: [RemoteKey] = RemoteKey.allCases
 
     static let pointerURI = "ssap://com.webos.service.networkinput/getPointerInputSocket"
     static let screenshotLimit = 10 << 20
@@ -29,7 +30,7 @@ actor LGRemote: TVRemote {
     static let infoTimeout = Duration.seconds(5)
 
     private let host: String
-    private let keys: any RemoteKeyStore
+    private let credentials: any RemoteKeyStore
     private let urls: @Sendable (String) -> [URL]
     /// The budget for getting ready (`readyTimeout`), or for a probe.
     private let connectTimeout: Duration
@@ -44,6 +45,8 @@ actor LGRemote: TVRemote {
     private var mainURL: URL?
     /// The candidate that answered last: tried first next time.
     private var preferred: URL?
+    /// This TV refused the signed manifest: the unsigned one goes first next time, until the TV refuses that too.
+    private var takesUnsigned = false
     private var pointer: URLSessionWebSocketTask?
     /// When getting ready must be done in the current hold, set by `beginHold` and kept until the next one
     /// (`TVRemotes` holds the TV for every call); nil only for a remote never held (a probe, a test).
@@ -51,6 +54,8 @@ actor LGRemote: TVRemote {
     private var pending: [String: Pending] = [:]
     private var lastRequest = 0
     private var lastToken = 0
+    /// The text of the last `type`, until an `enter`: the TV's words in either may echo it.
+    private var typed: String?
 
     /// Replies to one id, in order, and who waits for the next one.
     private struct Pending {
@@ -66,7 +71,7 @@ actor LGRemote: TVRemote {
          connectTimeout: Duration = LGRemote.readyTimeout, requestTimeout: Duration = .seconds(10),
          registerTimeout: Duration = .seconds(5), infoTimeout: Duration = LGRemote.infoTimeout) {
         self.host = host
-        self.keys = keys
+        credentials = keys
         self.urls = urls
         self.connectTimeout = connectTimeout
         self.requestTimeout = requestTimeout
@@ -93,15 +98,9 @@ actor LGRemote: TVRemote {
         credential?.certSHA256 == nil ? urls : urls.filter { $0.scheme == "wss" }
     }
 
-    /// The TLS rule (trust on first use): the hash to store with the key,
-    /// nil when there's nothing new to store (plain `ws`, or the same
-    /// certificate); a different certificate throws before anything is sent.
-    // ponytail: §8 item 8 — if LG's certificates aren't stable per TV, drop this rule (and the stored hash).
+    /// The TLS rule, shared with other drivers since D104 (`RemoteTLS`).
     static func checkCertificate(stored: String?, presented: String?, host: String) throws -> String? {
-        guard let presented else { return nil }
-        guard let stored else { return presented }
-        guard stored == presented else { throw TVRemoteError.certificateChanged(host: host) }
-        return nil
+        try RemoteTLS.checkCertificate(stored: stored, presented: presented, host: host)
     }
 
     /// The TV names its own interface in the key socket's address, which may
@@ -156,6 +155,7 @@ actor LGRemote: TVRemote {
     // MARK: - TVRemote
 
     func press(_ key: RemoteKey) async throws {
+        if key == .input { return try await nextInput() }
         let ready = readyDeadline()
         try await ensureConnected(by: ready)
         if pointer == nil { try await openPointer(by: ready) }
@@ -171,14 +171,128 @@ actor LGRemote: TVRemote {
         }
     }
 
+    /// The key socket has no input button (D108): the input after the one in front, among those the TV marks connected
+    /// (all of them when it marks none); the first when an app is in front.
+    // ponytail: the reply's fields are bscpylgtv's and aiowebostv's, not seen on a TV (D108, "Only a TV can tell").
+    private func nextInput() async throws {
+        let all = try await request("ssap://tv/getExternalInputList")["devices"]?.array ?? []
+        let connected = all.filter { $0["connected"]?.bool == true }
+        let inputs = connected.isEmpty ? all : connected
+        let front = try await foregroundApp()
+        let current = front.flatMap { app in inputs.firstIndex { $0["appId"]?.string == app } }
+        let next = current.map { ($0 + 1) % inputs.count } ?? 0
+        guard inputs.indices.contains(next), let id = inputs[next]["id"]?.string else {
+            throw TVRemoteError.unsupported(what: "The TV lists no input to switch to, so Beaver sent nothing",
+                                            instead: "Choose the source with the TV's own remote")
+        }
+        guard next != current else {
+            throw TVRemoteError.unsupported(
+                what: "\(TVText.clean(inputs[next]["label"]?.string ?? id)) is the TV's only connected input and is on screen already, "
+                    + "so Beaver sent nothing",
+                instead: "HOME leaves it, and so does launching an app")
+        }
+        _ = try await request("ssap://tv/switchInput", ["inputId": .string(id)], acts: "the INPUT key")
+    }
+
+    /// `turnOff` can turn a TV in standby on (bscpylgtv and aiowebostv both look first, for that reason), and one with
+    /// Quick Start+ still answers there: these states get nothing.
+    private static let offStates: Set<String> = ["Power Off", "Suspend", "Active Standby"]
+
+    // ponytail: an older webOS that doesn't name its state, or refuses to, is taken to be on, since its remote answers.
+    func powerOff() async throws -> Bool {
+        try await ensureConnected(by: readyDeadline())
+        let on: Bool?
+        do {
+            on = try await isOn(by: .now.advanced(by: infoTimeout))
+        } catch TVRemoteError.noAnswer, TVRemoteError.unreachable {
+            // One in standby may be the one that doesn't answer.
+            throw TVRemoteError.unreachable(host: host, reason: "it didn't say whether it is on, and a power off can turn on a TV in "
+                + "standby, so Beaver sent none; try again")
+        }
+        // One that doesn't say is taken to be on (D108).
+        guard on != false else { return false }
+        _ = try await request("ssap://system/turnOff", acts: "power off")
+        return true
+    }
+
+    func isOn(by deadline: ContinuousClock.Instant) async throws -> Bool? { try await isOn(by: deadline, connecting: true) }
+
+    /// `connecting` false: only on the connection there is; `Dropped` without one.
+    private func isOn(by deadline: ContinuousClock.Instant, connecting: Bool) async throws -> Bool? {
+        let uri = "ssap://com.webos.service.tvpower/power/getPowerState", reply: JSON
+        if connecting {
+            try await ensureConnected(by: deadline)
+        } else if main == nil {
+            throw Dropped()
+        }
+        do {
+            // A connection that drops meanwhile isn't opened again when `ready` has passed.
+            reply = connecting ? try await request(uri, ready: deadline, replyBy: deadline)
+                : try await requestOnce(uri, nil, acts: nil, ready: .now, replyBy: deadline)
+        } catch TVRemoteError.refused {
+            return nil
+        }
+        return reply["state"]?.string.map { !Self.offStates.contains($0) }
+    }
+
+    /// Registering again could make a TV that forgot Beaver show its prompt, so without a connection this only sees whether
+    /// a remote port takes one.
+    // ponytail: an LG turned off by its own remote whose standby keeps the network up reads as answering, until a key goes
+    // out and opens a connection to ask on.
+    func quietPower(by deadline: ContinuousClock.Instant) async -> TVPower {
+        guard let credential = credentials.load(host) else { return .unknown }
+        do {
+            return switch try await isOn(by: deadline, connecting: false) { case true?: .on; case false?: .off; case nil: .answers }
+        } catch TVRemoteError.noAnswer {
+            // Kept, a connection the TV went away on would never answer again.
+            closeSockets()
+            return .noAnswer
+        } catch {
+            guard !Task.isCancelled else { return .unknown }
+        }
+        for url in Self.candidates(urls(host), credential: credential) {
+            guard let port = url.port.flatMap(UInt16.init(exactly:)), let address = url.host else { continue }
+            do {
+                await (try CompanionConnection.open(host: address, port: port, by: deadline)).close()
+                return .answers
+            } catch { if case .timedOut = error { return .noAnswer } }
+        }
+        return .noAnswer
+    }
+
     // §8 item 1, seen on a webOS 4.0 TV: a focused <input> opens the TV's keyboard and the text lands there; with
     // no field focused the TV accepts the text silently, so success means sent, not typed.
-    func type(_ text: String, replace: Bool) async throws {
-        _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)])
+    @discardableResult
+    func type(_ text: String, replace: Bool) async throws -> Bool? {
+        typed = text
+        do {
+            _ = try await request("ssap://com.webos.service.ime/insertText", ["text": .string(text), "replace": .bool(replace)],
+                                  acts: "the text")
+        } catch {
+            throw Self.hiding(text, in: error)
+        }
+        return nil
+    }
+
+    // ponytail: `deleteCharacters` is aiowebostv's and bscpylgtv's; it worked on an LG 32SQ780S-WY (webOS 7.0,
+    // 2026-12-22), the only one tried. Check on an older webOS.
+    func erase(_ count: Int) async throws {
+        do {
+            _ = try await request("ssap://com.webos.service.ime/deleteCharacters", ["count": JSON(count)], acts: "Backspace")
+        } catch {
+            throw Self.hiding(typed, in: error)
+        }
     }
 
     func enter() async throws {
-        _ = try await request("ssap://com.webos.service.ime/sendEnterKey")
+        defer { typed = nil }
+        do { _ = try await request("ssap://com.webos.service.ime/sendEnterKey", acts: "Enter") } catch { throw Self.hiding(typed, in: error) }
+    }
+
+    /// The TV's own words, without the typed text in case it echoes it; Beaver's words (`what`) stay whole.
+    private static func hiding(_ text: String?, in error: any Error) -> any Error {
+        guard let text, !text.isEmpty, case .refused(let what, let said)? = error as? TVRemoteError else { return error }
+        return TVRemoteError.refused(what: what, text: said.replacingOccurrences(of: text, with: "…"))
     }
 
     func foregroundApp() async throws -> String? {
@@ -193,12 +307,14 @@ actor LGRemote: TVRemote {
         }
     }
 
-    func launch(_ appId: String) async throws {
-        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)])
+    @discardableResult
+    func launch(_ appId: String) async throws -> LaunchSeen? {
+        _ = try await request("ssap://system.launcher/launch", ["id": .string(appId)], acts: TVRemoteError.launch(of: appId))
+        return nil
     }
 
     func close(_ appId: String) async throws {
-        _ = try await request("ssap://system.launcher/close", ["id": .string(appId)])
+        _ = try await request("ssap://system.launcher/close", ["id": .string(appId)], acts: "the close of \(appId)")
     }
 
     // §8 item 2, seen on a webOS 4.0 TV: a 1920×1080 JPEG over http, 3–4 s; protected video not tried.
@@ -278,7 +394,7 @@ actor LGRemote: TVRemote {
     /// stored key was accepted without a prompt.
     func pair(until deadline: ContinuousClock.Instant) async throws -> Bool {
         closeSockets()
-        let credential = keys.load(host)
+        let credential = credentials.load(host)
         let remaining = ContinuousClock.now.duration(to: deadline)
         guard remaining > .zero else { throw TVRemoteError.pairingTimedOut(host: host) }
         try await openMain(credential, by: min(readyDeadline(), deadline))
@@ -291,12 +407,17 @@ actor LGRemote: TVRemote {
         }
     }
 
+    /// LG pairs with a prompt, never a code: `TVRemotes` refuses a code before it gets here.
+    func pair(code: String?, until deadline: ContinuousClock.Instant) async throws -> PairStep {
+        .paired(already: try await pair(until: deadline))
+    }
+
     /// Nil when the TV answers on a remote port (opens a socket and closes it, registers nothing); else why it
     /// doesn't, as `connectError` says it — Beaver's own missing Local Network access included.
     func probe() async -> TVRemoteError? {
         let deadline = readyDeadline()
         var failure: any Error = URLError(.timedOut)
-        for url in Self.candidates(urls(host), credential: keys.load(host)) {
+        for url in Self.candidates(urls(host), credential: credentials.load(host)) {
             let left = ContinuousClock.now.duration(to: deadline)
             guard left > .zero else { break }
             do {
@@ -328,7 +449,7 @@ actor LGRemote: TVRemote {
     /// Connects and registers with the stored key, by `deadline`; without a key, nothing is sent.
     private func ensureConnected(by deadline: ContinuousClock.Instant) async throws {
         guard main == nil else { return }
-        guard let credential = keys.load(host) else { throw TVRemoteError.notPaired(host: host) }
+        guard let credential = credentials.load(host) else { throw TVRemoteError.notPaired(host: host) }
         // The hold's budget is spent: a connection that dropped stays closed until the next call.
         guard ContinuousClock.now < deadline else { throw closedError }
         try await openMain(credential, by: deadline)
@@ -385,6 +506,9 @@ actor LGRemote: TVRemote {
 
     /// Registers on the open main socket. With `pairingUntil` nil only a
     /// stored key may register, and a prompt means the TV no longer knows it.
+    /// New firmware refuses the signature every third-party remote uses ("403 Pairing rejected: blacklisted certificate
+    /// detected") before it asks anyone: the same request goes again without it. Signed first, since older firmware grants
+    /// more with it.
     /// Returns whether the TV prompted. `within` bounds a registration with the stored key.
     private func register(_ credential: RemoteCredential?, pairingUntil deadline: ContinuousClock.Instant?,
                           within keyTimeout: Duration? = nil) async throws -> Bool {
@@ -392,7 +516,9 @@ actor LGRemote: TVRemote {
         let id = "register_0"
         pending[id] = Pending()
         defer { pending[id] = nil }
-        var payload: [String: JSON] = ["forcePairing": false, "manifest": Self.manifest, "pairingType": "PROMPT"]
+        var signed = !takesUnsigned
+        var payload: [String: JSON] = ["forcePairing": false, "manifest": signed ? Self.manifest : Self.unsignedManifest,
+                                       "pairingType": "PROMPT"]
         if let key = credential?.clientKey { payload["client-key"] = .string(key) }
         try await send(["type": "register", "id": .string(id), "payload": .object(payload)], on: main)
         var prompted = false
@@ -405,10 +531,17 @@ actor LGRemote: TVRemote {
             switch reply["type"]?.string {
             case "registered":
                 try store(key: reply["payload"]?["client-key"]?.string, over: credential)
+                takesUnsigned = !signed
                 return prompted
+            case "error" where signed && !prompted:
+                // Remembered before the answer: a TV that hangs up now gets the unsigned one on the next connection.
+                (signed, takesUnsigned) = (false, true)
+                payload["manifest"] = Self.unsignedManifest
+                try await send(["type": "register", "id": .string(id), "payload": .object(payload)], on: main)
             case "error":
                 // ponytail: §8 item 3 — the reply to a declined prompt is unverified on a TV.
-                guard deadline == nil else { throw TVRemoteError.pairingDeclined(host: host) }
+                guard !prompted else { throw TVRemoteError.pairingDeclined(host: host) }
+                takesUnsigned = false   // It takes neither: nothing was learned.
                 throw TVRemoteError.refused(what: "the registration", text: reply["error"]?.string ?? "no reason given")
             case "response" where reply["payload"]?["pairingType"]?.string == "PROMPT":
                 guard deadline != nil else {
@@ -416,7 +549,7 @@ actor LGRemote: TVRemote {
                     // The TV was reset and prompts for a key it no longer knows: let go
                     // at once, so the prompt flashes this once and never again.
                     closeSockets()
-                    keys.remove(host)
+                    credentials.remove(host)
                     throw TVRemoteError.notPaired(host: host)
                 }
                 prompted = true
@@ -434,7 +567,7 @@ actor LGRemote: TVRemote {
             throw TVRemoteError.refused(what: "the registration", text: "the TV sent no client key")
         }
         let updated = RemoteCredential(driver: "lg", clientKey: key, certSHA256: hash ?? credential?.certSHA256)
-        if updated != credential { keys.save(updated, for: host) }
+        if updated != credential { credentials.save(updated, for: host) }
     }
 
     /// Part of getting ready: the request and the socket both by `deadline`.
@@ -463,17 +596,17 @@ actor LGRemote: TVRemote {
     /// with the stored key, and the request sent again. Getting ready, the
     /// reconnect included, fits the hold's budget (and `ready`, if sooner);
     /// the reply waits `requestTimeout`, or until `replyBy` if that is sooner.
-    /// The retry is design §4.3's, and it can run a request twice: a socket that drops after the TV acted on
-    /// `insertText` or `launch` but before its reply arrived types the text, or launches, again.
-    private func request(_ uri: String, _ payload: JSON? = nil, ready: ContinuousClock.Instant? = nil,
+    /// `acts` names a request that does something on the TV ("the text"): once it went out it is never sent again,
+    /// and a reply that doesn't come is `.unconfirmed`. A read is sent again.
+    private func request(_ uri: String, _ payload: JSON? = nil, acts: String? = nil, ready: ContinuousClock.Instant? = nil,
                          replyBy: ContinuousClock.Instant? = nil) async throws -> JSON {
         let ready = min(ready ?? readyDeadline(), readyDeadline())
         do {
-            return try await requestOnce(uri, payload, ready: ready, replyBy: replyBy)
+            return try await requestOnce(uri, payload, acts: acts, ready: ready, replyBy: replyBy)
         } catch is Dropped {
             closeSockets()
             do {
-                return try await requestOnce(uri, payload, ready: ready, replyBy: replyBy)
+                return try await requestOnce(uri, payload, acts: acts, ready: ready, replyBy: replyBy)
             } catch is Dropped {
                 closeSockets()
                 throw closedError
@@ -486,7 +619,7 @@ actor LGRemote: TVRemote {
         do { return try await request(uri, ready: by, replyBy: by) } catch is TVRemoteError { return nil }
     }
 
-    private func requestOnce(_ uri: String, _ payload: JSON?, ready: ContinuousClock.Instant,
+    private func requestOnce(_ uri: String, _ payload: JSON?, acts: String?, ready: ContinuousClock.Instant,
                              replyBy: ContinuousClock.Instant?) async throws -> JSON {
         try await ensureConnected(by: ready)
         guard let main else { throw Dropped() }
@@ -499,7 +632,14 @@ actor LGRemote: TVRemote {
         try await send(.object(message), on: main)
         let what = uri.replacingOccurrences(of: "ssap://", with: "")
         let within = replyBy.map { min(requestTimeout, ContinuousClock.now.duration(to: $0)) } ?? requestTimeout
-        let reply = try await next(id, within: within, orThrow: TVRemoteError.noAnswer(what: what))
+        let unanswered = acts.map(TVRemoteError.unconfirmed(what:))
+        let reply: JSON
+        do {
+            reply = try await next(id, within: within, orThrow: unanswered ?? .noAnswer(what: what))
+        } catch let dropped as Dropped {
+            if let unanswered { throw unanswered }
+            throw dropped
+        }
         if reply["type"]?.string == "error" {
             throw TVRemoteError.refused(what: what, text: reply["error"]?.string ?? "no reason given")
         }
@@ -622,92 +762,15 @@ actor LGRemote: TVRemote {
         ],
     ]
 
+    /// `manifest` without its signature: what the signed block asks for is asked for in the open.
+    static let unsignedManifest: JSON = {
+        let open = manifest["permissions"]?.array ?? [], signed = manifest["signed"]?["permissions"]?.array ?? []
+        return ["appVersion": "1.1", "manifestVersion": 1, "permissions": .array(open + signed.filter { !open.contains($0) })]
+    }()
+
     private static let signature =
         "eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbmctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9.hrVRgjCwXVvE2OOSpDZ58hR"
         + "+59aFNwYDyjQgKk3auukd7pcegmE2CzPCa0bJ0ZsRAcKkCTJrWo5iDzNhMBWRyaMOv5zWSrthlf7G128qvIlpMT0YNY+n/FaOHE73uLrS/g7swl3/qH/BGFG2Hu4"
         + "RlL48eb3lLKqTt2xKHdCs6Cd4RMfJPYnzgvI4BNrFUKsjkcu+WD4OO2A27Pq1n50cMchmcaXadJhGrOqH5YmHdOCj5NSHzJYrsW0HPlpuAx/ECMeIZYDh6RMqaFM"
         + "2DXzdKX9NmmyqzJ3o/0lkk/N97gfVRLW5hA29yeAwaCViZNCP8iC9aO0q9fQojoa7NQnAtw=="
-}
-
-/// The remote's own URLSession delegate. It accepts the TV's certificate
-/// (LGE's own chain, CN "LGE TV SSG": it matches no host and no trust store)
-/// for this host only — never process-wide — once the certificate rule
-/// passes, and tells `open` when a WebSocket opened.
-private final class SessionDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
-    private struct State {
-        var opening: [Int: CheckedContinuation<Void, any Error>] = [:]
-        /// The SHA-256 of the last certificate this host presented.
-        var presented: String?
-        /// The last handshake was refused by the certificate rule.
-        var rejected = false
-    }
-    private let state = Mutex(State())
-    private let host: String
-    private let keys: any RemoteKeyStore
-
-    init(host: String, keys: any RemoteKeyStore) {
-        self.host = host
-        self.keys = keys
-    }
-
-    var presented: String? { state.withLock { $0.presented } }
-
-    func takeRejected() -> Bool { state.withLock { s in defer { s.rejected = false }; return s.rejected } }
-
-    /// Starts `task` and returns once its WebSocket is open; throws its error, or `URLError(.timedOut)`.
-    func open(_ task: URLSessionWebSocketTask, timeout: Duration) async throws {
-        let id = task.taskIdentifier
-        let timer = Task { [weak self] in
-            try await Task.sleep(for: timeout)
-            self?.finish(id, URLError(.timedOut))
-            task.cancel()
-        }
-        defer { timer.cancel() }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                state.withLock { $0.opening[id] = continuation }
-                task.resume()
-            }
-        } onCancel: {
-            finish(id, CancellationError())
-            task.cancel()
-        }
-    }
-
-    private func finish(_ id: Int, _ error: (any Error)?) {
-        guard let continuation = state.withLock({ $0.opening.removeValue(forKey: id) }) else { return }
-        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-    }
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        finish(webSocketTask.taskIdentifier, nil)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        finish(task.taskIdentifier, error ?? URLError(.networkConnectionLost))
-    }
-
-    /// Never followed: the TV names its picture's address, and a redirect would take Beaver elsewhere.
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
-              RemoteHost.normalize(space.host) == host,
-              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
-        else { return completionHandler(.performDefaultHandling, nil) }
-        let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
-        do {
-            _ = try LGRemote.checkCertificate(stored: keys.load(host)?.certSHA256, presented: hash, host: host)
-            state.withLock { $0.presented = hash }
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } catch {
-            state.withLock { $0.rejected = true }
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
-    }
 }

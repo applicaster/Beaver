@@ -3223,7 +3223,11 @@ the step order of D90.
   `attachFailed` and nothing reaches Beaver; later attach failures put
   their reason in the `bridge` line. A ping every 10 s with no pong in 5 s
   ends the page's socket ("the TV stopped answering"), so a TV that sleeps
-  or leaves the network is re-discovered like a closed page. A reattach to
+  or leaves the network is re-discovered like a closed page. A ping that
+  fails is a page that closed, not a quiet TV; halfway through the 5 s the
+  bridge pings once more, because `URLSession` can miss a reset that lands
+  as a ping goes out, and only a write brings it out (amended 2026-12-28).
+  A reattach to
   the same page (same debugger URL) drops lines at or before the newest
   TV time already sent — `Runtime.enable` / `Log.enable` replay what the
   page kept — until the reply to `Log.enable` (id 2), which ends the
@@ -3573,6 +3577,26 @@ D91 (Beaver #57) stays rejected.
     TLS and no pin, so the key and typed text cross the LAN in clear.
     `remote_pair` after `certificateChanged` re-trusts on the caller's
     say-so: the old key is protected, later typed text is not.
+  - **The manifest goes signed first, then unsigned** (2026-12-23). The
+    register request carries the manifest every third-party remote uses,
+    signed as "LG Remote App". New firmware refuses that signature
+    before it asks anyone (`403 Pairing rejected: blacklisted certificate
+    detected`). So an error before any prompt sends the same request
+    again on the same socket, without the signature and with the signed
+    block's permissions asked for in the open, as aiowebostv does since
+    its PR 729. Signed first, because older firmware grants more with it.
+    The remote remembers that the TV refused, for as long as Beaver keeps
+    it (until 5 minutes without a call, D101): later connections to it
+    register once. A TV that refuses both manifests is
+    quoted (`refused`, with its own words) and the signed one goes first
+    again; "declined" is said only after a prompt was shown. A TV that
+    hangs up after refusing gets the unsigned one on the next connection
+    (tester-army registers again on a new socket; the TV this was seen on
+    took the second register on the same one).
+    *Cost:* the first connection to such a TV after Beaver starts, or
+    after 5 idle minutes, sends one refused register; a TV that hangs up
+    on refusing fails that one call. And Beaver 4.26.0 and 4.27.0 can't pair with
+    such a TV at all.
   - **The 60 s limit.** No tool call runs longer than 60 s (D53's ceiling,
     so clients' timeouts stay above it; a client that gives up and retries
     would repeat keys, which aren't idempotent): 5 s waiting for a busy TV,
@@ -3626,10 +3650,28 @@ D91 (Beaver #57) stays rejected.
   first. The screenshot is a 1920×1080 JPEG over `http`, 3–4 s, 33–270 KB;
   unprotected video is captured (DRM not tried). Keys 1000–1200 ms apart
   all arrived (three sequences; 500 ms not tried).
+  LG 32SQ780S-WY with new firmware, 2026-12-23, build 2f88794: pairing
+  failed within a second with "declined the pairing", and nobody had
+  been asked. The TV's own words, on 3000 and on 3001: `403 Pairing
+  rejected: blacklisted certificate detected`, which is the published
+  "LG Remote App" signature in Beaver's manifest. A register without the
+  signature got the prompt, and with that change (above, then a patch
+  by hand) the TV paired and still answered after Beaver restarted, with
+  no new prompt. Then, without the signature: HOME, RIGHT, UP, OK, BACK,
+  EXIT, the volume keys; PAUSE, PLAY, FASTFORWARD and REWIND (read off
+  the player's timer in screenshots); the app list (25); YouTube
+  launched and closed; text typed, added, replaced and cleared in the
+  TV's search; screenshots. So keys, text, apps and screenshots need no
+  signature. `remote_status` says "OS version unknown" there: the
+  version read may need a permission only the signed manifest gives; it
+  is no error, and the status reads "paired, OS version unknown". A
+  screenshot of an HDMI input is all black, so black doesn't mean the
+  screen is off.
 - **Still to check on a real TV** (design §8): the `wss` path past the
   handshake (a 2023+ TV answered a TLS 1.3 handshake and its unanswered
   prompt timed out as designed), the certificate rule, a stale key, a
-  declined prompt, `remote_app(close)`, whether 500 ms between keys is
+  declined prompt, the unsigned retry as Beaver's own build sends it, an
+  LG that hangs up after refusing the signature, `remote_app(close)`, whether 500 ms between keys is
   enough on webOS 4.4, protected video, whether the certificate is per TV
   and stable, whether closing the socket takes a prompt off the screen.
 - **Alternatives:** run the Python server beside Beaver (testers have no
@@ -3682,3 +3724,1599 @@ D91 (Beaver #57) stays rejected.
 - **Alternatives:**
   - hiding the overlapping tools from `toolboxes_list`: loses the two cases where they're the right one;
   - instructions only: read once, forgotten by the time of the call.
+
+## D104. The TV remote drives Samsung, Android TV / Fire TV and Apple TV
+
+**Status:** Accepted (2026-12-12). Amends D101. Design:
+`plans/2026-12-12-tv-remote-drivers-design.md`; the three protocols, with
+their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
+
+- **Decision:** the six `remote_*` tools and the remote strip (D101) drive
+  four kinds of TV. No new tool and no per-platform argument: a registry
+  picks a driver per TV, and a driver that can't do something answers
+  `unsupported` with what to use instead.
+
+  | driver | session platforms | pairs with | keys | text | apps | screenshot |
+  |---|---|---|---|---|---|---|
+  | `lg` (D101) | `lg_tv` | a prompt | all | yes | launch, close, list, foreground | yes |
+  | `samsung` | `samsung_tv` | a prompt | all | replaces the field | launch, close; list on 2019 and older | no |
+  | `androidtv` | `android_tv`, `amazon_fire_tv` | a dialog | all but EXIT | ASCII | launch, close, list, foreground | yes |
+  | `appletv` | `tvos` | a code | 15 | yes, no Enter | launch, list | no |
+
+- **Why:** testers and agents reading a TV app's logs in Beaver had the
+  remote for LG only (D101); the other three platforms Zapp ships to still
+  meant the physical remote, `sdb`, `adb` or `atvremote` beside Beaver.
+- **How — the seam:**
+  - **A driver** (`RemoteDriver`, `Beaver/Transport/Remote/`) is a value:
+    id, name, the session platforms it serves, how it pairs (`.prompt` or
+    `.code`), its capabilities and keys, the phrases that differ per kind
+    of TV, and a factory for its remote. `RemoteDriver.all` is the list;
+    `TVRemotes`, the tools and the strip know a driver only through it.
+    Adding a kind of TV is one file and one element of `all`.
+  - **Which driver.** In order: the caller's `driver` argument
+    (`remote_pair`, `remote_status`); the connected session's platform; the
+    stored credential's driver; else every driver's port is probed (3 s,
+    enforced by the registry, so a driver that hangs can't hang the call)
+    and exactly one must answer. The argument comes first because it is
+    the only one a caller states on purpose and the only way out when a
+    platform hint is wrong. *Cost if wrong:* a wrong `driver` reads as
+    "nothing answers like that kind of TV"; dropping it fixes the call.
+  - **One credential per address, never shown to another driver.** A TV is
+    paired when a credential is stored for its address and names the
+    driver picked; anything else is `notPaired`, and each driver's remote
+    sees the Keychain through a view that holds only its own credential
+    (`DriverKeys`). *Cost:* two kinds of remote on one address can't both
+    stay paired. The Keychain item (D101) is unchanged; `clientKey` is each
+    driver's own secret.
+  - **Pairing with a code** takes two calls: `remote_pair(host, driver)`
+    makes the TV show its code and returns `codeNeeded`; `remote_pair(host,
+    code:, driver)` finishes on the connection the first call left open.
+    The half-done pairing lives in the driver's remote, kept like any
+    connected one; the TV isn't held between the calls. A code with nothing
+    waiting, a wrong code and a code for a prompt TV each have their own
+    error. The strip does both steps in place (a code field, **Pair**,
+    **Cancel**); Cancel and the strip going away call
+    `TVRemotes.cancelPairing`, which closes that connection so the TV takes
+    the code down.
+  - **Capabilities.** `RemoteCapability` keeps its four values;
+    `remote_status` reports the driver's set and keys. A missing capability
+    or part of one (`close` on Apple TV) is
+    `TVRemoteError.unsupported(what:instead:)`, which the tools end with an
+    example and never with "try again". `remote_press` refuses a whole
+    sequence that names a key the remote doesn't have, before the first
+    key. `Next:` lines suggest `remote_screenshot` and `foregroundApp` only
+    on a driver that has them, and `remote_status(apps: true)` on a TV that
+    can't list returns the status with the reason instead of failing.
+  - **Sent, not confirmed.** Once a request that does something (a key,
+    text, Enter, a launch, a close) has gone out, a timeout or a drop is
+    `TVRemoteError.unconfirmed(what:)`: the TV may have done it, or still
+    be doing it (closing an ADB stream doesn't stop what it started). The
+    tools then never say "nothing was sent" and never suggest the call
+    again, only how to check (a screenshot where the remote has one,
+    else that the TV still answers and what the app logged); no driver
+    sends such a request twice. What failed before it went out, and an
+    error the TV answered, read as before. Instead of resending, the ADB driver checks a connection idle
+    for over 1 s with a command that does nothing, and reconnects if that
+    fails.
+  - **A refused launch says what to try.** A TV that refuses to launch an
+    app (`refused`, with its own words) usually can't open it from its
+    own remote either: an expired build, a missing entitlement. The error
+    says to open the app with the TV's remote, and to reinstall it if it
+    doesn't open there. One helper names a launch
+    (`TVRemoteError.launch(of:)`), so every kind gets the same advice.
+  - **The 45 s stop.** D101 refused a sequence planned past 45 s; a driver
+    whose key takes a second (ADB on Android ≤ 11) can run past a plan that
+    fits. `remote_press` now also stops a sequence that has run more than
+    45 s − `collectLogsMs` (+1 s) since its first key returned, naming the
+    keys sent. A sequence planned exactly at the limit still sends every
+    key, as in 4.26.0.
+  - **Typed text and pairing codes are never recorded — and one test says
+    so for every driver.** D101 scrubbed the typed text out of any
+    `refused` error inside `remote_type`. That garbled sentences a driver
+    words itself (typing "1" turned "over 1 MB" into "over … MB"), so the
+    hiding moved to where a TV's own words arrive: `LGRemote.type` and
+    `enter` scrub what the TV said (LG's output is identical); Samsung
+    quotes the TV's words only in the verdict at connect, before any text
+    is sent; ADB never quotes the output of the text command; the Apple TV
+    driver quotes none of the TV's words (its error number only), except a
+    refusal at the start of a pairing, before any code exists. So that a
+    driver can't forget: `RemoteSecretsTests` runs over `RemoteDriver.all`.
+    Each driver's fake TV answers a type with an error that echoes the
+    text; the test types, presses a key and reads the status through the
+    MCP server, and the text (as typed, shell-quoted, base64, hex, in
+    either case) must be in no result, `structuredContent`, thrown error or
+    journal row. It also checks that the fake received the text and that
+    the echo reached the driver, so a case can't pass by doing nothing. The
+    same holds for the code given to `remote_pair`, right and wrong. A
+    driver added to `all` without its case fails the test.
+  - **When a TV forgets Beaver.** LG, Samsung and ADB drop the stored
+    credential when the TV asks to pair again (LG shows its prompt for a
+    key it should know, Samsung answers `unauthorized`, ADB asks for the
+    key once more), as D101 did. On LG's plain `ws` and on ADB nothing
+    proves who answered, so a device at the TV's address can make Beaver
+    forget the TV; the cost is pairing again. The Apple TV driver never
+    drops one: until pair-verify completes the other side hasn't proven it
+    is the TV, and a real Apple TV hangs up for no reason now and then. It
+    answers `notPaired` and keeps the credential until a new pairing
+    replaces it; `remote_pair` starts a new pairing whenever the stored one
+    doesn't bring a session up. *Cost:* a credential the TV no longer
+    accepts stays in the Keychain until that TV is paired again.
+  - **The certificate rule** (D101) moved to `RemoteTLS.swift`, shared by
+    LG and Samsung. It now also answers the challenge `URLSession` sends
+    to a task (`bytes(for:)` never asks the session-level handler): without
+    that every Samsung REST call failed, and an LG screenshot served over
+    `https` would have too.
+- **How — Samsung (Tizen).** Everything goes to `https://<host>:8002`
+  under one pinned certificate: the info document (`GET /api/v2/`), the
+  channel (`wss://…/api/v2/channels/samsung.remote.control`, client name
+  always `Beaver`: the TV binds its token to the name) and the app calls
+  (`POST` / `DELETE /api/v2/applications/<id>`).
+  - The TV's first verdict decides: `ms.channel.connect` (store the token,
+    a string or a number; TVs renew it), `unauthorized` (a Deny, or on a
+    2018 TV probably a prompt nobody answered — the error allows for both;
+    the credential is dropped), `timeOut` (asleep or another subnet),
+    silence.
+    A stored token never asks for a prompt. A TV in standby or without
+    `TokenAuthSupport` (2016–2017) is recognised as a Samsung TV and told
+    why it can't be driven, before any waiting.
+  - Keys are `KEY_*` clicks, 120 ms apart; the TV acknowledges none, so
+    the pause after each send doubles as the check that the channel is
+    still up — a key, text or Enter whose channel drops in that pause is
+    reported as unconfirmed.
+  - `SendInputString` carries the field's **whole** text, so the driver
+    follows the TV's keyboard events: `replace: false` works only when it
+    has seen the field's text on this connection and the field isn't a
+    password; otherwise `unsupported`, naming `replace: true`. Once
+    Beaver has seen the keyboard close on a connection the text is
+    refused; until then it is sent, and a TV with no keyboard open takes
+    it silently. The field's text stays in memory.
+  - No screenshot (the server has no such call; CDP's never answers on
+    Tizen) and no foreground app (the API only answers "is app X
+    visible"). The app list exists on 2019 and older firmware only.
+  - *Costs if wrong:* a firmware that serves app calls only on 8001 can
+    press keys but not launch (fix: a second base URL); 2016–2017 TVs
+    aren't driven (they have no pairing at all); where `SendInputString`
+    inserts instead of replacing, `replace: false` doubles the text; the
+    certificate is probably shared by a firmware generation, so the pin
+    tells "another device or an interception at this address", not "this
+    very TV", and a firmware update can read as `certificateChanged`.
+- **How — Android TV and Fire TV: ADB on TCP 5555**, spoken by Beaver
+  itself over `NWConnection` (no `adb` binary, no adb server to collide
+  with a developer's). Chosen over the Android TV Remote Service because
+  it serves all six tools on both platforms (the service has no
+  screenshot, no app list, text only into an open keyboard, and doesn't
+  exist on Fire OS) and needs an RSA key instead of a hand-made X.509
+  client certificate and protobuf.
+  - The person turns on network debugging once and accepts "Allow USB
+    debugging?" with **Always allow** ticked; a Deny is silence, so it
+    reads as a timeout. Beaver's key is its own RSA-2048 key per TV, kept
+    only in the Keychain — not `~/.android/adbkey`, which would skip the
+    dialog but reads a private key from another tool's file.
+  - Beaver sends a fixed set of commands (`input keyevent`, `input text`,
+    `dumpsys`, `cmd package`, `monkey`, `am force-stop`, `screencap -p`,
+    `getprop`, and `true` to check an idle connection). A caller's app id must match Android's package rule (no
+    shell syntax fits it) and text goes inside single quotes; anything
+    else is refused before a byte is sent. Output is capped (1 MB text,
+    32 MB picture) and timed.
+  - Text is printable ASCII only: `input text` types nothing at all when
+    one character has no key, so other text is refused up front with the
+    count of such characters. App titles are package ids. A screenshot
+    over 1920 px wide or 2 MB is scaled and re-encoded as JPEG.
+  - Only `android_tv` and `amazon_fire_tv` sessions map to this driver: a
+    phone's ADB would work by accident, untested.
+  - **A probe keeps its connection for the sign-in.** Asking a TV which
+    kind it is (`remote_status`, a pairing with no `driver`, Add TV)
+    opens a connection and reads adbd's AUTH. That connection waits up to
+    10 s (`AndroidRemote.waitsForSignIn`) and the pairing or command that
+    follows signs in on it; unclaimed, it is closed. Before, the probe
+    dropped it and the pairing opened a second one.
+    *Unconfirmed:* a Fire TV (2026-12-22) answered its first connection
+    after a restart with AUTH and reset every later one, once that first
+    one had been dropped before sign-in. That fits an adbd that stops
+    serving after one such drop; another computer's adb holding the port
+    would look the same, and the two weren't told apart.
+    *Cost if wrong:* one unauthenticated connection held for up to 10 s a
+    probe; nothing shows on the TV.
+    *Not covered:* a status that no pairing follows within 10 s still
+    drops one connection (an agent that asks the user before it pairs
+    takes longer; `remote_pair` alone is always one connection); a status
+    of a TV Beaver is already connected to opens a second one; two probes
+    of one TV at the same instant.
+  - **A port that takes the connection and closes it at once** says so,
+    with what to do (turn network debugging off and on, look for another
+    computer's adb), from a status, a pairing and Add TV. It read "nothing
+    answers" or "the TV closed the connection".
+  - *Costs if wrong:* a TV that offers only Android 11's "Wireless
+    debugging" (TLS, `adb pair`) isn't driven — the error says what to
+    turn on; the Remote Service can be added later as a second driver.
+    ADB is a shell on the TV for whoever holds the key, on a link with no
+    encryption: typed text crosses the LAN in the clear, as on LG's plain
+    `ws`.
+- **How — Apple TV: the Companion protocol**, what the iPhone's Remote
+  app speaks, ported from pyatv 0.18.0 (MIT) with its own outputs as test
+  vectors: OPACK, TLV8, SRP-6a (3072-bit, SHA-512) for the one-time
+  pair-setup with the TV's 4-digit code, X25519 + Ed25519 pair-verify on
+  every connection, ChaCha20-Poly1305 frames, and keyed-archive binary
+  plists for text. The big-number arithmetic is Beaver's own
+  (`Support/BigUInt.swift`): no dependency was added.
+  - **Finding the TV.** The port differs per TV and changes, so the driver
+    looks it up over Bonjour (`_companion-link._tcp`, `NSBonjourServices`
+    in `Info.plist`) on every connect: it resolves each `AppleTV*` service
+    as it appears and takes the one at the address asked for, giving up
+    after 4 s. Only the port comes from the TV; the connection goes to the
+    address the caller named. That lookup is the only discovery Beaver
+    does. No automated test covers it (a test may not browse the network);
+    run by hand against a fake advertised on this Mac, it answered in
+    about a second.
+  - **Pairing.** `remote_pair` sends the first message and holds the
+    socket while the TV shows its code; the second call does the rest on
+    that socket. Beaver checks the TV's SRP proof before it sends its own
+    identity, and the TV's signature before it stores anything (pyatv
+    checks neither). A code passed as a number is padded back to 4
+    digits. A refusal at the start quotes the TV's words: no code exists
+    yet, and on tvOS 26–27 that refusal is the thing to diagnose. The TV
+    ends the connection about 30 s after it showed the code (32 s on
+    tvOS 26.6.1), so the result that asks for the code, the window's line
+    and `MCP.md` say "about 30 seconds".
+  - **Every connection** runs pair-verify against the stored key and
+    identifier, then the session bring-up in pyatv's order. The reader
+    switches to the cipher on the frame that ends pair-verify and drops
+    whatever arrived in the clear before it, so nothing planted on the
+    path can pass for a later reply; after that, a frame that isn't sealed
+    ends the connection. Two steps of the bring-up are best-effort, the
+    touch pad and the session: Beaver sends no touches, and keys, text and
+    a launch go without the session (the tvOS 27.0 simulator refuses both
+    and takes all three; pyatv requires both, so it can't drive one).
+    *Cost if wrong:* a TV that refuses the session and needs it for its
+    app list answers the list with its own refusal, not a failed connect.
+  - **Bounds on what the TV sends**, before it is read or decoded: 64 KB a
+    frame until the TV is verified and 1 MB after, 50,000 values in a
+    message, 4 MB of strings and data in a text plist (a shared object
+    counts every time it is referenced). The numbers a TV chooses for SRP
+    are checked before any arithmetic that could trap.
+  - **Keys** are a HID down and up under one deadline; a call cancelled
+    between the two still sends the up, so no key stays held. **Text** is
+    a text-input session whose events get no reply: as with Samsung's
+    keys, a short pause after the last event doubles as the check that
+    the link is still up.
+  - **Its name is the product's.** An Apple TV says which model it is by
+    identifier (`AppleTV14,1`). Results, the list and the window say
+    "Apple TV 4K (3rd generation)" instead (`AppleTVRemote.product`: the
+    HD, and the 4K of the 1st, 2nd and 3rd generation; any other
+    identifier is shown as it is). A list saved by an older build holds
+    the identifier, so the name is made where it is shown as well.
+  - No close, no foreground app, no screenshot, no Enter (the protocol
+    has none: `remote_type(submit: true)` is refused before anything is
+    typed, and the strip shows no Enter); 15 keys. A new identity per TV,
+    so removing Beaver on one TV doesn't touch another.
+  - A booted tvOS simulator advertises a Companion service at this Mac's
+    addresses. Its app's session is refused like any device on this Mac
+    (D101), so the simulator isn't supported (D106 changed that: it goes
+    by its UDID). It runs Apple's own
+    Companion service, so the driver was run against one (tvOS 27.0; its
+    port read from the local process, nothing sent to the network):
+    pairing with the code on its screen, a wrong code, pair-verify on a
+    new connection, keys, text (added and replaced, Cyrillic included)
+    and a launch work. It refuses the touch pad, the session and the app
+    list.
+  - *Cost if wrong:* an agent can't restart the app under test through
+    `remote_app` (it uses the app's own toolbox or Xcode). Closing through
+    the app switcher was rejected: it closes whatever is focused there.
+- **What changed for an LG TV:** nothing on the wire or in timing, except
+  that a text, Enter, launch or close whose connection drops before the
+  reply is no longer sent again (D101 did, and could type it twice): it is
+  unconfirmed, as is one the TV never answers. Sentences that said "LG" outside the driver now name the TV's
+  model or the driver ("is iOS 18; Beaver drives LG TVs only so far" →
+  "…which has no TV remote in Beaver (it drives LG, Samsung, Android TV /
+  Fire TV and Apple TV)"); results gain `driver`. The task-level
+  certificate handler fixes a screenshot served over `https`.
+- **Checked on a TV** (2026-12-22, a build of this branch driven through
+  the `remote_*` tools; "seen" is a person watching the screen, "TV" the
+  TV's own REST API):
+  - Samsung UN40NU7100 (2018, Tizen 4). Pairing works. The first prompt
+    came back as `ms.channel.unauthorized` about 32 s after the call; the
+    second attempt showed the prompt again and paired. So an unanswered
+    prompt probably reads as `unauthorized` there, not `timeOut` (whether
+    Deny was pressed isn't known), and the error for it now says both.
+    The stored token drove the TV after Beaver restarted, with no pairing
+    call (the TV wasn't restarted). HOME, the arrows, VOLUMEUP and
+    VOLUMEDOWN: seen. MENU opened the TV's menu and EXIT closed it: seen;
+    EXIT also closed a sideloaded app in front (TV). REWIND reached that
+    app; which key code it arrived as wasn't read. The app list came
+    back, with two sideloaded builds as `<package>.<name>`; launch and
+    close of both: TV. `remote_type(replace: true)` typed into, replaced
+    and cleared a search field: seen; without `replace` it was refused as
+    designed. A text sent with no keyboard open succeeded and typed
+    nothing. `osVersion` is null on this model.
+  - Samsung QN65S95BAFXZA (2022, Tizen 6.5, on Wi-Fi), 2026-12-23, build
+    2f88794 of the branch that adds D107–D110. Pairing works. Launch and
+    close of an app by id, on port 8002: TV (8001 answers the same calls
+    on this TV, so the fallback had nothing to do). HOME, RIGHT, BACK,
+    EXIT, VOLUMEUP and VOLUMEDOWN: seen. Text typed, replaced and
+    cleared: seen. PAUSE, PLAY, FASTFORWARD and REWIND in YouTube: seen;
+    after FASTFORWARD YouTube pauses on its seek bar, and PLAY goes on
+    from there. Not pressed: STOP, MUTE, MENU, INFO, the channel keys,
+    digits, colors.
+  - Apple TV 4K (AppleTV14,1, tvOS 27.2.1, plugged into the Samsung
+    above), 2026-12-23, build 2f88794. So the Apple TV driver stays.
+    Pairing by the code worked the first time (what pyatv issue #2837
+    reports didn't happen here). The app list came back, 34 apps (a
+    simulator refuses it). A launch; HOME, RIGHT, BACK: seen. VOLUMEUP
+    and VOLUMEDOWN reach the TV it is plugged into. PAUSE, PLAY,
+    FASTFORWARD and REWIND in a playing video: seen. Text typed, replaced
+    and cleared: seen. The launch of an enterprise build was refused with
+    error 1: that app doesn't open from the TV's own remote either
+    (probably its provisioning expired), so the error now says to try it
+    there. Not tried: a wrong code, the channel keys.
+  - Apple TV HD (AppleTV5,3, tvOS 26.6.1), 2026-12-28, build 73f79f2:
+    paired by code and named "Apple TV HD"; 31 apps listed; HOME, RIGHT,
+    BACK, OK held; Search launched; text replaced and cleared; off and on
+    from the window. A code typed 34 s after it showed came too late.
+  - NVIDIA SHIELD Android TV (Android 11) through the ADB kind,
+    2026-12-23, build 2f88794, the first Android TV driven this way.
+    Paired the first time with Network debugging on, and with no probe
+    of port 5555 before the pairing. Launch by package: the app was on
+    screen in 2 s. The app list. Screenshots at 1920×1080, over a
+    playing video too. HOME, BACK, LEFT, DOWN. Text typed, added,
+    replaced and cleared (read off screenshots). Power off, and a second
+    call sent nothing. Asleep it still answers `remote_status`, and its
+    screenshot is all black. HOME doesn't wake it over ADB (D111).
+    `input keyevent --longpress` is no long press to an app that times
+    the press itself (D109). Pairing over ADB replaced the Google TV
+    kind's key for that address without a word (D107). Not pressed: the
+    media and volume keys.
+  - LG 43UK6300PUE (webOS 4), for regressions: DOWN reached the app, a
+    launch was confirmed by the foreground app, the screenshot works.
+    Text wasn't tried.
+  - A Fire TV, not paired in the end, so no key, dialog or command was
+    checked on Fire OS. With ADB debugging on it accepted TCP on 5555 and
+    closed every connection at once, with nothing sent; Google's `adb`
+    failed the same way. After a restart the first connection got AUTH
+    and every later one was reset ("A probe keeps its connection" above).
+  - A Google TV, not reached: it offers only "Wireless debugging" (TLS on
+    a port of its own), 5555 is closed. Ports 6466 and 6467 are open
+    there, so the Android TV Remote Service would reach it: a second
+    driver, not built. `adb`'s own pairing with that TV, about eleven days
+    old, was refused (`CERTIFICATE_UNKNOWN`). Likely, not checked: Android
+    11's 7-day authorization timeout, which would expire Beaver's "Always
+    allow" key too (Developer options → Disable adb authorization
+    timeout turns it off).
+- **Still to check on a TV** (design §8 has the full list):
+  - Samsung: on a newer TV the keys not pressed above (STOP, MUTE, MENU,
+    INFO, channels, digits, colors); on any TV a token the TV forgot,
+    Access Notification set to "Every Time", `KEY_BLUE`, which key code
+    `KEY_REWIND` arrives as, the certificate after a TV restart and across
+    two TVs; and whether Tizen 4 sends the keyboard events at all (adding
+    without `replace` was refused and a text with no keyboard open went
+    out, which fits a TV that sends none).
+  - Android TV: on the SHIELD above the media and volume keys; "Always
+    allow" across a reconnect; Android 12+'s `dumpsys`; a 4K screenshot.
+    Then Fire OS, all of it, and there whether one connection dropped
+    before sign-in is what stops its adbd; and whether an "Always allow"
+    key outlives a week unused.
+  - Apple TV: an Apple TV HD on tvOS 26 (pyatv issue #2837 reports no
+    code shown, or the right code refused, for some; the 4K above had
+    neither), a wrong code, how long the TV keeps a code up, `_mcc` 7 for
+    skip, what a TV that forgot Beaver answers (an error, or a hang-up),
+    and the Bonjour lookup on a Mac that never granted Local Network.
+- **Alternatives:** per-platform tools (`samsung_*`, `adb_*`: four
+  vocabularies for agents; D101 already refused them); shelling out to
+  `adb`, `pyatv` or `samsungtvws` (testers run a built bundle with no
+  Android SDK, Python or Node — D94, D101); the tool-level text scrubber
+  kept beside the drivers' (it can't tell a TV's words from Beaver's, so
+  it mangles one of them).
+
+## D105. The TV remote has its own window and a list of TVs
+
+**Status:** Accepted (2026-12-22). Amends D101 (no "forget" action, a
+dropped click) and D104 (no new tool).
+
+- **Decision:** a small window, **TV Remote** (Window menu, ⌥⌘R; also a
+  button in the strip and on the "Waiting for a client" screen), drives a
+  TV without an app connected to Beaver. It has a list of TVs with names,
+  and the same keys, text field and camera as the Log feed's strip. The
+  strip stays. View → **TV Remote** is renamed **TV Remote in Log Feed**.
+  Agents name a TV the same way (`host: "Living room"`), and get one tool,
+  `remote_tv` (save, move, forget).
+- **Why:** testers drive a TV when no logs are involved: a release build, a
+  TV app Beaver can't read, the TV's own settings. They used a separate
+  Node page for that ("TV Lab Remote"), which needs Node, Python and `adb`.
+- **How:**
+  - **One view, one model.** `RemoteControlsView` draws a `RemoteStripModel`
+    in two layouts; the strip and the window differ only in how they pick
+    the TV. Two models of one TV stay in step through
+    `TVRemotes.changes()`: a pairing made in the window, in the strip or by
+    an agent shows in all of them.
+  - **The list** is `TVRemotes`' (`SavedTV`: address, kind, name, model), kept in
+    `UserDefaults` (`savedTVs`); the keys stay in the Keychain by address
+    (D101). A paired TV without a record is on the list too, so TVs paired
+    before this version appear by themselves.
+  - **The model** is what the TV says of itself when it pairs or answers
+    `remote_status(host:)`. A TV without a name is called by it ("LG
+    32SQ780S-WY at 192.168.1.68"): with two LGs in one office, "LG TV at
+    <address>" had us drive the wrong one. A TV paired before this and not
+    asked since still reads "LG TV at …": opening the window asks no TV
+    for its model (since D111 it asks the selected TV one thing, whether
+    it is on). Paired anew, or as another kind, it drops the old model.
+  - **Adding** takes an address; Beaver asks it which kind of TV it is
+    (`detect`: no prompt on the TV), or the person says. Beaver doesn't
+    look for TVs on the network.
+  - **Another address** (`move`) takes the TV's key along, so a new DHCP
+    lease needs no pairing. The key only moves to a local IP address or a
+    `.local` name: an agent may ask for the move, an LG TV's key goes to
+    whatever answers, and any other name may lead out of the network.
+    **Forget** deletes the key and the record.
+  - **Only the selected TV gets a key.** A press goes to the address and
+    kind the window shows, with that address's own key; every TV has its
+    own, so one that took over the address doesn't know it and refuses.
+    The person's choice in the window and an agent's `host` never affect
+    each other. A name is unique, and can't be an IP address or another
+    TV's address: a name always means one TV.
+  - **Quick presses queue.** D101 dropped a click while another was on its
+    way. Fine for a strip; as the only remote, three quick ▼ on a TV whose
+    key takes 0.7 s (ADB, Android ≤ 11) moved once. Now up to 5 keys wait
+    their turn, in both places. They are dropped when one fails or an
+    agent's sequence holds the TV. A held arrow repeats every 200 ms and
+    never queues, so it stops when the finger does.
+  - **Typing is live.** The TV's field follows the Mac's: after each change
+    only the difference goes out (erase the end, add the rest), one step at
+    a time and always towards the newest text, so a slow TV gets whole
+    words instead of a backlog of letters. Every driver got `erase`; text
+    the field held before stays. Where Beaver can't see the field (a
+    Samsung password, or a Samsung TV that reports no keyboard, as the 2018
+    one in D104 seems to) or the TV can't erase (Apple TV), it sends the
+    whole text instead, which replaces what the field held. Letters pressed
+    while the keys have the keyboard type too, then ⌫ erases and Return is
+    Enter. Return, or a remote key other than the volume's, ends the text at
+    once, before the TV has answered: the next letters are for wherever it
+    leads, and a second Return never sends a password into the next field.
+    A step the TV didn't confirm is said until the text ends. A refusal (no keyboard open on the TV) is a line under the keys,
+    not an error that hides them: the arrows are how to open the keyboard.
+    Agents keep `remote_type`, which sends a text at once.
+  - The window stays above other windows with its pin, doesn't open at
+    launch, and nothing but the person opens it.
+  - **Its width can be dragged** (amended 2026-12-28), from 380 pt, the
+    size it had and still opens with, to 760: a TV's name or a line of
+    text may not fit. The text takes the extra width (the list's title,
+    the line under it, the text field, the hint and problem lines); the
+    keys reach their full size a little above 380 and stay centred. What
+    is still cut has its text as a tooltip. The height stays the
+    content's. The scene is `.windowResizability(.contentSize)` as before,
+    and the content says its narrowest and widest. A window sized by its
+    content keeps its old height when a new width needs fewer lines, with
+    the content and the focus border adrift in the middle, so the view
+    says its measured height outright. The width is kept in `UserDefaults`
+    (`tvRemoteWidth`) and given back as the scene's default size: the
+    system keeps no frame for a window it doesn't restore, and this one
+    isn't: it must not open by itself at launch, since opening it asks TVs.
+    *Checked* on a stand-in window with the same scene modifiers, not in
+    Beaver: widths from 380 to 760 are taken and others are held to them,
+    the height follows at each, and the width comes back after closing
+    the window and after a new launch. Beaver's own window was drawn off
+    screen at 380 and 760. *Not checked:* a drag by hand.
+- **Checked on a TV** (2026-12-22): pairing, typing and erasing from the
+  window, on an LG 32SQ780S-WY (webOS 7.0). 2026-12-23: typing and ⌫
+  from the window on a Samsung QN65S95BAFXZA (Tizen 6.5), with the keys
+  of D109 and D110 (see there), and on an Apple TV 4K (tvOS 27.2.1). Not
+  from the window: Android TV, an older webOS.
+- **Costs if wrong:** the list is per Mac. A key moved to a wrong address
+  is shown to whatever answers there: over TLS the certificate rule (D101)
+  stops it first; an old LG on plain `ws` and ADB have no such check (ADB
+  shows only a signature).
+- **Alternatives:** a menu bar popover (closes at the first click
+  elsewhere); a tab in the main window (needs the large window open, and
+  every tab there shows a session); a tool per list action.
+- **Later:** Roku and Vizio drivers; power off and Wake-on-LAN; finding TVs
+  on the network. **Not** VIDAA: its remote needs a client certificate and
+  private key taken from the vendor's Android app, and this repository and
+  its builds are public.
+
+## D106. The Apple TV remote drives a tvOS simulator on this Mac
+
+**Status:** Accepted (2026-12-22). Amends D101 ("a device on this Mac has
+no remote") and D104 ("the simulator isn't supported"). D105 is the TV
+Remote window; the two ship together.
+
+- **Decision:** the six `remote_*` tools, the remote strip and the TV
+  Remote window (D105) drive an app that runs in a tvOS simulator on this
+  Mac, through the Apple TV driver (D104). A simulator's address is its **UDID**: `host:
+  "<the simulator's UDID>"`, the same string `xcrun simctl` takes. A
+  session whose app runs in a tvOS simulator gets that UDID as its `host`
+  by itself, so `deviceId` and the strip work with nothing to pass. No new
+  tool, no new argument, no new driver.
+- **Why:** the team builds tvOS apps and runs them in the simulator, where
+  nothing could press a remote key for an agent: the simulator's own
+  remote is a window a person clicks. The driver already speaks to a
+  simulator (D104 ran against one); what was missing is telling Beaver
+  *which* simulator.
+- **How:**
+  - **Everything about a simulator is read from this Mac's process table**
+    (`Simulators`, `Beaver/Transport/Remote/Simulators.swift`), with the
+    calls `lsof` and `ps` are made of (`proc_pidinfo`, `proc_pidfdinfo`,
+    `sysctl`). Beaver runs no command for it, browses nothing and sends
+    nothing to the network. A booted simulator is a `launchd_sim` process
+    whose argument is a path inside the device's folder; the folder's name
+    is the UDID and its `device.plist` has the name and the runtime. Two
+    booted simulators measured 3 ms to list and 22 ms to search.
+    *Cost if wrong:* if a later Xcode starts simulators another way,
+    Beaver finds none: every session on this Mac reads "runs on this Mac"
+    again and a UDID reads "not booted". Nothing is driven by mistake, and
+    one function (`Simulators.booted`) is what to fix.
+  - **A session is tied to its simulator by its socket, not by what the
+    app says.** The app's connection reaches Beaver from a port on this
+    Mac. Beaver looks, among the processes started under each simulator's
+    `launchd_sim`, for the one that holds the TCP connection from that
+    port to Beaver's port; its simulator is the session's. Only a tvOS
+    runtime counts. `AppEnvironment.host(of:)` then answers the UDID where
+    it answered this Mac's address, so the tools, `beaver_status` and the
+    strip need no rule of their own.
+    The handshake can't do this: `deviceId` is an installation id, and
+    `model` and `deviceName` are the same for two simulators of one type.
+    `xcrun simctl list` says which simulators are booted, not which one
+    holds a connection.
+    *Cost if wrong:* an app that reaches Beaver through another process on
+    this Mac (a proxy) isn't tied, see the next point. A wrong tie would
+    need two connections to Beaver from the same port number at once,
+    which the kernel doesn't hand out.
+  - **When it can't be tied, Beaver doesn't guess**, not even with a
+    single tvOS simulator booted: other sessions and other people's work
+    boot simulators on the same Mac (a second one appeared while this was
+    being checked). The session keeps D101's "runs on this Mac", with one
+    more sentence: pass the simulator's UDID as `host`. The strip doesn't
+    show for it.
+    *Cost:* a proxied app needs `host` on every call and has no strip.
+  - **The Companion port comes from the simulator's own `rapportd`**, the
+    one started by that simulator's `launchd_sim`: the TCP port it listens
+    on. Beaver connects to it at `127.0.0.1`. No Bonjour, so no Local
+    Network permission and no query on the LAN (a Bonjour browse reaches
+    the LAN whatever interface it is given, D104). It must listen on
+    exactly one port; anything else is an error that says so.
+    *Cost if wrong:* a tvOS runtime whose `rapportd` listens on two ports
+    can't be driven until Beaver learns which is the Companion one.
+  - **An Apple TV remote at one of this Mac's own addresses is refused**
+    (`remote_pair(host: "127.0.0.1", driver: "appletv")`). D104's Bonjour
+    lookup finds a simulator there, the first that answers, and would put
+    a pairing code on a simulator that may belong to other work. The error
+    says to pass the UDID.
+    *Cost:* none known: a real Apple TV can't be reached through a tunnel
+    on this Mac anyway (its port comes from Bonjour, by its own address).
+  - **Which driver.** A `host` that is a UDID is the Apple TV driver's
+    (`RemoteDriver.drivesSimulators`), decided from the host alone, before
+    the session's platform, a stored credential or any probing. No other
+    driver is ever pointed at a UDID (it would look it up in DNS), and
+    naming another one (`driver: "lg"`) is refused.
+  - **Pairing is D104's, per simulator.** Two calls and a 4-digit code, on
+    the simulator's screen. A person reads it in the Simulator window; an
+    agent takes `xcrun simctl io <udid> screenshot <file>` and reads the
+    picture, and `remote_pair`'s result says so. The credential is kept in
+    the Keychain under the UDID. `xcrun simctl erase` makes the simulator
+    forget Beaver: the next call answers `notPaired`, as for a TV.
+    *Cost:* a deleted simulator's credential stays in the Keychain and
+    on the list as not booted, until someone forgets it (D105).
+  - **On the list of TVs (D105) a simulator is one more TV**, by its UDID:
+    a paired one is there by itself, it takes a name (`host: "Sim"` then
+    means that simulator), and **Forget** deletes its key. Its kind is
+    always the Apple TV's: saving it as another kind is refused, and
+    nothing is probed. **Change Address…** to or from a UDID is refused:
+    a UDID never changes, and a simulator's key is for that simulator. A
+    UDID is no TV's name either, whether that simulator is on the list or
+    not: a name would then take `host: "<UDID>"` away from the simulator.
+  - **What a simulator's remote can't do names `simctl` instead.** No
+    screenshot (`xcrun simctl io <udid> screenshot`), no close (`xcrun
+    simctl terminate <udid> <bundle id>`), and no app list: the simulator
+    refuses it (error -6714), which Beaver reports as `unsupported` with
+    `xcrun simctl listapps <udid>`, so `remote_status(apps: true)` still
+    returns the status. Keys, text and a launch work as on a TV.
+- **Checked** (2026-12-22) on a tvOS 27.0 and a tvOS 18.2 simulator created
+  for it and deleted afterwards, never one that was already booted, through
+  the six tools with the shipped lookup and nothing on the network:
+  `remote_status(host: <UDID>)` found the remote in 4 ms; `remote_pair`
+  put the code on the screen a second or two after it returned, a
+  `simctl` screenshot read it and the second call paired (1.8 s); keys
+  moved the focus, text landed in a focused field (and was refused with
+  none), a launch opened the app; the app list, a screenshot and closing
+  an app answered `unsupported` with their `simctl` command; a simulator
+  shut down answered "isn't booted". The tie: a small program started
+  inside each simulator (`simctl spawn`) opened a connection to a
+  listener on this Mac, and the lookup named that simulator in 5 ms with
+  three simulators booted, one of them somebody else's; a connection from
+  the Mac itself was tied to none.
+- **Not checked:** tvOS 26 (its runtime is installed, the two around it
+  behave the same); an app built with quick-brick-xray in the simulator
+  and the Log feed's strip in the running app (the tie was checked with a
+  program that opens a socket the same way, not through Beaver's own
+  server); a simulator driven from the TV Remote window, or by a name
+  saved for it (tests only); Xcode's cloned test simulators and SwiftUI
+  previews.
+- **Alternatives:** asking the app (a `simulatorUDID` in the handshake:
+  an SDK release and app rebuilds, and the app's word instead of the
+  kernel's); "the only booted tvOS simulator" (wrong as soon as someone
+  else boots one); a pseudo address per session (`127.0.0.1` plus the
+  session: a remote belongs to an address so it can launch the app before
+  the app connects, D101); shelling out to `lsof` and `xcrun simctl list`
+  (hundreds of ms a call, output to parse, and D104 refused shelling out);
+  Beaver running `simctl` itself for the screenshot, the close and the app
+  list (a second way to reach the device with its own failures; an agent
+  on a Mac with a simulator has a shell, and the error hands it the
+  command).
+
+## D107. A second Android TV remote: the Android TV Remote service, for a TV with no ADB
+
+**Status:** Accepted (2026-12-23). Adds to D104: the ADB driver stays.
+Built on D104–D106 against a fake TV, then checked on one TV (below).
+
+- **Decision:** a fifth driver, `googletv` ("Google TV"), speaks the
+  Android TV Remote protocol v2, the one the Google TV phone app uses: TLS
+  on ports 6467 (pairing) and 6466 (commands). Nothing has to be turned on
+  at the TV: no developer options, no debugging. It presses keys, types,
+  launches an app by a link the app handles (by package name only where
+  the Play Store still does that), and says which app is in front. It has no screenshot, no app list and no close: those answer
+  `unsupported` and name the ADB driver. The ADB driver (`androidtv`)
+  stays for what only it has, and for Fire TV, which most likely has no
+  such service.
+- **Why:** a Google TV may offer only Android 11's "Wireless debugging",
+  which the ADB driver doesn't speak (D104), while its ports 6466 and 6467
+  are open. A tester's own TV usually has no debugging on at all.
+- **How:**
+  - **Ported from tronikos/androidtvremote2 0.3.3** (Apache-2.0:
+    `pairing.py`, `remote.py`, `polo.proto`, `remotemessage.proto`), as the
+    Apple TV driver is from pyatv. Its code was read, not run. Messages are
+    protobuf with a length in front; the dozen Beaver needs are written and
+    read by hand (`Beaver/Transport/Remote/GoogleTV/`), like OPACK and
+    TLV8. No new dependency.
+  - **Beaver's certificate is the credential.** For each TV Beaver makes
+    an RSA-2048 key and a self-signed certificate over it, and keeps both
+    in the TV's credential (the Keychain item of D101); Forget deletes
+    them. The certificate has the shape of the reference's, which TVs
+    take: X.509 v3, the name "Beaver", CA with path length 0, the name as
+    a SAN. Its dates are fixed (2020 to 2049), not "from now", so a TV
+    whose clock is off takes it too.
+  - **The identity is made in memory.** Network.framework wants a
+    `SecIdentity`, and macOS has no public call that makes one from a key
+    and a certificate outside a keychain. Beaver wraps the two in a
+    PKCS#12 it writes itself and imports that with
+    `kSecImportToMemoryOnly`: no keychain item, no prompt, no private API
+    (`ClientIdentity`). What the import takes was found by trying: the key
+    3DES-encrypted (a plain one is ignored without an error), a SHA-1 MAC,
+    a passphrase, and the same `localKeyID` on both bags. The container
+    never leaves the process, so its passphrase and old ciphers protect
+    nothing and needn't.
+    *Cost if wrong:* a later macOS that stops importing this shape breaks
+    pairing and every command of this driver, with an error that says so;
+    `ClientIdentityTests` fails on that macOS first.
+  - **Pairing is two calls and a code, as on an Apple TV**, but the code
+    is 6 characters, 0–9 and A–F. The first call makes the TV show it; the
+    second brings it. What Beaver sends then is SHA-256 over its own key,
+    the TV's key and the code's last four characters, and the code's first
+    two are that hash's first byte. So Beaver checks a typed code before it
+    sends anything: a mistyped one is refused on this Mac
+    (`codeMistyped`), the TV keeps showing its code and the person types
+    it again. A code the TV refuses ends the pairing (`wrongCode`). The
+    same hash is why a TV someone stands in for can't be paired: its key
+    is in it.
+  - **The TV's certificate is pinned from the pairing connection** (D101's
+    rule), and checked on every command connection before anything is
+    sent.
+    *Cost if wrong:* if a TV shows another certificate on 6466 than on
+    6467, every command fails with "a different certificate" right after
+    pairing. The fix is to pin on the first command connection instead.
+  - **A command connection is ready when the TV says so**, not when TLS
+    is up: with TLS 1.3 a client the server doesn't accept still gets a
+    finished handshake, and the refusal comes after it (seen against a
+    local server). Beaver answers the TV's `remote_configure` and
+    `remote_set_active`, waits for `remote_start`, and answers the TV's
+    pings (about every 5 s; a TV drops a remote after three unanswered). A
+    TV that closes before its first message no longer knows Beaver's
+    certificate: `notPaired`. A TV silent for 16 s (the reference's
+    figure) is let go, and the next call connects again. A stored
+    credential that can't be read is removed; one the TV turns away stays
+    until a new pairing replaces it.
+  - **Keys** are Android's keycodes, the ADB driver's table. The TV
+    answers nothing per key.
+  - **Text is inserted at the cursor** through the TV's remote keyboard
+    (`remote_ime_batch_edit`), with the counters the TV sent for the
+    focused field. The TV answers nothing to the insert itself, but may
+    tell what its field holds afterwards (the field named anew, or an
+    edit's `text_field_status`). After the text it gets `settle` to do
+    so: a field that shows the text is `confirmedByTV: true` and "Typed";
+    a field that holds something else is `unconfirmed`; a TV that says
+    nothing is `confirmedByTV: false` and "Sent … the TV didn't confirm",
+    which names the usual cause, another remote (a phone) connected to
+    the same TV holding its keyboard. What the field holds stays in the
+    session's memory for this comparison and goes nowhere else (D101:
+    typed text is never recorded).
+    *A remote app open on a phone* (a SHIELD, 2026-12-28): while NVIDIA's
+    SHIELD TV app is open on a phone it owns the TV's keyboard and the
+    TV's reports. Beaver's keys and launches go on working, its text goes
+    nowhere, and the foreground app Beaver knows is stale, so
+    `foreground` and a launch's `confirmed` may name an app that is no
+    longer in front. A new connection doesn't help; closing the phone app
+    heals it at once on the same connection.
+    *The window says it too.* It used to drop the answer, and a person
+    typed into nothing. A text the TV didn't confirm puts "The TV didn't
+    confirm the text. A remote app open on a phone may hold the TV's
+    keyboard: close it there." in the window's and the strip's problem
+    line (`RemoteStrip.textNotConfirmed`), until the TV confirms a text or
+    the text ends. A kind that never says (every other one) shows nothing.
+    A confirmed letter takes the line away even when earlier ones were
+    lost: the Mac's field may then show more than the TV's. When the TV
+    named no field on this connection the window shows the general
+    "didn't confirm" line instead, with no word of the phone.
+    *Cost:* a Google TV app whose field never reports its text would show
+    the line the whole time the person types there; none was met.
+    *Cost:* a field that shows dots, cuts or changes its text reads as
+    one that doesn't hold it.
+    When the TV has named no text field on this connection the call says
+    `unconfirmed`. Backspace and `replace` are keys, as with ADB: DEL, and
+    MOVE_END then DEL once per character the TV says the field holds (200
+    when it described no field, or anything was sent since it said; none
+    for a field it described with no text, which is taken to be empty: a
+    SHIELD tells the text of a field that holds any). Enter is the Enter
+    key. MOVE_END doesn't move the cursor everywhere: in the Play Store's
+    search on a SHIELD, `replace` with the cursor not at the end (after
+    LEFT) left what was right of it, the "n" of "beaver seven"; Beaver
+    answered "wholly or in part", which is right (2026-12-28).
+  - **Text waits for the keys before it.** A TV takes a text at once and
+    keys one by one. On a SHIELD, 200 backspaces followed 0.3 s later by
+    the text left the field empty, three times out of three: the rest of
+    the backspaces deleted what had just gone in, and once the TV had
+    even told that the field held it. So the session keeps the time the
+    TV needs for the keys sent so far, 15 ms each (`Setup.keyTime`, a
+    guess: that SHIELD was through 200 in under 2 s), and no text goes
+    out before it, in the same call or the next. A `replace` into a field
+    of unknown contents takes about 4 s for that.
+    A call cancelled during that wait sends no text (it would be
+    deleted) and reads `unconfirmed`. After a `replace` the field must
+    hold the text and nothing else to be confirmed, so a field taken to
+    be empty that wasn't shows as `unconfirmed`, not as typed.
+    *Cost if wrong:* a slower TV still loses the text, and says so only
+    if it tells of its field (`unconfirmed`). *Cost:* a field the TV
+    says holds 1000 characters takes 15 s to replace, and the TV is busy
+    for other calls meanwhile.
+  - **The TV gets 300 ms to say what follows** (`Setup.settle`, a guess):
+    after it is ready, to name the app in front and the focused field,
+    before the first text or foreground-app read on a connection (a read
+    of the app returns as soon as the app is named; a text waits for the
+    field, since the two may come apart); after
+    the clearing keys, to send the field's new counters; after a text, to
+    show that it had closed the connection. A `replace` with text takes
+    about 0.6 s plus the keys' time.
+    *Cost if wrong:* a slower TV reads "no app yet" or `unconfirmed` on
+    the first call of a connection; the second call is right.
+  - **The foreground app** is what the TV last named, if it reads as a
+    package name. Anything else the TV puts there is dropped.
+  - **Beaver asks for the keyboard feature**, because typing and the
+    foreground app need it. The reference warns that some TVs then show
+    "Use keyboard on mobile device screen" in place of their own keyboard
+    while a remote is connected. Beaver's connection stays up for 5
+    minutes after the last call (D101).
+  - **Launch** sends `market://launch?id=<package>`, or a link as given
+    (anything with a scheme). The TV answers nothing; a package that isn't
+    installed opens its store page. So Beaver watches which app the TV
+    names in front for 4 s (`Setup.launchWatch`) and says what it saw
+    (`LaunchSeen`: `confirmed`, `foreground`): for a package, that app in
+    front; for a link, any other app than before. "Launched" is said only
+    then, and only for a change Beaver saw: an app that was in front
+    already, or a TV that had named no app before, reads "it is in front,
+    and may have been already" (`confirmed` true, since it is in front).
+    Otherwise the result is "Sent the launch … but <app> is still
+    in front", not an error, and says why and what works: the Play Store
+    no longer opens many apps by package, so launch a link the app
+    handles (a Zapp app's own scheme, from `scheme_build`) or pair the TV
+    as `androidtv`, whose launch by package works.
+    *Cost:* a link that the app already in front takes reads as not
+    confirmed, and that call takes the whole 4 s.
+    A connection that ends during the watch isn't the end of it: on a
+    SHIELD a launch by package came back as a bare "didn't confirm",
+    which by the code can only be the connection ending in those 4 s.
+    Beaver connects again once and goes on watching there for the time
+    that is left; an answer that still isn't confirmed says first that
+    the connection ended and the launch may not have reached the TV (a
+    connection that was dead already takes the write all the same). No
+    new connection, or one that ends too: `unconfirmed`. An app that the
+    new connection hasn't named yet is no change.
+  - **Which of the two Android drivers:**
+    - *Both answer at an address* (a TV with Network debugging on): ADB,
+      which does more. `driver: "googletv"` chooses this one. A driver
+      names the ones it yields to (`RemoteDriver.yieldsTo`).
+    - *A live Android TV app's session:* its platform fits both. The TV's
+      stored credential or saved kind decides, if it is one of the two;
+      otherwise the one that answers there (a probe of these two only,
+      ADB first), and ADB when neither does, so the error says what to
+      turn on. The tools, the strip and the window ask the same way
+      (`TVRemotes.driver(forSession:at:)`), and share one answer: it is
+      remembered for 30 s, or until that TV is paired, saved or
+      forgotten.
+      *Cost:* a TV whose debugging was just turned on, or that was asleep
+      when asked, reads as the other kind for up to 30 s; `driver` names
+      the kind at once. And D101's and D105's "showing the strip or the
+      window touches no network" now has this one probe as its exception.
+      It never prompts and shows nothing on the TV.
+    - *The strip, once shown,* follows only what is stored: when the TV
+      is paired the other way (in the window, by an agent) it becomes
+      that kind's strip. It doesn't probe again: a probe while the TV
+      shows a code could disturb that pairing. A TV that is forgotten
+      keeps its strip's kind until the strip is shown anew.
+    - *An address that holds another kind's key* (DHCP moved the TVs) is
+      not driven as that kind for an Android TV app's session: the two
+      Android kinds are asked instead.
+    - *One credential per address* (D101). Pairing a TV the other way
+      replaces it, and going back means pairing again: ADB shows "Allow
+      USB debugging?" for a new key, this driver a new code. Nobody is
+      left to find that out afterwards: `remote_pair` names the pairing
+      it replaced (`replaced`) and what went with it, and for a code
+      already in the first call (`willReplace`: without the code the first
+      pairing stays); in the window **Pair…** asks first, naming what is
+      lost (`RemoteDriver.lost(to:)`: the capabilities the other kind
+      lacks, a real key hold, and each kind's `extras`). Adding a TV as
+      another kind in **Add TV…** changes its record and keeps the key;
+      only a pairing that succeeds replaces it.
+      *Cost:* a tester who wants screenshots (ADB) and a quick check of
+      this driver on one TV pairs twice.
+    - *A pairing waiting for its code ends* if the TV is driven through
+      the other kind meanwhile (a key or a status read over ADB): Beaver
+      keeps one connection per address. Nothing prevents it; `MCP.md` and
+      the result that shows the code tell agents to send that TV nothing
+      else until the code is in, and one more `remote_pair` gets past it.
+- **Checked on a TV** (2026-12-23, build 2f88794, an NVIDIA "SHIELD
+  Android TV" with FLauncher as its home, no developer mode): pairing by
+  the 6-character code worked the first time, so the certificate's shape
+  is taken. The foreground app is read. RIGHT, BACK, HOME, VOLUMEUP and
+  VOLUMEDOWN: seen. OK held 1.2 s opened the launcher's app menu. PAUSE,
+  PLAY, FASTFORWARD and REWIND in a playing video: seen. Text added,
+  replaced and cleared; typing and ⌫ from the window. Power off put it
+  to sleep; asleep it still answers ping, port 6466 and `remote_status`,
+  and HOME alone woke it. `INPUT` wasn't pressed. Two things were wrong,
+  and both are answered above since (the launch watch, `confirmedByTV`):
+  - *A launch by package did nothing, and Beaver said "Launched".*
+    `market://launch?id=<package>` of an installed app (it had been read
+    as the foreground app a moment before) opened nothing, and neither
+    did `intent:#Intent;…;end` or `android-app://<package>`.
+    `market://details?id=…` opened the Play Store in 2 s, so the message
+    itself arrives. Home Assistant's page for its `androidtv_remote`
+    names the cause: a Play Store change keeps launching by application
+    ID from working for many apps, and it advises the app's own link.
+  - *"Typed" while the field stayed empty.* With a phone remote
+    connected to the same TV, the first `remote_type(replace: true)` came
+    back unconfirmed and the next said it typed 10 characters into a
+    field that stayed empty; later ones were right.
+- **Only a TV can tell:** how long
+  the code stays up; whether 6466 and 6467 show one certificate; what a TV
+  that forgot Beaver does on 6466; whether the TV names the focused field,
+  and its text, to a remote that connects after the field got focus;
+  whether DEL keys reach a field while the remote keyboard has it (a
+  SHIELD's do, and an insert right after them is deleted by the rest:
+  "Text waits for the keys" above); how long another TV needs for a key;
+  the "keyboard on mobile
+  device" notice; whether the foreground app is told on connect or only
+  when it changes; a TV with Google TV's own home; `INPUT`; whether a TV
+  tells of its field after an insert at all (so that `confirmedByTV: true`
+  ever comes), and what a password field tells; whether `KEYCODE_WAKEUP`
+  wakes it (D111).
+- **Alternatives:** Home Assistant's integration or the Python library
+  beside Beaver (a second runtime to install and keep; Beaver's own Swift
+  drivers stay); a protobuf library (a dependency for a dozen small
+  messages); `SecIdentityCreate` (three lines, private API in a notarized
+  app); the key in a keychain (a keychain item per TV and, for a build
+  signed differently, a prompt); ADB's Wireless debugging (developer
+  options, and its own pairing each time the TV forgets); one certificate
+  for every TV (Forget would leave Beaver able to reconnect).
+- **Later**, with Roku and Vizio (D105):
+  - *Exact volume.* Samsung: UPnP RenderingControl on port 9197, no
+    authentication (`GetVolume`, `SetVolume`, `GetMute`, `SetMute`). LG has
+    its own call. A Google TV reports level, maximum and mute to this
+    driver already.
+  - *Power on* is D111, turning off D108.
+  - *Both pairings of one Android TV at once*, and the kind picked per
+    action (ADB for a screenshot or a launch by package, this driver for a
+    real key hold and any text). Today an address holds one credential
+    (D101, D104).
+  - **Not taken:** TVShot, a screenshot app for Samsung from
+    getuliobr/samsung-tv-remote: it is installed on the TV, uses private
+    Samsung libraries and serves the screen to anyone on the network.
+
+## D108. The TV remote turns a TV off and switches its input
+
+**Status:** Accepted (2026-12-23). Adds to D101, D104, D105 and D107.
+Checked against the fake TVs, and on one Samsung TV (below). Turning a TV
+on came next: D111.
+
+- **Decision:** two things a remote has and Beaver's lacked.
+  - **Input** is one more key, `INPUT`: the next source. `remote_press`
+    takes it like any key, and the TV Remote window has a button for it.
+    LG, Samsung and both Android kinds have it; an Apple TV has no inputs.
+  - **Power** turns the TV off, and only off. It is not a key: agents get
+    a tool of its own, `remote_power(action: "off")`, and the window a
+    **Power Off** button that asks first. Every kind has it.
+    *Since 2026-12-28* it is one button with Power On, and its title
+    follows the TV's state (D111).
+- **Why:** the team's old remote page had both, and they are what the
+  window lacked beside more kinds of TV. Off only, for now: testers often
+  drive the office TVs from home, and a TV that is off may not come back.
+  Turning one on needs Wake-on-LAN and the TV's MAC address, which nothing
+  has saved (D107, Later).
+- **How:**
+  - **Input, per kind.**
+    - *LG* has no such button on its key socket. Beaver asks for the
+      inputs (`ssap://tv/getExternalInputList`), finds the one in front
+      (an input is an app: its `appId` is the foreground app's), and
+      switches to the one after it (`ssap://tv/switchInput`), among those
+      the TV marks connected, or all of them when it marks none. With
+      another app in front, or an input the TV doesn't mark connected, it
+      is the first one. With one input and that one in front, or a TV
+      that lists none, nothing is sent and the call says so.
+    - *Samsung* `KEY_SOURCE`; *Android*, both kinds, `KEYCODE_TV_INPUT`
+      (178). The TV decides what that does: a source list, or the next
+      source. A box or stick with no inputs may do nothing.
+    *Cost:* after `INPUT` the app is no longer on screen, and the keys
+    that follow in a sequence go to whatever is. On LG the app keeps
+    running and stays connected until the TV suspends it.
+  - **Power off, per kind.** Each sends what can only turn the TV off, or
+    looks first.
+    - *LG* `ssap://system/turnOff`, after asking the TV's power state
+      (`…tvpower/power/getPowerState`): a TV in standby with Quick Start+
+      still answers its remote, and `turnOff` can turn such a TV on (the
+      two public webOS clients, bscpylgtv and aiowebostv, look first for
+      that reason). In `Power Off`, `Suspend` and `Active Standby` nothing
+      is sent. A TV that doesn't answer the question in time is sent
+      nothing either, and the call says to try again: the one in standby
+      may be the one that is slow. The manifest has had
+      `READ_POWER_STATE` since D101.
+      *Cost if wrong:* an older webOS that names no state, or refuses the
+      question, is taken to be on, since its remote answers.
+    - *Samsung* has only `KEY_POWER`, a toggle. Beaver reads the TV's
+      description again right before (`PowerState`): a TV in standby gets
+      nothing, and the call says it is off already. A TV that names no
+      power state (before 2019 or so) is on if its remote connection is.
+      *Cost if wrong:* a Frame TV goes to Art mode on a short power press,
+      not off.
+    - *Android over ADB* `KEYCODE_SLEEP` (223), which does nothing to a TV
+      that is asleep; `KEYCODE_POWER` (26) would wake it.
+    - *Google TV* the same key through its remote service. The TV says
+      whether it is on; one that says it isn't gets nothing.
+      *Cost if wrong:* a TV whose service ignores 223 stays on while the
+      call says "sent". The way out is `KEYCODE_POWER` while the TV
+      reports it is on, which is what Home Assistant sends.
+    - *Apple TV* the Companion HID command Sleep (12), sent as pyatv
+      0.18.0's `turn_off` sends it (the button's release alone).
+  - **LG TVs paired before need no new pairing.** The manifest Beaver has
+    registered with since D101 already asks for `CONTROL_POWER`,
+    `READ_INPUT_DEVICE_LIST` and `CONTROL_INPUT_TV`.
+    *Cost if wrong:* a TV that wants more answers these two calls with a
+    refusal, which the error passes on; pairing again would not help,
+    since the manifest is the same.
+  - **Agents can't turn a TV off by accident.** `POWER` is not among
+    `remote_press`'s keys, so it can't sit in the middle of a sequence;
+    asking for it there (`POWER`, `POWEROFF`, `POWER_OFF`) is refused
+    with the tool to call. `remote_power`
+    is marked destructive, like `sessions_delete`, so a client asks its
+    user before the call, and `action: "off"` has to be written out. The
+    result says whether Beaver can turn the TV back on (D111) and, when
+    an app on that TV is connected, that its session ends.
+  - **The window asks, naming the TV:** "Turn off Living room?", with what
+    it means: the app on it disconnects, and whether Beaver can turn it
+    back on (D111). No keyboard shortcut. The strip in the Log feed has neither button:
+    it is for the app on screen (D101).
+  - **After the TV is told to turn off, Beaver lets go of it** at once,
+    not after the usual 5 minutes: a connection kept open would be the
+    first thing to fail. A TV that hangs up or falls silent once it was
+    told counts as told: that is what turning off looks like. A refusal
+    is still an error.
+  - **For 20 s after a power off went out, another isn't sent** to that
+    address, whatever the kind (`toldJustNow`): a TV that is still
+    turning off says it is on, and a second `KEY_POWER` would turn it
+    back on. An agent's retry and a person's click after an agent's call
+    are the usual second ones.
+    *Cost:* a TV someone turns back on within those 20 s can't be turned
+    off from Beaver until they pass; and a TV that takes longer than 20 s
+    to say it is off can still be toggled.
+  - **`INPUT` with nowhere to go** (an LG with its one input in front) is
+    a line in the window, not an error: the other keys go on working.
+  - **In the window, Power is not a key in the queue.** It drops the keys
+    and text still waiting (they were for a TV that is on), and unlike a
+    key it waits up to 5 s for an agent's sequence on that TV, then says
+    the TV is busy: the person said yes to it.
+- **Checked on a TV** (2026-12-23, Samsung QN65S95BAFXZA, Tizen 6.5, on
+  Wi-Fi, build 2f88794): `INPUT` opens the TV's source list. Power off
+  turned the TV off: it said `PowerState: standby` 2 s later and stopped
+  answering about 18 s after the call, inside the 20 s. A second
+  `remote_power` 3 s after the first sent nothing (`toldJustNow`).
+  Apple TV 4K (tvOS 27.2.1), the same day: power off put it to sleep,
+  and the Samsung it is plugged into went to standby within 3 s
+  (HDMI-CEC). So turning an Apple TV off may turn off its TV, and the
+  texts say "may": it depends on the TV's settings.
+  A SHIELD Android TV, the same day: power off worked through the Google
+  TV kind and through ADB (223 both ways), and a second call over ADB
+  sent nothing.
+  LG 32SQ780S-WY, the same day: `INPUT` went straight to HDMI 1, with no
+  list. Power off worked (`getPowerState`, then `turnOff`); the TV still
+  answered ping and port 3000 for about 6 s and was gone by 9 s. A
+  second call sent nothing.
+- **Only a TV can tell:** that an LG paired before the manifest named
+  these permissions takes all three calls; which power states an LG
+  names; what
+  `KEY_SOURCE` does on an older Samsung and key 178 on each Android TV;
+  how long an LG, an Android TV and an Apple TV take to turn off and say
+  so (the 20 s); that 223 turns off an Android TV other than a SHIELD; whether a
+  Samsung TV from 2018 names its power state; what a tvOS simulator does
+  with Sleep; whether each TV can be woken
+  afterwards by its own remote (it should). By Beaver: D111.
+- **Alternatives:** `POWER` as a key (one typo away from ending a test
+  run, and no confirmation in the middle of a sequence); a toggle (turns
+  on a TV someone just turned off); `confirm: true` as an argument (the
+  agent confirms to itself; the destructive mark makes the client ask the
+  person); a Power button in the strip; picking an LG input by name (an
+  agent that needs one can launch the input's app id with `remote_app`).
+- **Later:** choosing an input by name. Turning a TV on is D111.
+
+## D109. A key can be held: the long press
+
+**Status:** Accepted (2026-12-23). Adds to D101, D104, D105 and D107;
+moved up from D107's "Later". Checked against the fake TVs, and on one
+Samsung TV (below).
+
+- **Decision:** a remote key can be held down for a time, where the TV's
+  remote can do that: Samsung, Google TV, Apple TV, and Android over ADB
+  in its own way. `remote_press` takes `holdMs` (500 to 5000) with exactly
+  one key. In the TV Remote window, keeping the mouse down on a key for
+  half a second starts the hold and letting go ends it. A click, and
+  every call without `holdMs`, is the short press it always was. An LG TV
+  can't hold a key and says so.
+- **Why:** apps tell a long press of OK or an arrow from a short one
+  (a context menu, seeking, reordering), and until now every driver sent
+  short presses only. A held arrow on the Mac's keyboard is a run of short
+  presses (D105), which an app sees as several.
+- **How:**
+  - **One call, `longPress(key, for:)`, that can be cut short.** The driver
+    presses, waits and releases (`KeyHold.run`, the one place for it).
+    Cancelling the call releases at once, and so does anything else that
+    ends it: the press and the release each go out in a task of their
+    own, so a cancelled caller still sends them whole. The window's hold
+    is this call with the longest time, cancelled when the mouse goes up;
+    over ADB, which can't be cut short, the window asks for 1 s instead.
+    Down and up as two calls were refused: a caller that never makes the
+    second leaves a key down on the TV.
+  - **Per kind.**
+    - *Samsung:* the key message with `Cmd: "Press"`, then `"Release"`,
+      at least 120 ms apart: messages sent back to back get lost there.
+    - *Google TV:* `remote_key_inject` with `START_LONG`, then `END_LONG`,
+      on one connection. After the release Beaver waits its 300 ms, to
+      notice a connection the TV had closed.
+    - *Apple TV:* the HID key's down and up were always two messages; the
+      hold is the wait between them. The down's answer is read after the
+      up: waiting for it would hold the key longer than asked. The keys
+      sent as media commands (PLAY, PAUSE, REWIND, FASTFORWARD) have no
+      down and up: `unsupported`, and their buttons stay plain clicks.
+    - *Android over ADB* has one command and no release. Android 15 and
+      newer take the time: `input keyevent --duration <ms>`. Older ones
+      take `--longpress`, and the TV picks the length: its own long-press
+      time on Android 13 and 14 (about half a second), no time at all on
+      12 and older, where the key only carries the long-press mark. The
+      result says which it was, never names a time Beaver couldn't set,
+      and says that an app which times the press itself may see no long
+      press at all there, while the Google TV kind holds the key for
+      real. Cancelling can't shorten it: the command is already running.
+    - *LG:* its key socket takes whole presses (`type:button`) and nothing
+      in the sources Beaver was built from holds one. `unsupported`. It is
+      not imitated with repeats: the app would see several short presses.
+  - **A key never stays down.** The release is sent when the time is up,
+    when the call is cancelled (the mouse went up, the window closed, the
+    person chose another TV, an agent's call was cancelled), and when the
+    wait fails. The time is kept between 0.5 s and 5 s whoever asks. A
+    press the TV refused releases nothing: nothing is down. If the
+    connection is gone, or the press may or may not have arrived, there
+    is nothing to send the release on, and the call says the key may
+    still be down as far as Beaver knows; it doesn't connect again to
+    release, since a release on a new connection means nothing.
+    *Cost if wrong:* a TV that doesn't release a key when its remote's
+    connection drops would hold it until the next key.
+  - **The TV is held for the hold.** Another call on the same TV waits its
+    turn (up to 5 s, then "busy"), as during a key sequence (D101).
+  - **Agents:** `remote_press(keys: ["OK"], holdMs: 1000)`. More than one
+    key with `holdMs` is refused before anything is sent. `remote_status`
+    lists `hold` among the TV's `capabilities`.
+  - **The window:** mouse down for 0.5 s starts the hold, up ends it, 5 s
+    is the longest. The strip in the Log feed gets the same, since it
+    shares the buttons. The Mac keyboard's held arrow stays a run of
+    presses (D105); holding Return is D110.
+    - The model owns the timing (`keyDown`, `keyUp`), with nothing about
+      a mouse in it. The button's action stays the one sender of a short
+      press, and the click that ends a long press is not one more press,
+      whichever of the two SwiftUI delivers first.
+    - Only a `ButtonStyle` sees the mouse go down, and the system's say
+      nothing: the keys' buttons have a style of Beaver's own, drawn to
+      look like the system's. Every key has it, also one this TV can't
+      hold (an LG TV's, the Apple TV's play keys), and so does Power: a
+      pad with two looks side by side reads as broken. On a key that
+      can't be held the mouse kept down does nothing more than a click.
+    - Letting go before Beaver has reached the TV sends nothing, and a
+      note says so, whatever its cut-short connecting ends in (a closed
+      socket, a lookup with no answer). A refusal, a lost pairing or
+      something that may have gone out is still shown as the error it is.
+    - The hold also ends when the TV is unpaired, another TV is chosen,
+      the window closes, the button goes away or the mouse goes down on
+      another key. A key from the Mac's keyboard meanwhile waits behind
+      it.
+- **Not checked by hand:** the buttons' own style on screen. Off screen
+  it was compared with the system's twice: one render showed the two
+  alike, another showed the system's bordered button white beside
+  Beaver's grey, which is why every button of the pad now has the one
+  style. Also how the half second feels, and VoiceOver on those buttons.
+- **Checked on a TV** (2026-12-23, Samsung QN65S95BAFXZA, Tizen 6.5,
+  build 2f88794): `remote_press` with OK held 1.2 s opened an app tile's
+  menu on the home screen, as a long OK on the TV's own remote does. In
+  the window, Return held and the mouse held on OK did the same.
+  FASTFORWARD held 3 s kept seeking and stopped on release. On an Apple
+  TV 4K (tvOS 27.2.1), OK held 1.2 s opened the icon's menu. On a SHIELD
+  (Android 11), OK held 1.2 s through the Google TV kind opened the
+  launcher's menu for a tile; through ADB the same tile did nothing:
+  `input keyevent --longpress` releases at once, so an app that times
+  the press itself (FLauncher) sees no long press at all. The result and
+  `MCP.md` say so, and that the Google TV kind holds for real. An LG
+  32SQ780S-WY refused a hold with the words written for it.
+- **Only a TV can tell:** that every other TV's app sees one long press
+  and not two events; what a Samsung TV does with a `Press` that gets no
+  `Release` when the connection drops; whether `START_LONG` repeats the
+  key on the TV while it is down; what `--longpress` feels like on each
+  Android version; that an Apple TV's long arrows act as on its own
+  remote.
+- **Alternatives:** `down` and `up` as tools (a key left down by a caller
+  that stops); repeating short presses on LG (wrong events in the app);
+  a fixed "long" with no time (apps differ in what they call long).
+- **Later:** a hold in the middle of a sequence; holding two keys.
+
+## D110. The TV Remote window is driven from the Mac's keyboard
+
+**Status:** Accepted (2026-12-23). Adds to D105; uses D108's `INPUT` and
+D109's hold. The key table and the Return timing are tested; the window
+itself was not run (see "Not checked").
+
+- **Decision:** while the TV Remote window is in front, the keys of the
+  pad a person reaches for have a Mac key: all but Power, Exit, Stop, the
+  channels, the digits and the colors. What D105 gave
+  stays: arrows (a held one repeats), Return = OK, Esc or ⌫ = Back, and
+  letters type on the TV. New:
+
+  | TV key | Mac key |
+  |---|---|
+  | Home | ⇧⌘H (as in Apple's Simulator) |
+  | Menu | ⇧⌘M |
+  | Info | ⌘I |
+  | Input | ⇧⌘I |
+  | Volume up, down | ⌘↑, ⌘↓ |
+  | Mute | ⌥⌘↓ (as in Music) |
+  | Rewind, fast forward | ⌘←, ⌘→ |
+  | Play | Space, while no text is being typed |
+  | Pause | ⇧Space, the same |
+  | Long OK | hold Return for half a second, where the remote can hold (D109) |
+
+- **Why:** a person driving a TV from the Mac had to go back to the mouse
+  for Home, the volume and the play keys.
+- **How:**
+  - **Only in the TV Remote window.** The shortcuts belong to its buttons,
+    so they exist while that window is the key window and nowhere else:
+    not in the main window, and not in the Log feed's strip, whose buttons
+    get none. Plain letters stay text for the TV, so the new keys carry ⌘,
+    except Space.
+  - **None of them is taken.** Beaver uses ⌘F, ⌘G, ⇧⌘G, ⌘K, ⌘R, ⌘1–9,
+    ⇧⌘C, ⌥⌘R, ⌥⌘F, ⌥⌘P, ⌥⌘N, ⌥⌘← and ⌥⌘→; macOS ⌘H, ⌘M, ⌘W, ⌘Q and
+    the Edit menu's. A test holds the table against that list.
+  - **A key the TV's remote lacks does nothing**: its button isn't shown
+    (D104), and the shortcut goes with the button.
+  - **While the window's text field has the focus** the shortcuts work,
+    except those macOS uses inside a text: ⌘ with an arrow moves the
+    cursor there, and Space is a space. AppKit offers a key to the
+    window's buttons before the focused field gets it, so a button's
+    shortcut would win: Beaver takes ⌘←, ⌘→, ⌘↑ and ⌘↓ off their buttons
+    for as long as the field has the focus. ⇧⌘H, ⇧⌘M, ⌘I, ⇧⌘I and ⌥⌘↓
+    stay on. The rule is in the table the tests cover.
+  - **Space is Play only when no text is being typed.** Once a text has
+    begun, a space belongs to it (D105: a space alone starts no text, so
+    until then it was a key with no use).
+  - **Return, where the remote can hold a key.** OK goes out when Return
+    is let go, not when it goes down: Beaver has to know whether it will
+    be a long press. Held for half a second, it becomes D109's hold, and
+    letting go ends it (5 s at most; over ADB the TV gets one second or a
+    length of its own, D109). The Log feed's strip gets the same Return,
+    since it shares the handler and has D109's mouse hold; it gets none
+    of the other new keys. If the window stops being in front
+    while Return is down, a hold that has begun is ended and a press that
+    hasn't is dropped. Where the remote can't hold (LG), and while text
+    is being typed (Return is the TV keyboard's Enter), Return acts on the
+    way down, as before.
+    *Cost:* on those remotes a short OK is later by the length of the
+    key press, some tens of milliseconds.
+    - *Another key, text, or the mouse going down on a key, before
+      Return is up:* OK goes out at that moment, first (or Return's long
+      press ends). Otherwise ↓ would reach the TV before the OK it
+      followed.
+    - *Known limit:* macOS delivers no key-up while ⌘ is down. Return let
+      go with ⌘ held is missed: its long press runs until another key, a
+      change of focus or the 5 s.
+  - **A held shortcut fires once**, except the volume, which repeats at
+    the held arrow's pace. SwiftUI presses a button again for every
+    repeat of its shortcut: ten Homes from one long ⇧⌘H are nobody's
+    wish.
+  - **In the text field, ⌘↑ and ⌘↓ no longer go to the TV as Up and
+    Down** (plain ↑ and ↓ still do, D105): they move the cursor.
+  - **A person can find them:** an ⓘ button in the window's top row,
+    next to the pin, opens the list of keys for the selected TV, in three
+    groups (moving, playback and volume, the rest), with only what that
+    TV's remote has. It says that ⌘ with arrows edits the text while the
+    text field has the focus, and that Power has no key on purpose. While
+    it is open its Esc closes it and doesn't reach the TV as Back. Each
+    button's tooltip names its key too, and the line under the pad keeps
+    the basics and points at ⓘ.
+  - **One table** (`RemoteStrip`, pure) gives the buttons their
+    shortcuts, the tooltips their text and the ⓘ list its rows, so the
+    three can't drift apart, and one test covers them.
+  - **Agents need nothing new:** `remote_press` has every one of these
+    keys.
+- **Checked by hand** (2026-12-23, build 2f88794, the window driving a
+  Samsung QN65S95BAFXZA): typing and ⌫, the arrows, ⇧⌘H, Return held,
+  ⌘↑ and ⌘↓ held, and the ⓘ list.
+- **Not checked:** the rest of the window's keys under a hand. The table
+  and the Return timing are tested without a window. The view was run
+  off screen once, in a test process of its own with key events handed
+  to its window (never posted to the system): every shortcut, Space,
+  Return's key-up and the ⓘ list's Esc behaved as written here; that
+  check isn't kept, since the package's tests can't build the views.
+  Only a hand at the window can tell:
+  - each ⌘ shortcut but ⇧⌘H, ⌘↑ and ⌘↓ presses its button with the pad
+    in focus, and none does anything in the main window;
+  - with the text field in focus, ⌘ with an arrow moves the cursor and
+    the TV gets nothing, while ⇧⌘H, ⇧⌘M, ⌘I, ⇧⌘I and ⌥⌘↓ still work;
+  - Space and ⇧Space are Play and Pause before a text begins, and a
+    space inside a text is a space;
+  - a Return held while another window comes to the front doesn't stay
+    down;
+  - macOS takes none of them first (⌥⌘↓ is the one to watch, and ⇧⌘M,
+    which is also Terminal's "Open man Page" service for a selected
+    text);
+  - after Return in the text field the keyboard is back on the pad (⌘←
+    rewinds), and after the ⓘ list closes too, without a click;
+  - the tooltips and the line under the pad read right.
+- **Alternatives:** plain letters (taken by typing); F-keys (the Mac's
+  own media keys go to Music, and F-keys need Fn on most keyboards);
+  shortcuts in the app's menu (they would work in every window, and send
+  keys to a TV from the Log feed); a mode key that turns letters into
+  remote keys (one more thing to be in the wrong state of).
+- **Later:** digits and colors.
+
+## D111. The TV remote turns a TV on
+
+**Status:** Accepted (2026-12-23). Adds to D105 and D108. Wake-on-LAN was
+seen on one Samsung TV and one LG TV, sent by hand before this was built;
+Beaver's own code is checked against the fake TVs only, and what it sends
+to an Apple TV and an Android TV comes from protocol knowledge.
+
+- **Decision:** `remote_power(action: "on")` and **Power On** in the TV
+  Remote window turn on a TV on Beaver's list. Beaver sends every wake it
+  has for that TV, waits up to 30 s for the TV to say it is on, and says
+  what it saw. The window shows whether the selected TV is on.
+- **Why:** D108 turned TVs off and left them off: testers drive the
+  office TVs from home, and a TV that is off was the end of the session.
+  And nobody at home can see the TV: the window has to say whether it is
+  on before a key is sent to it.
+- **How:**
+  - **Magic packets (Wake-on-LAN), for any kind, when Beaver knows the
+    TV's MAC address.** Six `FF` bytes and the MAC sixteen times, UDP
+    port 9, to the broadcast address of the TV's subnet, to
+    `255.255.255.255` and to the TV's own address: three times at once,
+    and again before each of the first two times Beaver asks the TV
+    whether it is on.
+  - **The MAC is learned, not asked for.** `SavedTV` keeps it (optional;
+    a list saved before loads without). Whenever Beaver has just reached
+    a TV on its list, it reads the Mac's ARP cache for that address (the
+    kernel's table, no `arp` process; at most once a minute per TV). So a
+    TV paired before gets its MAC the first time it is used, with no new
+    pairing, and a TV on a cable gets the MAC of the port it uses (a TV
+    names its Wi-Fi MAC in its description either way). The MAC is in no
+    tool result, journal line or log.
+    *Only on the Mac's own network:* the address must be IPv4 and inside
+    one of the Mac's subnets. Beyond a router the ARP cache has no entry
+    for the TV, and a magic packet wouldn't get there.
+  - **The kind's own command, where a TV answers while it is off:**
+    - *Apple TV:* the Companion HID command Wake (13), as pyatv's
+      `turn_on`.
+    - *Android over ADB:* `KEYCODE_WAKEUP` (224), which does nothing to a
+      TV that is on. Never `KEYCODE_POWER` (26), a toggle.
+    - *Google TV:* the same `KEYCODE_WAKEUP` through its remote service.
+      Not `KEYCODE_POWER`, which the Google TV phone app and Home
+      Assistant send: it is a toggle, and a TV that is starting and still
+      says it is off would turn off again at a second Power On.
+      `KEYCODE_SLEEP` turns a TV off through this service, and HOME alone
+      woke a SHIELD through it, so a wake key is taken there.
+    - *Samsung, LG:* none. `KEY_POWER` is a toggle and is never sent to
+      turn a TV on; an LG has no such call.
+    No kind's own command is a toggle.
+  - **A TV that says it is on gets nothing** (`alreadyOn`). What each
+    kind says: Samsung `PowerState` in its description (no pairing
+    needed), LG its power state, Google TV `remote_start`, Android
+    `mWakefulness`, Apple TV its attention state. A TV that answers and
+    doesn't say gets its own command, and the result says "sent". A
+    Samsung needs no pairing to be asked or turned on; an LG that isn't
+    paired can't be asked, so it gets the packets and the result is
+    "sent".
+  - **Then Beaver waits, up to 30 s,** asking every 2 s, and answers
+    `on` with the seconds it took, or `noAnswerYet` with the setting to
+    check on that kind of TV. The packets go out before the first two
+    questions again. A TV that answers "off" gets its own command again,
+    after each of the first four such answers: an Apple TV HD (tvOS
+    26.6.1) that had just been turned off dropped the first Wake and came
+    on at the second (2026-12-28, by hand; that it was still going to
+    sleep is a reading, not proven, and four is a guess). Not once it said
+    on, and not a TV that doesn't say. Only in the first half of the wait,
+    and a wake the TV leaves unanswered is the last one: an Apple TV or an
+    ADB TV keeps Beaver waiting 10 s for such an answer, and the call must
+    still end by its 30 s.
+  - **No way to turn it on is an error that says what to do:** no MAC yet
+    (Beaver learns it the next time it reaches the TV while it is on:
+    turn it on by its remote once), or the TV isn't on this Mac's
+    network. The second is said whether or not a MAC is stored: a MAC is
+    only ever learned for an IPv4 address on one of the Mac's subnets, so
+    a TV saved by host name, or reached across a router or a VPN, would
+    be promised something that never comes. The MAC is taken when the TV
+    itself said on or off, not when a port merely took a connection: at
+    a TV's old address that may be another device.
+  - **A TV on the list that was never seen on** (paired before this
+    decision, and off) has no MAC kept. The Mac's ARP table often still
+    has one for its address, so Power On reads it then and there and
+    sends the packets to it; it is kept only once the TV itself answers.
+    Only for a TV on the list or paired: an address alone never makes
+    Beaver wake a device. `canTurnOn` counts it. The table is read before
+    the TV is asked whether it is on: a connection to an address that
+    answers no more can cost the table its entry. (An agent that saves an
+    address as a TV and then turns it on wakes whatever the table has
+    there: two explicit calls, and a wake-up is all it is.)
+  - **"On" is the TV's word.** `isOn` is nil when the TV answers and
+    doesn't say: an LG that refuses `getPowerState` (the unsigned
+    manifest may not carry the permission, D101) or names no state, a
+    Samsung from before 2019 that names no `PowerState`. Power off takes
+    nil for on, as D108 did. Power on doesn't: such a TV gets the packets
+    and the result is "sent", not "says it is on already", and
+    `remote_status` reads `power: "unknown"`. The window shows On for
+    one that answers.
+  - **The 20 s after a power off (D108) are about toggles; an explicit
+    "on" works inside them.** It never sends a toggle. A TV told to turn
+    off a moment ago that still says it
+    is on is asked again 3 s later before Beaver believes it. Once a TV
+    was seen on, the 20 s are over: the next power off goes out.
+  - **In the window: one power button, and its title is the state**
+    (2026-12-28; before, a Power key that turned off, and a separate Turn
+    On beside the indicator: two buttons for one thing). **Power Off**
+    while the TV says On, or was asked and can't say; it asks first
+    (D108). **Power On** while the indicator says Off or No answer. No
+    confirmation: turning a TV on loses nothing. Before the TV's first
+    answer it reads **Power** and is disabled: either title would be a
+    guess. It is disabled too while a power on runs, for the 3 s after a
+    power off, and, as **Power Off**, where Beaver has nothing to turn
+    the TV on with (`canTurnOn`): its tooltip says to use the TV's own
+    remote. A click does what its title said, whatever Beaver has learned
+    since; the registry still asks the TV first, and sends nothing to one
+    that is already there.
+  - **Power On is in the ⋯ menu as well.** The power button is disabled
+    with the rest of the keys while the TV isn't paired or a key failed.
+    The menu's works for a TV that isn't paired or can't be reached,
+    since that is what a TV that is off looks like. While Beaver
+    waits the window says "Turning on…" with Cancel and sends no keys;
+    what waited for the TV is dropped.
+  - **The indicator:** in the line under the TV list, a dot and a word,
+    so it doesn't rest on color: green **On** and gray **Off** when the
+    TV itself said so (or Beaver's own power off just went out), gray
+    **No answer** when nothing answers, since off and away from the
+    network look the same. Nothing until the first answer. An answer that
+    tells nothing takes On away and leaves Off standing: over ADB the
+    connection is gone after Beaver's own power off, and the TV it just
+    turned off stays Off until something is learned.
+  - **The indicator asks only the selected TV, and only in a way that
+    shows nothing on it, wakes nothing and pairs nothing** (the list of
+    TVs has a question of its own, D113)**:**
+    - *Samsung,* paired or not: its description over REST.
+    - *Google TV, Apple TV,* paired: the paired connection a key press
+      would make. A TV that forgot Beaver refuses it; neither asks to
+      pair.
+      *Cost:* that connection stays open while the window shows the TV,
+      not just for 5 minutes after the last key, and some Google TVs
+      show "Use keyboard on mobile device screen" at a text field while
+      a remote is connected (D107).
+    - *LG,* paired: over a connection Beaver already has. With none it
+      opens no session, because an LG that forgot Beaver's key would show
+      its pairing prompt: it connects to the remote's port and closes.
+      No answer is No answer; an answer is On, unless the indicator
+      already says Off.
+      *Cost:* an LG turned off by its own remote, in a standby that keeps
+      the network up (Quick Start+), reads On until a key is sent; one
+      Beaver turned off and its own remote turned on reads Off until
+      then, and so does an Android TV over ADB, whose connection Beaver
+      dropped with the power off.
+    - *A remote of another kind kept for that address* (a pairing waiting
+      for its code, a connection in use after the TV was added as another
+      kind): nothing is asked. Asking would make the registry let go of
+      that remote, and the TV would take its code down.
+    - *An Apple TV that leaves the question unanswered* on a session it
+      has just taken isn't asked again while Beaver keeps that remote:
+      every check would otherwise cost the connection keys use.
+    - *Android over ADB:* only over a connection that is signed in.
+      Never a bare connect to port 5555 (D104: a Fire TV seemed to stop
+      serving after one). With none, nothing is asked or shown.
+    - *Any other unpaired TV:* nothing is asked or shown.
+  - **When it asks:** when the window opens, when another TV is chosen,
+    after a key fails, after a power on, 3 s after a power off, and
+    every 10 s while the window is visible (every 30 s while a check
+    that has to open a connection got no answer). Not while the window
+    is closed, minimized or hidden. This replaces D105's "opening the
+    window contacts nobody" for the one TV selected. The strip in the
+    Log feed has no indicator and asks nothing.
+  - **Agents get the same fact:** `remote_status(host:)` names `power`
+    (`on`, `off` or `unknown`): the TV's own word where it is paired and
+    reached, else what the quiet check tells, so a Samsung in standby
+    reads `off` though its remote can't be reached. The list of TVs has
+    `canTurnOn`, and `power` since D113.
+  - **An Apple TV may take its TV with it.** Over HDMI-CEC its sleep can
+    put the TV it is plugged into in standby and its waking can turn
+    that TV on, as seen below. The question before a power off and
+    `remote_power`'s result say so for an Apple TV, as "may".
+  - **What Beaver says about turning a TV back on is per TV:** the
+    question before a power off, `remote_power`'s result and
+    `remote_status` (`canTurnOn`) say that it can when it has a MAC for
+    the TV and the TV is on this Mac's network, or the TV answers, is
+    paired and its kind has its own command; otherwise that someone has
+    to press the TV's remote.
+- **Limits:**
+  - The Mac and the TV are on one local network. No magic packet crosses
+    a router, and neither does the ARP read.
+  - The TV has to allow it: "Power On with Mobile" on a Samsung, "Turn on
+    via Wi-Fi" (Mobile TV On) on an LG, "Remote start" or network standby
+    on an Android TV. These names are from the vendors' menus as known,
+    not read off the TVs.
+  - A TV that was off for long may come back at another address (DHCP).
+    It turns on, and Beaver's wait sees no answer.
+  - `remote_power` is one tool and is marked destructive for its "off":
+    a client that asks its user before such calls asks before "on" too.
+- **Checked on a TV** (2026-12-23, Samsung QN65S95BAFXZA, Tizen 6.5, on
+  Wi-Fi), by hand, before the code: after Beaver's power off the TV said
+  `PowerState: standby` in 2 s and stopped answering after about 18 s.
+  Three magic packets (UDP 9, to the subnet's broadcast address and to
+  the TV's address) turned it on: `standby` 3 s later, `on` after 5 s.
+  The TV names its MAC as `device.wifiMac` (`networkType: wireless`), and
+  the Mac's ARP cache had the same one while the TV was off.
+  An Apple TV 4K (tvOS 27.2.1) plugged into that TV, the same day:
+  asleep, it still answers ping and `remote_status` (paired, its OS
+  version), so "it answers" doesn't mean "it is on" for an Apple TV.
+  HOME alone woke it. Its waking turned the Samsung on in about 6 s, as
+  its sleep had put the Samsung in standby (HDMI-CEC).
+  A SHIELD Android TV, the same day, through the Google TV kind: asleep
+  it still answers ping, port 6466 and `remote_status`, and HOME alone
+  woke it. Whether it says it is off while asleep wasn't read.
+  The same SHIELD over ADB: asleep it answers, and HOME doesn't wake it
+  (its screenshot was still black 4 s and some 10 s later). So over ADB
+  only `KEYCODE_WAKEUP` counts, and "on" is said only from the TV's own
+  power state, never because it answers.
+  LG 32SQ780S-WY, on Wi-Fi, the same day, by hand: off, it is off the
+  network (unlike the Apple TV and the SHIELD). Magic packets to the
+  subnet's broadcast address, to `255.255.255.255` and to the TV's own
+  address, port 9, repeated for a few seconds: port 3000 was open 4 s
+  later, the screen came on, and Beaver was still paired. Its MAC came
+  from the Mac's ARP cache while the TV was on.
+- **Checked on TVs** (2026-12-28, build 73f79f2): off and on from the
+  window on the Samsung S95B (one that is on is sent nothing), the LG
+  32SQ780S-WY and an Apple TV HD; a SHIELD over ADB off, "it says it is
+  off", on in 2 s (its very first off didn't hold: awake 7 s later, and
+  Beaver said so; not seen again); as Google TV `KEYCODE_WAKEUP` woke it
+  in 2 s. The Samsung, paired before this decision, had no MAC kept:
+  hence the ARP table above.
+- **Only a TV can tell:** all of Beaver's own power on, on every kind.
+  What an LG says while it starts;
+  that an Apple TV wakes on HID 13 (asleep it answers, and HOME woke
+  it), and what its attention state says before and after; that an Android TV
+  asleep still answers ADB, and what a Fire TV does with 224; that a
+  Google TV asleep says it is off and wakes from `KEYCODE_WAKEUP`
+  through its remote service (HOME woke one); that a TV on a cable wakes from the MAC
+  the ARP cache gave. For the indicator: that none of its checks shows
+  anything on a TV; what an LG's port does while the TV is off, with and
+  without Quick Start+; how soon each TV says it is off.
+- **Alternatives:** asking the TV for its MAC (each kind names it
+  differently, a wired TV may name the wrong interface, and an LG needs
+  one more permission); a MAC field in Add TV… (a person rarely knows
+  it, and Beaver can read it); `POWER` as a toggle key (D108 refused
+  it); Samsung's `KEY_POWERON` (not on every model, and the TV's remote
+  socket is gone a few seconds after it turns off); `KEYCODE_POWER` to a
+  Google TV that says it is off (what Home Assistant does; a toggle);
+  asking a Google TV only over a connection Beaver already has (no
+  indicator until the first key).
+- **Later:** typing a MAC by hand for a TV Beaver never reached while it
+  was on; turning on a TV in another subnet (a relay on that network).
+
+## D112. The TV Remote window shows when it has the keyboard
+
+**Status:** Accepted (2026-12-23). Adds to D110. Not seen on screen.
+
+- **Decision:** while the TV Remote window is the key window, a thin line
+  in the accent color (1.5 pt) runs along its edge, inside the content
+  and following the window's corners. No line when it isn't.
+- **Why:** since D110 the Mac's keys go to the TV while this window has
+  the keyboard: an arrow moves the TV's focus, Return presses OK. A
+  small window beside the Log feed is easy to take for inactive, or to
+  leave active. The line says where the next key goes.
+- **How:** the line is an overlay that takes no clicks and moves nothing.
+  It follows the window's own key state, from AppKit's notifications:
+  SwiftUI's active state stays on for a window that has lost the
+  keyboard to its own sheet. So it goes the moment another window or
+  app comes to the front, and while a sheet or the question before a
+  power off is up, since keys don't reach the TV then. Under the ⓘ list
+  it stays if the window keeps the keyboard, and then keys do go to the
+  TV (Esc closes the list first, D110). The ⓘ list says what the line
+  means. No setting.
+  *The corners are a guess:* a rounded rectangle of 16 pt on macOS 26
+  (10 before), since SwiftUI gives a window's corner shape to nobody.
+- **Only a hand at the window can tell:** that the line follows the
+  window's corners, in light and dark; that it goes at once when the
+  window loses the keyboard, and while the power question is up;
+  whether it stays under the ⓘ list; that it never covers a control.
+- **Alternatives:** a label "Keys go to the TV" (one more line in a
+  small window); nothing, as before (an arrow meant for the Log feed
+  moves the TV's focus, and nothing on the Mac shows why).
+
+## D113. The TV list says which TVs are on
+
+**Status:** Accepted (2026-12-28). Adds to D105 and D111. Checked against
+the fake TVs only.
+
+- **Decision:** in the TV Remote window's list each TV's name is followed
+  by its state: `Living Room · On`, `Off`, `No answer`, `Not paired`,
+  `Other network`, or nothing when nothing is known. `remote_status()`
+  without a host has `power` for each TV.
+- **Why:** to find the TV that is on, a person had to choose one after
+  another and wait for the indicator. With several TVs in an office, that
+  is the first thing to know.
+- **How:**
+  - **What is asked:** `TVRemotes.listed`, the quiet question of D111:
+    nothing shows on the TV, wakes or pairs. All TVs at once, so an
+    address where nothing answers holds up no other, every 30 s and only
+    while the window can be seen; at once when the window becomes the key
+    one or a TV is added. The chosen TV isn't asked by the list: its row
+    says what the indicator says, which asks every 10 s. A TV that was
+    the chosen one goes on with what its indicator said last.
+  - **Nothing is kept.** A connection made only to ask is closed right
+    after. One Beaver has already is asked over, and that is no use of
+    it: it still closes 5 minutes after the last real one. A TV held by
+    a call is skipped, and one where another kind's remote is kept (a
+    pairing waiting for its code) isn't asked.
+  - **What each kind can say.** *Samsung:* On or Off, from its
+    description. *Apple TV:* On or Off, over a connection with the stored
+    key, closed right after. *Google TV:* nothing, unless Beaver is
+    connected to it: some Google TVs put "Use keyboard on mobile device
+    screen" in place of their own keyboard while a remote is connected
+    (D107), and whoever is typing on a TV nobody chose would see that
+    every 30 s (`RemoteDriver.showsWhenConnected`). *LG:* with no connection only whether its port answers,
+    which reads On: registering could bring up the pairing prompt of a TV
+    that forgot Beaver. *Android TV over ADB:* nothing, unless Beaver is
+    connected to it (D104: no bare connect to 5555).
+  - **"Not paired" and "Other network" send nothing.** The second is an
+    IPv4 address in none of this Mac's subnets. A TV saved by host name
+    is asked, since a name doesn't say where it is.
+  - **A state older than a minute isn't shown.** A question that taught
+    nothing (the TV was held, or can't be asked now) doesn't renew an old
+    answer.
+  - **A word, not a dot:** a menu's row can't be relied on to draw one,
+    a word doesn't rest on color, and VoiceOver reads it with the name.
+  - **The tool** asks the same way, only a paired TV whose probe answered:
+    `on`, `off`, else `unknown` (an LG or a Google TV with no connection,
+    a TV that doesn't answer).
+- **Limits:**
+  - A TV reached over a VPN or a router reads Other network though its
+    keys may work; choose it and the indicator asks it.
+  - An LG in a standby that keeps the network up (Quick Start+) reads On.
+  - One TV that takes long to answer delays the next round for all, by a
+    few seconds.
+- **Only a TV can tell:** that being connected to for a moment every 30 s
+  shows nothing on an Apple TV and wakes none. And only a hand at the window can tell
+  that the list opens with the latest states, and that an open one stays
+  open when a state in it changes.
+- **Alternatives:** a second connection beside one Beaver keeps (could
+  end a pairing that waits for its code); a list of our own with colored
+  dots (keyboard, VoiceOver and looks of a menu to build again, for a
+  dot); asking unpaired TVs too (only a Samsung answers without a
+  pairing, and a TV that isn't paired can't be driven whatever it says).
+

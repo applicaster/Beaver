@@ -3,18 +3,18 @@ import Foundation
 import Synchronization
 @testable import BeaverCore
 
-/// D101: the six `remote_*` tools, through Beaver's MCP dispatcher, against a fake LG TV.
+/// D101: the `remote_*` tools, through Beaver's MCP dispatcher, against a fake LG TV.
 @Suite("TV remote tools (D101)")
 struct RemoteToolsTests {
 
     /// The hosts the registry asked for SSAP URLs: which TV a call reached.
-    private final class Asked: Sendable {
+    final class Asked: Sendable {
         private let hosts = Mutex<[String]>([])
         func add(_ host: String) { hosts.withLock { $0.append(host) } }
         var all: [String] { hosts.withLock { $0 } }
     }
 
-    private struct Fixture {
+    struct Fixture {
         let store: LogStore
         let ui: FakeUI
         let device: FakeDevice
@@ -44,7 +44,7 @@ struct RemoteToolsTests {
     }
 
     /// Every TV address leads to `tv`; `paired` hosts have key K1.
-    private static func setUp(_ tv: FakeLGTV, paired: [String] = ["127.0.0.1"], busyWait: Duration = TVRemotes.busyWait,
+    static func setUp(_ tv: FakeLGTV, paired: [String] = ["127.0.0.1"], busyWait: Duration = TVRemotes.busyWait,
                               readyTimeout: Duration = LGRemote.readyTimeout, screenshots: URL? = nil) throws -> Fixture {
         let store = try LogStore(source: .inMemory)
         let ui = FakeUI()
@@ -67,7 +67,116 @@ struct RemoteToolsTests {
 
     private static func frame(_ name: String) -> String { "type:button\nname:\(name)\n\n" }
 
+    // MARK: - Named TVs (D105)
+
+    @Test("A TV's name works as host in every tool, and results say it")
+    func hostByName() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.apptheapp"])
+        let f = try Self.setUp(tv)
+        let saved = try await f.call("remote_tv", ["action": "save", "host": "127.0.0.1", "name": "Living room"])
+        #expect(Self.text(saved).hasPrefix("Saved Living room (LG TV at 127.0.0.1)."), "\(Self.text(saved))")
+        #expect(saved["structuredContent"]?["paired"]?.bool == true)
+
+        let pressed = try await f.call("remote_press", ["host": "living ROOM", "keys": ["OK"]])
+        #expect(Self.text(pressed).contains("Sent OK to Living room, "), "\(Self.text(pressed))")
+        #expect(f.asked.all.allSatisfy { $0 == "127.0.0.1" })
+        let status = try await f.call("remote_status", ["host": "Living room"])
+        #expect(status["structuredContent"]?["name"]?.string == "Living room", "\(Self.text(status))")
+        #expect(status["structuredContent"]?["host"]?.string == "127.0.0.1")
+        let all = try await f.call("remote_status")
+        #expect(Self.text(all).contains("Living room (LG TV at 127.0.0.1)"), "\(Self.text(all))")
+        #expect(all["structuredContent"]?["tvs"]?.array?.first?["name"]?.string == "Living room")
+
+        // Not on the list, and no address either.
+        let unknown = try await f.call("remote_press", ["host": "Meeting room", "keys": ["OK"]])
+        #expect(unknown["isError"]?.bool == true)
+        #expect(Self.text(unknown).contains("nor the name of a TV on Beaver's list"))
+    }
+
+    @Test("remote_pair names the TV, and refuses a taken name before the TV prompts")
+    func pairWithName() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .prompts(thenKey: "K2")
+        let f = try Self.setUp(tv, paired: [])
+        try await f.remotes.save("192.168.1.50", name: "Lab")
+        let taken = try await f.call("remote_pair", ["host": "127.0.0.1", "name": "lab"])
+        #expect(taken["isError"]?.bool == true)
+        #expect(Self.text(taken).contains("already means the TV at 192.168.1.50"), "\(Self.text(taken))")
+        #expect(f.asked.all.isEmpty)
+        let paired = try await f.call("remote_pair", ["host": "127.0.0.1", "name": "Kitchen"])
+        #expect(Self.text(paired).hasPrefix("Paired with Kitchen, "), "\(Self.text(paired))")
+        #expect(await f.remotes.address(ofTV: "kitchen") == "127.0.0.1")
+    }
+
+    @Test("remote_tv moves and forgets the TV it is given, and never guesses one")
+    func changeList() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        let f = try Self.setUp(tv, paired: ["192.168.1.50"])
+        _ = try await f.liveDevice(host: "192.168.1.50")
+        let noHost = try await f.call("remote_tv", ["action": "forget"])
+        #expect(noHost["isError"]?.bool == true)
+        let moved = try await f.call("remote_tv", ["action": "move", "host": "192.168.1.50", "newHost": "192.168.1.51"])
+        #expect(Self.text(moved).contains("its pairing moved along"), "\(Self.text(moved))")
+        #expect(f.keys.hosts() == ["192.168.1.51"])
+        let gone = try await f.call("remote_tv", ["action": "forget", "host": "192.168.1.50"])
+        #expect(gone["isError"]?.bool == true)
+        #expect(f.keys.hosts() == ["192.168.1.51"])
+        let forgot = try await f.call("remote_tv", ["action": "forget", "host": "192.168.1.51"])
+        #expect(forgot["structuredContent"]?["outcome"]?.string == "forgotten")
+        #expect(f.keys.hosts().isEmpty)
+        #expect(f.asked.all.isEmpty)
+    }
+
+    @Test("A remote_tv call that couldn't go is suggested again whole; a refused move doesn't suggest a save")
+    func changeListRetry() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv, paired: ["127.0.0.1", "192.168.1.51"], busyWait: .milliseconds(200))
+        let taken = try await f.call("remote_tv", ["action": "move", "host": "127.0.0.1", "newHost": "192.168.1.51"])
+        #expect(taken["isError"]?.bool == true)
+        #expect(Self.text(taken).contains("Nothing changed. Example: remote_status()"), "\(Self.text(taken))")
+        let holder = Task {
+            try await f.remotes.withRemote("127.0.0.1") { remote in
+                try await remote.press(.up)
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        try await until { !tv.keyFrames.isEmpty }
+        let busy = try await f.call("remote_tv", ["action": "move", "host": "127.0.0.1", "newHost": "192.168.1.52"])
+        #expect(Self.text(busy).contains(#"remote_tv(host: "127.0.0.1", action: "move", newHost: "192.168.1.52")"#), "\(Self.text(busy))")
+        try await holder.value
+    }
+
     // MARK: - remote_status
+
+    @Test("remote_status's list says which TV each is: its name and the model a pairing or a status gave")
+    func statusListNamesModels() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        tv.answer("ssap://system/getSystemInfo", ["modelName": "32SQ780S-WY"])
+        tv.answer("ssap://com.webos.applicationManager/getForegroundAppInfo", ["appId": "com.apptheapp"])
+        let f = try Self.setUp(tv)
+        let before = try await f.call("remote_status")
+        #expect(before["structuredContent"]?["tvs"]?.array?.first?["model"] == nil)
+        _ = try await f.call("remote_status", ["host": "127.0.0.1"])
+        let unnamed = try await f.call("remote_status")
+        #expect(unnamed["structuredContent"]?["tvs"]?.array?.first?["model"] == "32SQ780S-WY")
+        #expect(Self.text(unnamed).contains("LG 32SQ780S-WY at 127.0.0.1"), "\(Self.text(unnamed))")
+        _ = try await f.call("remote_tv", ["action": "save", "host": "127.0.0.1", "name": "Lab"])
+        let named = try await f.call("remote_status")
+        #expect(named["structuredContent"]?["tvs"]?.array?.first?["name"] == "Lab")
+        #expect(Self.text(named).contains("Lab (LG 32SQ780S-WY at 127.0.0.1)"), "\(Self.text(named))")
+        // The other tools say it too: a key sent to the wrong LG shows in the answer.
+        let pressed = try await f.call("remote_press", ["host": "Lab", "keys": ["up"]])
+        #expect(Self.text(pressed).contains("Lab, 32SQ780S-WY at 127.0.0.1"), "\(Self.text(pressed))")
+    }
 
     @Test("remote_status never pairs: an unpaired TV is reachable and not paired, and Next says pair")
     func statusNeverPairs() async throws {
@@ -101,7 +210,7 @@ struct RemoteToolsTests {
         #expect(s["model"] == "OLED55C1")
         #expect(s["osVersion"] == "webOS TV 6.0 (03.21)")
         #expect(s["foregroundApp"] == "com.apptheapp")
-        #expect(s["capabilities"] == ["keys", "text", "apps", "screenshot"])
+        #expect(s["capabilities"] == ["keys", "text", "apps", "screenshot", "power"])
         #expect(s["keys"] == .array(RemoteKey.names.map(JSON.string)))
         #expect(s["apps"] == nil)
         #expect(Self.text(result).hasPrefix("OLED55C1 at 127.0.0.1"))
@@ -372,6 +481,67 @@ struct RemoteToolsTests {
         #expect(tv.requests("ssap://system.launcher/launch").isEmpty)
     }
 
+    // MARK: - remote_power (D108)
+
+    @Test("remote_power is destructive, and its action has to be written out")
+    func powerNeedsItsAction() async throws {
+        #expect(RemoteTools.power.kind == .destructive)
+        #expect(RemoteTools.power.listing["annotations"]?["destructiveHint"] == true)
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv)
+        for arguments: JSON in [["host": "127.0.0.1"], ["host": "127.0.0.1", "action": "toggle"], ["host": "127.0.0.1", "action": ""]] {
+            let result = try await f.call("remote_power", arguments)
+            #expect(result["isError"] == true)
+            #expect(Self.text(result).contains("Example: remote_power(host: \"192.168.1.68\", action: \"off\")"), "\(Self.text(result))")
+        }
+        #expect(tv.messages.isEmpty)
+    }
+
+    @Test("remote_power: told to turn off, its session ends, nobody turns it back on from here; a refusal is no success")
+    func powerOff() async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv)
+        let refused = try await f.call("remote_power", ["host": "127.0.0.1", "action": "off"])
+        #expect(refused["isError"] == true)
+        #expect(Self.text(refused).hasPrefix("The TV wasn't turned off: "), "\(Self.text(refused))")
+
+        tv.answer("ssap://system/turnOff", [:])
+        let session = try await f.liveDevice(host: "127.0.0.1")
+        let result = try await f.call("remote_power", ["host": "127.0.0.1", "action": "OFF"])
+        #expect(result["isError"] == false)
+        let said = Self.text(result)
+        #expect(said.contains("to turn off (sent; a TV confirms nothing)"), "\(said)")
+        #expect(said.contains("session #\(session)") && said.contains("The app's session on it ends."), "\(said)")
+        #expect(said.contains("Beaver can't turn it back on: someone presses its remote."), "\(said)")
+        #expect(said.contains("Next: ") && said.contains("beaver_status()"), "\(said)")
+        #expect(result["structuredContent"] == ["action": "off", "host": "127.0.0.1", "outcome": "sent", "sessionEnds": true, "canTurnOn": false,
+                                                "sessionId": JSON(session)])
+    }
+
+    @Test("POWER in remote_press is refused with the tool to call, for the TV the caller named, and nothing is sent", arguments: ["POWER", "power", "Power_Off"])
+    func powerIsNoKey(_ name: String) async throws {
+        let tv = try await FakeLGTV.start()
+        defer { tv.stop() }
+        tv.register = .acceptsKey("K1")
+        let f = try Self.setUp(tv)
+        let named = try await f.call("remote_press", ["host": "127.0.0.1", "keys": ["HOME", .string(name)]])
+        #expect(named["isError"] == true)
+        #expect(Self.text(named).contains("remote_power(host: \"127.0.0.1\", action: \"off\")"), "\(Self.text(named))")
+        // With no host given, an example address would be another TV's.
+        let unnamed = try await f.call("remote_press", ["keys": [.string(name)]])
+        #expect(Self.text(unnamed).contains("remote_power(action: \"off\")"), "\(Self.text(unnamed))")
+        let device = try await f.call("remote_press", ["deviceId": "7", "keys": [.string(name)]])
+        #expect(Self.text(device).contains("remote_power(deviceId: \"7\", action: \"off\")"), "\(Self.text(device))")
+        #expect(tv.messages.isEmpty && tv.keyFrames.isEmpty)
+        #expect(!RemoteKey.names.contains("POWER"))
+        #expect(RemoteDriver.all.filter { $0.keys.contains(.input) }.map(\.id) == ["lg", "samsung", "androidtv", "googletv"])
+        #expect(RemoteDriver.all.allSatisfy { $0.capabilities.contains(.power) })
+    }
+
     // MARK: - remote_screenshot
 
     @Test("remote_screenshot: a text block, then the image block; the file is saved")
@@ -450,7 +620,7 @@ struct RemoteToolsTests {
         let calls: [(String, JSON)] = [
             ("remote_status", ["deviceId": .string(String(session))]), ("remote_pair", [:]),
             ("remote_press", ["keys": ["ok"]]), ("remote_type", ["text": "x"]),
-            ("remote_app", ["action": "launch"]), ("remote_screenshot", [:]),
+            ("remote_app", ["action": "launch"]), ("remote_screenshot", [:]), ("remote_power", ["action": "off"]),
         ]
         for (tool, arguments) in calls {
             let result = try await f.call(tool, arguments)
@@ -507,17 +677,17 @@ struct RemoteToolsTests {
         let phone = try await f.liveDevice(host: "192.0.2.30", platform: "iOS 18")
         let pressed = try await f.call("remote_press", ["deviceId": .string(String(phone)), "keys": ["ok"]])
         #expect(pressed["isError"] == true)
-        #expect(Self.text(pressed).contains("is iOS 18; Beaver drives LG TVs only so far"))
+        #expect(Self.text(pressed).contains("is iOS 18, which has no TV remote in Beaver"))
         #expect(Self.text(pressed).contains("remote_press(host: \"192.168.1.68\""))
         #expect(!Self.text(pressed).contains("remote_pair(host: \"192.0.2.30\")"))
         let status = try await f.call("remote_status", ["deviceId": .string(String(phone))])
-        #expect(Self.text(status).contains("is iOS 18; Beaver drives LG TVs only so far"))
+        #expect(Self.text(status).contains("is iOS 18, which has no TV remote in Beaver"))
         #expect(!Self.text(status).contains("remote_pair(host: \"192.0.2.30\")"))
 
         let bridge = try await f.liveDevice(host: "127.0.0.1", platform: "tv-cdp")
         let viaBridge = try await f.call("remote_press", ["deviceId": .string(String(bridge)), "keys": ["ok"]])
         #expect(viaBridge["isError"] == true)
-        #expect(Self.text(viaBridge).contains("is tv-cdp; Beaver drives LG TVs only so far"))
+        #expect(Self.text(viaBridge).contains("is tv-cdp, which has no TV remote in Beaver"))
         #expect(!Self.text(viaBridge).contains("runs on this Mac"))
         #expect(Self.text(viaBridge).contains("remote_press(host: \""))
         #expect(tv.keyFrames.isEmpty)

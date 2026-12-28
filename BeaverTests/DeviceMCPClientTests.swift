@@ -82,8 +82,10 @@ struct DeviceMCPClientTests {
     @Test("One request at a time: the next is sent after the previous reply, and its call timeout counts from then")
     func oneAtATime() async throws {
         // Like the SDKs, the device handles one MCP message at a time. The
-        // queue wait (~300 ms) and the call (~300 ms) each fit fast's 450 ms,
-        // together they don't.
+        // queue wait (~1 s) and the call (~1 s) each fit fast's 1.9 s,
+        // together they don't. A sleep only ever runs long, so a busy machine
+        // has 900 ms to spare on each half and can't make the sum fit (at
+        // 300 and 450 ms the spare 150 ms ran out on CI).
         let line = SerialLine()
         let slowStarted = Mutex(false), slowReplied = Mutex(false), fastSawSlowReply = Mutex<Bool?>(nil)
         let (client, device) = connect { method, params in
@@ -91,18 +93,18 @@ struct DeviceMCPClientTests {
                 guard method == "tools/call" else { return [:] }
                 if params["name"] == "slow" {
                     slowStarted.withLock { $0 = true }
-                    try? await Task.sleep(for: .milliseconds(300))
+                    try? await Task.sleep(for: .seconds(1))
                     slowReplied.withLock { $0 = true }
                 } else {
                     fastSawSlowReply.withLock { $0 = slowReplied.withLock { $0 } }
-                    try? await Task.sleep(for: .milliseconds(300))
+                    try? await Task.sleep(for: .seconds(1))
                 }
                 return ["echo": params["name"] ?? .null]
             }
         }
-        async let slow = client.request("tools/call", params: ["name": "slow"], timeout: .seconds(1))
+        async let slow = client.request("tools/call", params: ["name": "slow"], timeout: .seconds(10))
         while !slowStarted.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
-        let fast = try await client.request("tools/call", params: ["name": "fast"], timeout: .milliseconds(450))
+        let fast = try await client.request("tools/call", params: ["name": "fast"], timeout: .milliseconds(1900))
         #expect(try await slow["echo"] == "slow")
         #expect(fast["echo"] == "fast")
         #expect(fastSawSlowReply.withLock { $0 } == true)

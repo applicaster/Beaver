@@ -431,29 +431,43 @@ public actor TVBridge {
     /// A TV that sleeps or leaves the network sends nothing, not even a
     /// close: a ping every `pingInterval` with no pong in `timeout` ends the
     /// page's socket, and `run` finds the TV again.
+    ///
+    /// Only silence is "stopped answering". A ping that fails went onto a
+    /// socket that had closed before `stream` saw it (it was still reading
+    /// what the page sent first): that ends the socket too, as a close.
     private func ping(_ ws: URLSessionWebSocketTask) async {
         while !Task.isCancelled {
             try? await Task.sleep(for: pingInterval)
             guard !Task.isCancelled else { return }
-            let answered = await Self.pong(ws, within: timeout)
-            guard !Task.isCancelled else { return }
-            if !answered {
-                stalled = ws
-                ws.cancel()
-                return
-            }
+            let pong = await Self.pong(ws, within: timeout)
+            guard !Task.isCancelled, pong != .answered else { continue }
+            if pong == .late { stalled = ws }
+            ws.cancel()
+            return
         }
     }
 
-    private static func pong(_ ws: URLSessionWebSocketTask, within timeout: Duration) async -> Bool {
-        let waiting = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+    private enum Pong { case answered, failed, late }
+
+    /// How a ping ends. Halfway through `timeout` it pings once more:
+    /// URLSession can miss a reset that reaches the socket as a ping goes
+    /// out (that ping and `receive()` then wait forever), but whatever is
+    /// written to the socket afterwards fails at once.
+    private static func pong(_ ws: URLSessionWebSocketTask, within timeout: Duration) async -> Pong {
+        let waiting = Mutex<CheckedContinuation<Pong, Never>?>(nil)
         return await withCheckedContinuation { continuation in
             waiting.withLock { $0 = continuation }
-            let answer: @Sendable (Bool) -> Void = { ok in waiting.withLock { $0.take() }?.resume(returning: ok) }
-            ws.sendPing { answer($0 == nil) }
+            let answer: @Sendable (Pong) -> Void = { pong in waiting.withLock { $0.take() }?.resume(returning: pong) }
+            let send: @Sendable () -> Void = {
+                guard waiting.withLock({ $0 != nil }) else { return }
+                ws.sendPing { answer($0 == nil ? .answered : .failed) }
+            }
+            send()
             Task {
-                try? await Task.sleep(for: timeout)
-                answer(false)
+                try? await Task.sleep(for: timeout / 2)
+                send()
+                try? await Task.sleep(for: timeout / 2)
+                answer(.late)
             }
         }
     }

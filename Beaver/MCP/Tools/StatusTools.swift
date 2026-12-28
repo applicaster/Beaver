@@ -29,7 +29,7 @@ enum StatusTools {
             let isDefault = live == defaultId
             // D101: where the device connects from — its TV's address, for the remote tools.
             let peer = await ctx.device.host(of: live)
-            if session.platform == RemoteTools.lgPlatform {
+            if RemoteDriver.forPlatform(session.platform, among: ctx.remotes.drivers) != nil {
                 remoteHints.append("remote_status(deviceId: \"\(live)\") to drive its TV like a remote")
             }
             devices.append([

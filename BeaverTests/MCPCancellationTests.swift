@@ -5,16 +5,15 @@ import Network
 
 /// A client that hangs up before its reply cancels its call: the listener
 /// cancels the request's task, tools stop, and the journal says so.
-@Suite("MCP: a client that hangs up cancels its call", .serialized)
+@Suite("MCP: a client that hangs up cancels its call", .serialized, .timeLimit(.minutes(1)))
 struct MCPCancellationTests {
 
     // MARK: - Clients
 
     /// Sends one JSON POST and returns the connection without reading the
     /// reply, so the test can hang up mid-call.
-    private func send(_ port: UInt16, _ body: String) -> NWConnection {
-        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
+    private func send(_ port: UInt16, _ body: String) async throws -> NWConnection {
+        let connection = try await connect(toLocalPort: port)
         let head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
             + "Content-Length: \(body.utf8.count)\r\n\r\n"
         connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in })
@@ -36,7 +35,7 @@ struct MCPCancellationTests {
     }
 
     /// Polls until `condition` holds; false when it didn't within `timeout`.
-    private func eventually(within timeout: Duration = .seconds(2),
+    private func eventually(within timeout: Duration = signalTimeout,
                             _ condition: () async throws -> Bool) async rethrows -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
@@ -47,7 +46,7 @@ struct MCPCancellationTests {
     }
 
     /// The journal line `tool` wrote, once it is there.
-    private func journalRow(_ store: LogStore, tool: String, within timeout: Duration = .seconds(2)) async throws -> AgentActivity? {
+    private func journalRow(_ store: LogStore, tool: String, within timeout: Duration = signalTimeout) async throws -> AgentActivity? {
         var row: AgentActivity?
         _ = try await eventually(within: timeout) {
             row = try await store.agentActivity().first { $0.tool == tool }
@@ -65,19 +64,17 @@ struct MCPCancellationTests {
         let (outcomes, outcome) = AsyncStream<Bool>.makeStream()
         let listener = MCPHTTPListener { body, _ in
             started.yield()
-            do { try await Task.sleep(for: .seconds(4)); outcome.yield(false) } catch { outcome.yield(true) }
+            // Far longer than the test waits: only a cancel ends this sleep in time.
+            do { try await Task.sleep(for: .seconds(120)); outcome.yield(false) } catch { outcome.yield(true) }
             return body
         }
         let port = try await listener.start(port: 0)
         defer { Task { await listener.stop() } }
-        let connection = send(port, "{}")
-        _ = await starts.first { _ in true }
-        let hungUp = ContinuousClock.now
+        let connection = try await send(port, "{}")
+        try await next(of: starts, "The call didn't reach the handler: the client's connection is \(connection.state)")
         // A plain close (FIN) is what an aborted fetch looks like; a reset is a killed client.
         if forced { connection.forceCancel() } else { connection.cancel() }
-        let cancelled = await outcomes.first { _ in true }
-        #expect(cancelled == true)
-        #expect(ContinuousClock.now - hungUp < .seconds(1))
+        #expect(try await next(of: outcomes, "The call wasn't cancelled after its client hung up") == true)
     }
 
     @Test("A call that completes normally is not cancelled")
@@ -114,7 +111,7 @@ struct MCPCancellationTests {
         let server = MCPServer(tools: [tool], context: makeContext(store), journal: AgentJournal(store: store))
         let body = Data(toolCall("slow").utf8)
         let call = Task { await server.handle(body, client: "claude-code/2.1.0 (cli)", protocolVersion: nil) }
-        _ = await starts.first { _ in true }
+        try await next(of: starts, "The slow tool didn't start")
         call.cancel()
         let reply = try JSON.parse(try #require(await call.value))
         return (reply, try await store.agentActivity())
@@ -149,6 +146,9 @@ struct MCPCancellationTests {
         let store: LogStore
         let sessionId: Int64
         let device: FakeDevice
+        let ui: FakeUI
+        /// The tools whose calls reached the dispatcher.
+        let reached: LockedBox<[String]>
         let listener: MCPHTTPListener
     }
 
@@ -158,13 +158,16 @@ struct MCPCancellationTests {
         let s = try await store.createSession(source: .live)
         try await seed(store, session: s.id, [(.info, "app", "", "hello")])
         let device = FakeDevice()
-        let context = makeContext(store, ui: HostSnapshot(liveSessionIds: [s.id]), device: device)
+        let ui = FakeUI(value: HostSnapshot(liveSessionIds: [s.id]))
+        let context = makeContext(store, fakeUI: ui, device: device)
         let server = MCPServer(tools: BeaverTools.all, context: context, journal: AgentJournal(store: store))
+        let reached = LockedBox<[String]>([])
         let listener = MCPHTTPListener { body, headers in
-            await server.handle(body, client: headers["user-agent"], protocolVersion: headers["mcp-protocol-version"])
+            if let tool = (try? JSON.parse(body))?["params"]?["name"]?.string { reached.mutate { $0.append(tool) } }
+            return await server.handle(body, client: headers["user-agent"], protocolVersion: headers["mcp-protocol-version"])
         }
         return Served(port: try await listener.start(port: 0), store: store, sessionId: s.id,
-                      device: device, listener: listener)
+                      device: device, ui: ui, reached: reached, listener: listener)
     }
 
     @Test("logs_wait stops when its client hangs up, and the journal says it was cancelled",
@@ -172,8 +175,10 @@ struct MCPCancellationTests {
     func logsWaitCancelled() async throws {
         let served = try await serve()
         defer { Task { await served.listener.stop() } }
-        let connection = send(served.port, toolCall("logs_wait", #"{"timeoutMs":20000}"#))
-        try await Task.sleep(for: .milliseconds(400))   // waiting for events by now
+        let connection = try await send(served.port, toolCall("logs_wait", #"{"timeoutMs":20000}"#))
+        // logs_wait reads the app's state twice on its way in, then once per
+        // poll: the third read means it is waiting for events.
+        #expect(await eventually { served.ui.snapshots >= 3 }, "logs_wait never got to waiting: \(connection.state)")
         connection.cancel()
         let row = try await journalRow(served.store, tool: "logs_wait")
         #expect(row?.isError == true)
@@ -185,9 +190,9 @@ struct MCPCancellationTests {
     func collectCancelled() async throws {
         let served = try await serve()
         defer { Task { await served.listener.stop() } }
-        let connection = send(served.port, toolCall("commands_send", #"{"command":"ping","collectLogsMs":20000}"#))
+        let connection = try await send(served.port, toolCall("commands_send", #"{"command":"ping","collectLogsMs":20000}"#))
+        // The command is out: all the call does from here is collect.
         #expect(await eventually { served.device.sent == ["ping"] })
-        try await Task.sleep(for: .milliseconds(300))   // collecting by now
         connection.cancel()
         let row = try await journalRow(served.store, tool: "commands_send")
         #expect(row?.kind == .change)
@@ -206,15 +211,18 @@ struct MCPCancellationTests {
         #expect(status == 200)
         #expect(started.contains(#""isError":false"#))
 
-        let connection = send(served.port, toolCall("logs_wait", #"{"timeoutMs":20000}"#))
-        try await Task.sleep(for: .milliseconds(400))
+        let connection = try await send(served.port, toolCall("logs_wait", #"{"timeoutMs":20000}"#))
+        // The watch reads the app's state too, so the count of reads says
+        // nothing here. The call is in the dispatcher: hanging up cancels it.
+        #expect(await eventually { served.reached.value.contains("logs_wait") },
+                "logs_wait never reached the dispatcher: \(connection.state)")
         connection.cancel()
         let cancelled = try await journalRow(served.store, tool: "logs_wait")
         #expect(cancelled?.summary.hasPrefix("Cancelled") == true)
 
         try await seed(served.store, session: served.sessionId, [(.error, "a", "", "boom")])
         var notes: [AgentActivity] = []
-        _ = try await eventually(within: .seconds(5)) {
+        _ = try await eventually {
             notes = try await served.store.agentActivity().filter(\.isAttention)
             return !notes.isEmpty
         }

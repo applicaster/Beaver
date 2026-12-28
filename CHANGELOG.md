@@ -12,6 +12,188 @@ does the same for a manual release.
 
 ## [Unreleased]
 
+### Added
+- **TV Remote window: drive a TV with no app connected.** Window → **TV
+  Remote** (⌥⌘R) is a remote of its own: arrows, OK, Back, Home, play
+  keys, volume, digits, text and a screenshot, as far as the TV's remote
+  has them.
+  - It keeps a list of TVs with names. **Add TV…** needs the TV's IP
+    address; TVs you paired before are on the list already. Only the TV
+    you choose gets the keys. A TV without a name is called by its model,
+    so two LGs can be told apart.
+  - When a TV's IP address changes, ⋯ → **Change Address…** keeps it
+    paired. **Forget…** deletes Beaver's key for it.
+  - The Mac's keyboard works in the whole window as soon as it opens:
+    arrows (hold one to repeat), Return, Esc, and letters to type. The pin
+    keeps the window above others.
+  - Drag the window's edge to make it wider, up to twice its width, when
+    a TV's name or a message doesn't fit. Beaver remembers the width.
+  - The strip in the Log feed has a button that opens its TV there.
+- **The TV Remote window switches the TV's input and turns the TV off.**
+  **Input** goes to the TV's next source (an Apple TV has none). **Power
+  Off** asks first, says whether Beaver could turn the TV back on, then
+  turns it off. Agents get `INPUT` among `remote_press`'s keys
+  and a tool of its own for power, `remote_power(action: "off")`, marked
+  destructive, so their app can ask you first.
+- **The TV remote turns a TV on.** The window's one power button follows the
+  TV: **Power Off** while it is on, **Power On** while it is off or doesn't
+  answer, which wakes the TV and says when it is on. ⋯ → **Power On** does
+  it too for a TV that isn't paired or can't be reached. It works from the
+  TV's own network, once Beaver has reached the TV while it was on, and if
+  the TV's settings allow it: "Power On with Mobile" on a Samsung, "Turn on via Wi-Fi" on an LG, "Remote
+  start" or a network standby on an Android TV. Agents use
+  `remote_power(action: "on")`; `remote_status` says `canTurnOn`, and
+  for one TV `power`: `on`, `off` or `unknown`.
+- **The TV Remote window says whether the TV is on:** a dot and **On**,
+  **Off** or **No answer** beside its address, kept up to date while the
+  window can be seen. Asking doesn't wake the TV and never makes it prompt;
+  a Google TV keeps Beaver's connection while the window shows it.
+- **The list of TVs says which ones are on.** In the TV Remote window each
+  name is followed by **On**, **Off**, **No answer**, **Not paired** or
+  **Other network**, or by nothing when Beaver can't tell. It is asked
+  every 30 s while the window can be seen, and shows nothing on the TVs.
+  An LG TV Beaver isn't connected to reads On as soon as it answers; a
+  Google TV and an Android TV over ADB say nothing until Beaver is
+  connected to them.
+  Agents get `power` for each TV from `remote_status` without a host.
+- **A line around the TV Remote window** shows when the Mac's keys go to
+  the TV.
+- **Hold a key of the TV remote.** Keep the mouse button down on a key for
+  half a second, in the TV Remote window or the strip, and the TV gets a
+  long press until you let go (5 seconds at most): the context menu on OK,
+  seeking on an arrow. A click is a short press, as before. It works on
+  Samsung, Android TV, Google TV and Apple TV (not its play keys); an LG
+  TV's remote can't hold a key. With Network debugging the TV gets one
+  second, or on Android 14 and older a length it picks itself, often none:
+  an app that times the press may not see a long one. The remote that needs
+  no debugging holds the key for real.
+  - Agents use `remote_press(keys: ["OK"], holdMs: 1000)`, 500 to 5000 ms
+    with one key, where `remote_status` lists `hold`.
+- **More keys of the TV Remote window from the Mac's keyboard.** With the
+  window in front: Home ⇧⌘H, Menu ⇧⌘M, Info ⌘I, Input ⇧⌘I, volume ⌘↑ and
+  ⌘↓, Mute ⌥⌘↓, Rewind ⌘← and Fast forward ⌘→. Space is Play and ⇧Space
+  is Pause until you start typing. The ⓘ button at the top lists the keys
+  your TV's remote has, and each button's tooltip names its own. While the
+  cursor is in the window's text field, ⌘ with an arrow moves it as usual.
+  - Hold Return for half a second for a long press of OK, in the window or
+    the strip, where the TV's remote can hold a key. A short Return goes
+    out there when you let go.
+- **Agents call a TV by its name:** `host: "Living room"` works in every
+  `remote_*` tool, `remote_pair` takes a `name`, and the new `remote_tv`
+  saves, moves and forgets TVs.
+- **The TV remote drives a tvOS simulator on this Mac.** A tvOS app running
+  in a simulator gets the remote strip and the agents' `remote_*` tools,
+  like an app on an Apple TV: arrows, OK, Back, Home, play keys, text while
+  a text field has focus, launching an app. Pair it once from the strip's
+  **Pair…**: the 4-digit code appears in the Simulator window. With several
+  simulators booted, Beaver drives the one the app runs in. Nothing goes
+  over the network. In the TV Remote window a paired simulator is on the
+  list too, and can be given a name.
+- **Agents:** a simulator's `host` is its UDID, which also works before the
+  app connects (`remote_app(host: "<UDID>", action: "launch", appId: …)`);
+  `beaver_status` shows it as the `host` of an app running in one.
+  `remote_pair` says how to read the code: `xcrun simctl io <UDID>
+  screenshot <file>`. A screenshot, closing an app and the app list answer
+  "unsupported" with the `simctl` command to use. An Apple TV remote asked
+  for at this Mac's own address is refused, with the UDID way.
+- **The TV remote drives Samsung, Android TV / Fire TV and Apple TV.** The
+  strip above the Player block and the agents' `remote_*` tools, until now
+  for LG only, work for a live app on these TVs too. Nothing is installed
+  on the TV; each is paired once from the strip's **Pair…**:
+  - **Samsung** (Tizen, 2018 or newer): choose Allow on the TV. Keys, text
+    into the TV's open keyboard (it replaces what the field holds),
+    launching and closing apps. No screenshot.
+  - **Android TV and Fire TV:** turn on Developer options → Network
+    debugging on the TV (Fire TV: ADB debugging), then accept "Allow USB
+    debugging?" with "Always allow from this computer" ticked. Keys, text
+    (plain Latin letters, digits and punctuation), apps and a screenshot.
+    No `adb` on the Mac is needed. A TV that accepts the connection and
+    closes it at once is reported as that, with what to do on the TV.
+  - **Apple TV:** the TV shows a 4-digit code for about 30 seconds; type
+    it into the strip.
+    Arrows, OK, Back, Home, play keys and volume, text while a text field
+    has focus, launching apps. No screenshot, and it can't close an app.
+    It is called by its product name, e.g. "Apple TV 4K (3rd generation)".
+    A tvOS simulator on this Mac is driven the same way (above).
+- **Agents:** `remote_status` and `remote_pair` take and return `driver`
+  (`lg`, `samsung`, `androidtv`, `googletv`, `appletv`) and list what each TV's remote
+  can do (`capabilities`, `keys`). An Apple TV pairs in two calls:
+  `remote_pair` answers `codeNeeded`, then `remote_pair(code:)`. What a
+  remote can't do answers "unsupported" with what to use instead.
+- **A second remote for Android TV and Google TV, with nothing to turn on
+  at the TV.** Kind **Google TV** (`driver: "googletv"`) is the remote the
+  Google TV phone app uses: no Developer options, no debugging. The TV
+  shows a 6-character code (0-9 and A-F); type it into the strip or the TV
+  Remote window. A mistyped code is caught on the Mac and can be typed
+  again. Keys, text into the focused field, launching an app by a link it
+  handles, and which app is in front. A launch by package name goes
+  through the Play Store, which no longer opens many apps that way. No
+  screenshot, no app list and it can't close an app: the ADB remote above
+  has those, and its launch by package name works. When a TV
+  answers both ways Beaver uses ADB; `driver: "googletv"`, or the kind in
+  **Add TV…**, chooses this one. A TV holds one pairing: pairing it the
+  other way replaces the first, and Beaver says what that loses: the
+  window asks before it, `remote_pair` names it in its result.
+  - Agents: `remote_app` watches this TV for a few seconds after a launch
+    and says which app is in front (`confirmed`, `foreground`): "Launched"
+    only when the TV showed it. `remote_type` says "Typed" only when the TV
+    showed the text in its field (`confirmedByTV`), otherwise that the text
+    was sent and not confirmed.
+  - The window and the strip say so too: "The TV didn't confirm the
+    text", until it confirms one. The usual cause is a remote app open on
+    a phone (NVIDIA's SHIELD TV app, for one), which holds the TV's
+    keyboard: keys still work, text goes nowhere. Close it on the phone.
+
+### Changed
+- **Quick clicks on the TV remote are no longer lost.** Up to five keys
+  wait their turn while the TV takes the one before.
+- **Typing on the TV works like typing on the Mac.** Letters go to the TV
+  as you type them, ⌫ and edits in the middle of the text too, and Return
+  is the TV keyboard's Enter. No click into the text field is needed: after
+  the arrows, just type. If the TV refuses the text (no keyboard is open on
+  it), the text stays and the remote's keys still work. Before, Return sent
+  the text and an error replaced the keys.
+- View → **TV Remote** is now called **TV Remote in Log Feed**.
+- **`remote_press` checks the keys first and stops at 45 s.** A key the
+  TV's remote doesn't have refuses the whole sequence before anything is
+  sent, and a sequence whose keys run slower than planned stops at 45 s,
+  naming the keys already sent.
+- `remote_type` refuses text over 16 KB before anything is sent, and
+  `submit` on a TV whose remote has no Enter (an Apple TV).
+- Messages that said "LG" now name the TV's model or its kind.
+
+### Fixed
+- **LG TVs with new firmware pair again.** Such a TV turns away the pairing
+  request every third-party remote signs the same way ("blacklisted
+  certificate"), before it asks anyone; Beaver 4.26.0 and 4.27.0 reported
+  that as a declined pairing. Beaver now asks again without the signature,
+  and the TV shows its prompt. A TV that refuses both is quoted, not called
+  "declined".
+- **When a TV refuses to launch an app, Beaver says what to try:** open the
+  app with the TV's own remote, and reinstall it if it doesn't open there
+  either (an expired build, for example). It used to say to check that the
+  TV is on.
+- An LG TV screenshot whose picture is served over `https` no longer fails
+  with a certificate error.
+- **A key, text or app launch the TV didn't confirm is no longer reported
+  as "nothing was sent".** When the request went out and the TV's answer
+  never came (a timeout, a dropped connection), `remote_type`,
+  `remote_press` and `remote_app` used to say nothing happened and suggest
+  repeating the call, which could type the text or press the key twice.
+  They now say it may have gone through and to check the TV first. This was
+  true of LG TVs since 4.26.0.
+- **A client that connects, sends and closes at once keeps its logs.** On a
+  busy Mac, Beaver could handle such a connection's failure before the
+  connection itself: the client showed up as "failed before the WebSocket
+  handshake" and what it had sent was lost. Beaver now handles a
+  connection's states in the order they arrive.
+- **A TV app that reloads or crashes isn't reported as a TV that stopped
+  answering.** When the app's page closed while Beaver was still reading
+  its lines, or was torn down just as Beaver's keep-alive ping went out, the
+  Log feed said "The TV stopped answering (asleep, or off the network?) —
+  reconnecting". It now says the connection to the page was lost; only a
+  ping with no answer in time means the TV went quiet.
+
 ## [4.27.0] - 2026-12-12
 
 ### Changed

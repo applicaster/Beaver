@@ -6,14 +6,10 @@ import Foundation
 /// a second copy of the app holding the port — clears the moment that
 /// process quits. These cover the server noticing and re-binding without
 /// being restarted.
-// Serialized: all three bind the same port, and in parallel they block
-// each other — a rebind or a "stays stopped" assertion can then pass or
-// fail for a reason that has nothing to do with the code under test.
-@Suite("WSServer rebind", .serialized)
+// Each test fights over a port of its own, the one its first server got
+// (`listeningServer`), so they don't block each other.
+@Suite("WSServer rebind", .timeLimit(.minutes(1)))
 struct WSServerRebindTests {
-
-    /// Away from 9080 so a running Beaver doesn't take part in the test.
-    private static let port: UInt16 = 19_080
 
     /// Collect states until `predicate` matches, or give up.
     private func waitForState(
@@ -31,12 +27,9 @@ struct WSServerRebindTests {
 
     @Test("A port that is already taken reports failure instead of dying quietly")
     func bindConflictIsReported() async throws {
-        let holder = WSServer(port: Self.port)
-        try await holder.start()
-        let ready = await waitForState(holder) { if case .listening = $0 { return true }; return false }
-        #expect(ready != nil, "the first server should bind")
+        let (holder, port) = try await listeningServer()
 
-        let blocked = WSServer(port: Self.port)
+        let blocked = WSServer(port: port)
         try await blocked.start()
         let failure = await waitForState(blocked) { if case .failed = $0 { return true }; return false }
 
@@ -47,7 +40,7 @@ struct WSServerRebindTests {
         }
         // The message has to say what to do about it, and that the
         // server hasn't given up.
-        #expect(reason.contains("Port 19080 is in use"))
+        #expect(reason.contains("Port \(port) is in use"))
         #expect(reason.contains("the old Logger app"))
         #expect(reason.contains("retrying"))
 
@@ -57,11 +50,9 @@ struct WSServerRebindTests {
 
     @Test("The listener comes back on its own once the port frees up")
     func rebindsAfterThePortIsReleased() async throws {
-        let holder = WSServer(port: Self.port)
-        try await holder.start()
-        _ = await waitForState(holder) { if case .listening = $0 { return true }; return false }
+        let (holder, port) = try await listeningServer()
 
-        let blocked = WSServer(port: Self.port)
+        let blocked = WSServer(port: port)
         try await blocked.start()
         _ = await waitForState(blocked) { if case .failed = $0 { return true }; return false }
 
@@ -79,11 +70,9 @@ struct WSServerRebindTests {
 
     @Test("Stopping cancels a pending retry")
     func stopWinsOverAPendingRetry() async throws {
-        let holder = WSServer(port: Self.port)
-        try await holder.start()
-        _ = await waitForState(holder) { if case .listening = $0 { return true }; return false }
+        let (holder, port) = try await listeningServer()
 
-        let blocked = WSServer(port: Self.port)
+        let blocked = WSServer(port: port)
         try await blocked.start()
         _ = await waitForState(blocked) { if case .failed = $0 { return true }; return false }
 
@@ -96,7 +85,7 @@ struct WSServerRebindTests {
         // retry two chances to fire before we check.
         try await Task.sleep(for: .seconds(3))
 
-        let resurrected = WSServer(port: Self.port)
+        let resurrected = WSServer(port: port)
         try await resurrected.start()
         let ready = await waitForState(resurrected) { if case .listening = $0 { return true }; return false }
         #expect(ready != nil, "the port should be free — the stopped server must not have taken it")
