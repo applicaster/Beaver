@@ -251,9 +251,10 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    **Change Address…**. Agents: `remote_status`
    lists the same TVs by name, and `remote_press(host: "<name>", keys:
    ["OK"])` presses OK on that one. **Input** goes to the TV's next source
-   and leaves the app (an Apple TV has no such button). **Power** asks
-   first, naming the TV and saying whether Beaver could turn it back on;
-   **Turn Off** then turns it off. The strip in the Log feed has neither.
+   and leaves the app (an Apple TV has no such button). **Power
+   Off** asks first, naming the TV and saying whether Beaver could turn it
+   back on; **Turn Off** then turns it off. The strip in the Log feed has
+   neither.
    **Is it on** (Beaver 4.28.0 or later): beside the TV's address a green
    dot says **On**, a gray one **Off** or **No answer**. While the window
    can be seen it asks the selected TV every 10 s (every 30 s a Google TV
@@ -267,7 +268,13 @@ port, notifications), Zapp (token), About (version, What's New, updates).
    An LG TV turned off by its own remote may read On until you press a
    key; an LG or an Android TV over ADB that Beaver turned off and its own
    remote turned on again may read Off until you press one.
-   **Turn On**, beside Off and No answer and always in ⋯, turns the TV on:
+   The power button follows the TV: **Power Off** while it is on or can't
+   say, **Power On** while it says Off or No answer. It is gray, reading
+   **Power**, until the TV's first answer; gray for 3 s after a power off;
+   and a gray **Power Off** beside Off or No answer means that Beaver has
+   no way to turn this TV on (its tooltip says to use the TV's own remote).
+   ⋯ → **Power On** also works while the keys are gray: the TV isn't
+   paired, or didn't answer a key. **Power On** needs no confirmation:
    the window says "Turning on…" for up to 30 s, then "On after 5 s" or
    what to check. Both must be on one network, the TV's settings must allow
    it, and Beaver must have reached the TV once while it was on, in 4.28.0

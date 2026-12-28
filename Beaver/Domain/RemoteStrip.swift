@@ -59,9 +59,34 @@ public enum RemoteStrip {
     /// How long a TV gets to say that it is off, once it was told to turn off.
     public static let powerOffSettles = Duration.seconds(3)
 
+    /// The window's one power button: its title follows the TV's state, and a click does what the title said.
+    public struct PowerButton: Equatable, Sendable {
+        /// `off` asks the person first.
+        public enum Action: Sendable { case off, on }
+        public let title: String
+        /// Nil: the button is disabled.
+        public let action: Action?
+        /// Its tooltip and VoiceOver label: they name the TV.
+        public let help: String
+    }
+
+    /// `power` and `asked`: what the TV said last, and whether it was asked at all. `settling`: it was told to turn off, and
+    /// has had no time to say so. `tv`: what the window calls it.
+    public static func powerButton(power: Power?, asked: Bool, turningOn: Bool, settling: Bool, canTurnOn: Bool, tv: String) -> PowerButton {
+        if turningOn { return PowerButton(title: "Power On", action: nil, help: "Turning \(tv) on…") }
+        if settling { return PowerButton(title: "Power Off", action: nil, help: "\(tv) was just told to turn off") }
+        if !asked { return PowerButton(title: "Power", action: nil, help: "Asking \(tv) whether it is on…") }
+        switch power {
+        case .on, nil: return PowerButton(title: "Power Off", action: .off, help: "Turn \(tv) off")
+        case .off, .noAnswer:
+            return canTurnOn ? PowerButton(title: "Power On", action: .on, help: "Turn \(tv) on")
+                : PowerButton(title: "Power Off", action: nil, help: "Beaver can't turn \(tv) on: turn it on with its own remote")
+        }
+    }
+
     /// What the person reads before the TV is turned off.
     public static func powerOffWarning(for driver: RemoteDriver, canTurnOn: Bool) -> String {
-        "The app on it disconnects" + (canTurnOn ? ". Turn On in the ⋯ menu turns it back on, if the TV allows it."
+        "The app on it disconnects" + (canTurnOn ? ". Power On turns it back on, if the TV allows it."
             : ", and Beaver can't turn the TV back on: someone presses its remote.")
             + (driver.drivesItsScreen ? " The TV it is plugged into may turn off with it." : "")
     }
@@ -247,7 +272,10 @@ public enum RemoteStrip {
     public static func keyNotes(for driver: RemoteDriver) -> [String] {
         var notes: [String] = []
         if driver.capabilities.contains(.text) { notes.append("While the cursor is in the text field, ⌘ with an arrow moves it, and Space is a space.") }
-        if driver.capabilities.contains(.power) { notes.append("Power has no key on purpose. Turn On is in the ⋯ menu.") }
+        if driver.capabilities.contains(.power) {
+            notes.append("Power Off and Power On have no key on purpose. "
+                + "Power On is also in the ⋯ menu, for a TV that isn't paired or can't be reached.")
+        }
         notes.append("A line around the window: the Mac's keys go to the TV.")
         return notes
     }

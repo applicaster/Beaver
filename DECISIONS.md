@@ -4582,7 +4582,9 @@ on came next: D111.
     LG, Samsung and both Android kinds have it; an Apple TV has no inputs.
   - **Power** turns the TV off, and only off. It is not a key: agents get
     a tool of its own, `remote_power(action: "off")`, and the window a
-    Power button that asks first. Every kind has it.
+    **Power Off** button that asks first. Every kind has it.
+    *Since 2026-12-28* it is one button with Power On, and its title
+    follows the TV's state (D111).
 - **Why:** the team's old remote page had both, and they are what the
   window lacked beside more kinds of TV. Off only, for now: testers often
   drive the office TVs from home, and a TV that is off may not come back.
@@ -4943,7 +4945,7 @@ seen on one Samsung TV and one LG TV, sent by hand before this was built;
 Beaver's own code is checked against the fake TVs only, and what it sends
 to an Apple TV and an Android TV comes from protocol knowledge.
 
-- **Decision:** `remote_power(action: "on")` and **Turn On** in the TV
+- **Decision:** `remote_power(action: "on")` and **Power On** in the TV
   Remote window turn on a TV on Beaver's list. Beaver sends every wake it
   has for that TV, waits up to 30 s for the TV to say it is on, and says
   what it saw. The window shows whether the selected TV is on.
@@ -4977,7 +4979,7 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     - *Google TV:* the same `KEYCODE_WAKEUP` through its remote service.
       Not `KEYCODE_POWER`, which the Google TV phone app and Home
       Assistant send: it is a toggle, and a TV that is starting and still
-      says it is off would turn off again at a second Turn On.
+      says it is off would turn off again at a second Power On.
       `KEYCODE_SLEEP` turns a TV off through this service, and HOME alone
       woke a SHIELD through it, so a wake key is taken there.
     - *Samsung, LG:* none. `KEY_POWER` is a toggle and is never sent to
@@ -5005,7 +5007,7 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     a TV's old address that may be another device.
   - **A TV on the list that was never seen on** (paired before this
     decision, and off) has no MAC kept. The Mac's ARP table often still
-    has one for its address, so Turn On reads it then and there and
+    has one for its address, so Power On reads it then and there and
     sends the packets to it; it is kept only once the TV itself answers.
     Only for a TV on the list or paired: an address alone never makes
     Beaver wake a device. `canTurnOn` counts it. The table is read before
@@ -5026,10 +5028,23 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     off a moment ago that still says it
     is on is asked again 3 s later before Beaver believes it. Once a TV
     was seen on, the 20 s are over: the next power off goes out.
-  - **In the window:** **Turn On** in the ⋯ menu, and beside the
-    indicator while it says Off or No answer. No confirmation: turning a
-    TV on loses nothing. It works for a TV that isn't paired or can't be
-    reached, since that is what a TV that is off looks like. While Beaver
+  - **In the window: one power button, and its title is the state**
+    (2026-12-28; before, a Power key that turned off, and a separate Turn
+    On beside the indicator: two buttons for one thing). **Power Off**
+    while the TV says On, or was asked and can't say; it asks first
+    (D108). **Power On** while the indicator says Off or No answer. No
+    confirmation: turning a TV on loses nothing. Before the TV's first
+    answer it reads **Power** and is disabled: either title would be a
+    guess. It is disabled too while a power on runs, for the 3 s after a
+    power off, and, as **Power Off**, where Beaver has nothing to turn
+    the TV on with (`canTurnOn`): its tooltip says to use the TV's own
+    remote. A click does what its title said, whatever Beaver has learned
+    since; the registry still asks the TV first, and sends nothing to one
+    that is already there.
+  - **Power On is in the ⋯ menu as well.** The power button is disabled
+    with the rest of the keys while the TV isn't paired or a key failed.
+    The menu's works for a TV that isn't paired or can't be reached,
+    since that is what a TV that is off looks like. While Beaver
     waits the window says "Turning on…" with Cancel and sends no keys;
     what waited for the TV is dropped.
   - **The indicator:** in the line under the TV list, a dot and a word,

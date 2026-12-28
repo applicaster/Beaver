@@ -56,7 +56,7 @@ struct RemoteWindowView: View {
             if let tv {
                 HStack(spacing: 8) {
                     Text(subtitle(tv)).textSelection(.enabled)
-                    if let model = current, let power = model.power { indicator(power, model) }
+                    if let power = current?.power { indicator(power) }
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 if let model = current {
@@ -150,7 +150,9 @@ struct RemoteWindowView: View {
             .accessibilityLabel("TV")
             Menu {
                 if let tv {
-                    Button("Turn On") { model?.powerOn() }
+                    // The power button is disabled with the keys while the TV isn't paired or can't be reached, which is
+                    // what one that is off looks like.
+                    Button("Power On") { model?.powerOn() }
                     Divider()
                     Button("Rename…") { editing = .rename(tv) }
                     // A simulator's address is its UDID, which never changes (D106).
@@ -160,7 +162,7 @@ struct RemoteWindowView: View {
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuIndicator(.hidden).fixedSize().disabled(tv == nil)
-                .help("Turn on, rename, change the address of or forget this TV").accessibilityLabel("This TV")
+                .help("Power on, rename, change the address of or forget this TV").accessibilityLabel("This TV")
             let driver = tv.flatMap { RemoteDriver.named($0.driver) }
             Button { showsKeyList.toggle() } label: { Image(systemName: "info.circle") }
                 .disabled(driver == nil)
@@ -172,19 +174,12 @@ struct RemoteWindowView: View {
         }
     }
 
-    private func indicator(_ power: RemoteStrip.Power, _ model: RemoteStripModel) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                Circle().fill(power == .on ? Color.green : Color.gray).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(power.rawValue).fixedSize()
-            }
-            .accessibilityElement(children: .combine)
-            if power != .on {
-                Button("Turn On") { model.powerOn() }.controlSize(.small).fixedSize()
-                    .disabled(model.state == .turningOn)
-                    .help("Turn the TV on, if it is on this Mac's network and its settings allow it")
-            }
+    private func indicator(_ power: RemoteStrip.Power) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(power == .on ? Color.green : Color.gray).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(power.rawValue).fixedSize()
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func subtitle(_ tv: SavedTV) -> String {

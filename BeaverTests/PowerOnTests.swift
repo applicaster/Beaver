@@ -569,11 +569,42 @@ struct PowerOnTests {
         #expect(RemoteStrip.powerOffSettles == .seconds(3))
     }
 
+    @Test("The power button: its title follows the TV, a click does what it says, and it is disabled where nothing can be done")
+    func button() {
+        typealias Button = RemoteStrip.PowerButton
+        func button(_ power: RemoteStrip.Power?, asked: Bool = true, turningOn: Bool = false, settling: Bool = false,
+                    canTurnOn: Bool = true) -> Button {
+            RemoteStrip.powerButton(power: power, asked: asked, turningOn: turningOn, settling: settling, canTurnOn: canTurnOn,
+                                    tv: "Living Room")
+        }
+        for power in [nil, .on, .off, .noAnswer] as [RemoteStrip.Power?] {
+            for asked in [false, true] {
+                for settling in [false, true] {
+                    #expect(button(power, asked: asked, turningOn: true, settling: settling)
+                        == Button(title: "Power On", action: nil, help: "Turning Living Room on…"))
+                }
+                #expect(button(power, asked: asked, settling: true)
+                    == Button(title: "Power Off", action: nil, help: "Living Room was just told to turn off"))
+            }
+            #expect(button(power, asked: false) == Button(title: "Power", action: nil, help: "Asking Living Room whether it is on…"))
+        }
+        for canTurnOn in [false, true] {
+            for power in [.on, nil] as [RemoteStrip.Power?] {
+                #expect(button(power, canTurnOn: canTurnOn) == Button(title: "Power Off", action: .off, help: "Turn Living Room off"))
+            }
+        }
+        for power in [.off, .noAnswer] as [RemoteStrip.Power] {
+            #expect(button(power) == Button(title: "Power On", action: .on, help: "Turn Living Room on"))
+            #expect(button(power, canTurnOn: false) == Button(title: "Power Off", action: nil,
+                                                              help: "Beaver can't turn Living Room on: turn it on with its own remote"))
+        }
+    }
+
     @Test("The Power question says that nobody turns it back on from here only where that is so")
     func question() {
         #expect(RemoteStrip.powerOffWarning(for: .samsung(), canTurnOn: false)
             == "The app on it disconnects, and Beaver can't turn the TV back on: someone presses its remote.")
-        #expect(RemoteStrip.powerOffWarning(for: .samsung(), canTurnOn: true).contains("Turn On in the ⋯ menu"))
+        #expect(RemoteStrip.powerOffWarning(for: .samsung(), canTurnOn: true).contains(". Power On turns it back on"))
         #expect(RemoteStrip.powerOffWarning(for: .appleTV(), canTurnOn: true).hasSuffix("The TV it is plugged into may turn off with it."))
         #expect(!RemoteStrip.keyNotes(for: .samsung()).joined().contains("can't turn"))
     }
@@ -610,10 +641,42 @@ struct PowerOnTests {
         model.powerOff()
         try await Self.idle(model)
         #expect(model.power == .off)
+        #expect(model.powerButton("TV").title == "Power Off" && model.powerButton("TV").action == nil, "it was just told")
         let loop = Task { await model.followPower() }
         try await Task.sleep(for: .milliseconds(200))
         #expect(model.power == .off, "asked at once, a TV that turns off says it is on")
+        // Its 3 s over, the button goes by what the TV says.
+        try await until("the answer") { await model.powerAsked }
+        #expect(model.powerButton("TV").action != nil)
         loop.cancel()
+    }
+
+    /// A window's new model for the TV, once it had its first answer.
+    @MainActor private static func asked(_ remotes: TVRemotes) async throws -> RemoteStripModel {
+        let model = RemoteStripModel(remotes: remotes, host: host, driver: remotes.drivers[0])
+        await model.refresh()
+        #expect(!model.powerAsked && model.powerButton("TV").title == "Power" && model.powerButton("TV").action == nil)
+        let loop = Task { await model.followPower() }
+        defer { loop.cancel() }
+        try await until("the first answer") { await model.powerAsked }
+        return model
+    }
+
+    @Test("The model: the power button waits for the TV's first answer, also one that tells nothing; another TV's starts anew")
+    @MainActor func modelAsked() async throws {
+        let log = FakeRemoteDriver.Log(), remotes = Self.fake(log, wakes: true)
+        #expect(try await Self.asked(remotes).powerButton("TV").action == .off)
+        // A TV an agent holds isn't asked: nothing is known.
+        let held = try await remotes.withRemote(Self.host) { _ in try await Self.asked(remotes) }
+        #expect(held.power == nil && held.powerButton("TV").action == .off)
+
+        // Its own wake reaches a TV that is off and answers, and not one that is gone.
+        log.update { $0.isOff = true }
+        let off = try await Self.asked(remotes)
+        #expect(off.power == .off && off.canTurnOn && off.powerButton("TV").action == .on)
+        log.update { $0.isGone = true }
+        let gone = try await Self.asked(remotes)
+        #expect(gone.power == .noAnswer && !gone.canTurnOn && gone.powerButton("TV").action == nil)
     }
 
     @Test("The model: a TV that doesn't come on names what to check; one it has nothing for says why; an unpaired one can be turned on")
@@ -637,7 +700,7 @@ struct PowerOnTests {
         other.powerOn()
         try await Self.idle(other)
         #expect(other.state == .ready && other.problem?.contains("MAC address") == true, "\(other.problem ?? "")")
-        #expect(await !other.canTurnOn())
+        #expect(!other.canTurnOn)
 
         // Cancel ends the wait; another TV chosen meanwhile leaves this model for good.
         let long = Self.fake(log, network: listener.network(), timing: Self.patient)
@@ -653,7 +716,7 @@ struct PowerOnTests {
         #expect(third.state == nil)
     }
 
-    @Test("The model: Turn On waits for what is on its way, and the TV that failed it is asked anew")
+    @Test("The model: Power On waits for what is on its way, and the TV that failed it is asked anew")
     @MainActor func modelAfterAKey() async throws {
         let log = FakeRemoteDriver.Log(), remotes = Self.fake(log, wakes: true, timing: Self.patient)
         let model = RemoteStripModel(remotes: remotes, host: Self.host, driver: remotes.drivers[0])

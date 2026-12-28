@@ -36,13 +36,18 @@ final class RemoteStripModel {
     private(set) var checkingCode = false
     /// Whether the TV is on, as `followPower` last heard; nil: not known, and nothing is shown.
     private(set) var power: RemoteStrip.Power?
+    /// `followPower` had its first answer, also one that tells nothing: before it a nil `power` is a question still open.
+    /// A model drives one TV, so another TV starts anew.
+    private(set) var powerAsked = false
+    /// Whether Beaver could turn the TV on, as of the last answer.
+    private(set) var canTurnOn = false
     /// The kind the TV is paired as, which pairing it as this one would end: the view asks first.
     var replacing: RemoteDriver?
     /// Goes up when the TV should be asked again now: the window starts `followPower` anew.
     private(set) var powerAsks = 0
-    /// Not asked before this: it was just told to turn off, and still says it is on.
-    @ObservationIgnored private var powerSettles: ContinuousClock.Instant?
-    /// Turn On was clicked while something was on its way: it goes next.
+    /// Not asked before this: it was just told to turn off, and still says it is on. Nil again once that time is over.
+    private var powerSettles: ContinuousClock.Instant?
+    /// Power On was clicked while something was on its way: it goes next.
     @ObservationIgnored private var turnsOn = false
     let host: String
     let driver: RemoteDriver
@@ -248,8 +253,11 @@ final class RemoteStripModel {
 
     // MARK: - Turning it on (D111)
 
-    /// Whether Beaver could turn it on again. From memory: asks no TV.
-    func canTurnOn() async -> Bool { await remotes.canTurnOn(host, driver: driver.id) }
+    /// The window's power button; `tv`: what the window calls it.
+    func powerButton(_ tv: String) -> RemoteStrip.PowerButton {
+        RemoteStrip.powerButton(power: power, asked: powerAsked, turningOn: state == .turningOn, settling: powerSettles != nil,
+                                canTurnOn: canTurnOn, tv: tv)
+    }
 
     /// Also without a pairing, or when the TV can't be reached: that is what a TV that is off looks like. What waits is
     /// dropped: it was for a TV that is on.
@@ -295,14 +303,22 @@ final class RemoteStripModel {
     /// Asks the TV whether it is on, now and then, until cancelled: the window runs it while it shows. Quiet on the TV
     /// (`TVRemotes.power`).
     func followPower() async {
-        var wait = powerSettles.map { ContinuousClock.now.duration(to: $0) } ?? .zero
+        let settles = powerSettles
+        var wait = settles.map { ContinuousClock.now.duration(to: $0) } ?? .zero
         while true {
             if wait > .zero { try? await Task.sleep(for: wait) }
             guard !Task.isCancelled else { return }
+            // Unless it was told again meanwhile.
+            if powerSettles == settles { powerSettles = nil }
             let answer = await remotes.power(of: host, driver: driver.id)
+            // From memory: asks no TV. A busy TV (nil) told nothing new, so what is shown still holds.
+            let answering = RemoteStrip.power(power, after: answer) != .noAnswer
+            let canTurnOn = await remotes.canTurnOn(host, driver: driver.id, answering: answering)
             // Another TV was chosen, or something happened that this answer is older than.
             guard !Task.isCancelled else { return }
             power = RemoteStrip.power(power, after: answer)
+            self.canTurnOn = canTurnOn
+            powerAsked = true
             wait = RemoteStrip.nextPowerCheck(driver, after: answer)
         }
     }

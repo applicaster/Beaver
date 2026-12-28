@@ -16,7 +16,7 @@ struct RemoteControlsView: View {
 
     let model: RemoteStripModel
     let layout: Layout
-    /// What the window calls the TV: the Power button asks about it by name.
+    /// What the window calls the TV: the power button names it.
     var title = ""
     /// The window's list of Mac keys is open: Esc closes it, and isn't the TV's Back.
     var showsKeyList = Binding.constant(false)
@@ -24,8 +24,6 @@ struct RemoteControlsView: View {
     @State private var code = ""
     @State private var showsMore = false
     @State private var asksPower = false
-    /// Whether Beaver could turn the TV back on: what the Power question says.
-    @State private var canTurnOn = false
     @FocusState private var keysFocused: Bool
     @FocusState private var textFocused: Bool
     @FocusState private var codeFocused: Bool
@@ -281,16 +279,7 @@ struct RemoteControlsView: View {
                     GridRow { word(.exit, "Exit", help: "Exit (leaves the app)"); word(.mute, "Mute") }
                     GridRow {
                         word(.input, "Input", help: "Input: the TV's next source (leaves the app)")
-                        if model.driver.capabilities.contains(.power) {
-                            Button {
-                                Task {
-                                    canTurnOn = await model.canTurnOn()
-                                    asksPower = true
-                                }
-                            } label: { Text("Power").frame(width: 44, height: 24) }
-                                .buttonStyle(HeldKeyStyle(model: model, key: nil, bordered: true))
-                                .help("Turn the TV off (asks first)")
-                        }
+                        if model.driver.capabilities.contains(.power) { powerButton(model.powerButton(title)) }
                     }
                 }
             }
@@ -337,7 +326,24 @@ struct RemoteControlsView: View {
         .confirmationDialog("Turn off \(title)?", isPresented: $asksPower) {
             Button("Turn Off", role: .destructive) { model.powerOff() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(RemoteStrip.powerOffWarning(for: model.driver, canTurnOn: canTurnOn)) }
+        } message: { Text(RemoteStrip.powerOffWarning(for: model.driver, canTurnOn: model.canTurnOn)) }
+    }
+
+    /// A click does what the title it was made with says, whatever the model has learned since.
+    private func powerButton(_ power: RemoteStrip.PowerButton) -> some View {
+        Button {
+            switch power.action {
+            case .off: asksPower = true
+            case .on: model.powerOn()
+            case nil: break
+            }
+        } label: {
+            // As wide as the other keys whatever the title: "Power Off" goes over the key's own side padding.
+            Text(power.title).fixedSize().frame(width: 44, height: 24)
+        }
+        .buttonStyle(HeldKeyStyle(model: model, key: nil, bordered: true))
+        .disabled(power.action == nil)
+        .help(power.help).accessibilityLabel(power.help)
     }
 
     private var more: some View {
@@ -395,7 +401,7 @@ struct RemoteControlsView: View {
 /// that: the system's say nothing, so this one is drawn to look like `.bordered` and `.borderless`.
 private struct HeldKeyStyle: ButtonStyle {
     let model: RemoteStripModel
-    /// Nil: a button of the pad that is no key of the TV (Power), which only shares the look.
+    /// Nil: a button of the pad that is no key of the TV (the power button), which only shares the look.
     let key: RemoteKey?
     let bordered: Bool
 
