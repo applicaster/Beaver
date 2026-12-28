@@ -300,9 +300,26 @@ struct TVConnectTests {
         await server.stop()
     }
 
-    @Test("A page that logs and closes is a close: a ping that fails on the closed socket isn't a TV that stopped answering")
+    @Test("A page that logs and closes isn't a TV that stopped answering: a ping fails on the closed socket")
     func closeWhileReading() async throws {
-        let server = WSServer(port: 19_404)
+        // A ping every millisecond: the bridge needs longer than that to read the lines, so a ping goes
+        // out onto the closed socket before the bridge has seen the close. Now and then the close is a
+        // reset that lands as a ping goes out; URLSession misses it, and the second ping of that wait fails.
+        let end = try await pageEnd(server: 19_404, ping: .milliseconds(1)) { $0.closePage(afterLogging: 500) }
+        #expect(!end.contains("stopped answering"), "\(end)")
+    }
+
+    @Test("A page that logs and is reset isn't a TV that stopped answering: URLSession hides the reset, the next ping fails on it")
+    func resetWhileReading() async throws {
+        // A reset that comes behind lines not yet read never ends `receive()`. The first ping goes out
+        // after it and fails at once; that ends the socket.
+        let end = try await pageEnd(server: 19_405, ping: .milliseconds(200)) { $0.closePage(afterLogging: 200, reset: true) }
+        #expect(!end.contains("stopped answering"), "\(end)")
+    }
+
+    /// The bridge's line about a page that `end` ended.
+    private func pageEnd(server port: UInt16, ping: Duration, _ end: (FakeTV) -> Void) async throws -> String {
+        let server = WSServer(port: port)
         try await server.start()
         _ = await race(timeout: .seconds(10)) {
             for await state in server.state { if case .listening = state { return } }
@@ -311,18 +328,16 @@ struct TVConnectTests {
         let drain = Task { for await item in server.inbound { inbound.add(item) } }
         let tv = try await FakeTV.start()
         defer { drain.cancel(); tv.stop() }
-        // A ping every millisecond, with 30 s for its answer: none times out, and the bridge needs far
-        // longer than that to read what the page sent, so a ping goes out onto the closed socket first.
-        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:19404")!,
-                                  ping: .milliseconds(1), timeout: .seconds(30))
+        let bridge = try TVBridge(host: "127.0.0.1", port: Int(tv.httpPort), beaver: URL(string: "ws://127.0.0.1:\(port)")!,
+                                  ping: ping, timeout: .seconds(2))
         try await bridge.start()
         try await until { tv.methods.count == 2 }
 
-        tv.closePage(afterLogging: 2_000)
-        let end = try await inbound.first { $0.event?.category == "bridge" && $0.event?.message.hasSuffix("— reconnecting") == true }
-        #expect(end.event?.message.contains("stopped answering") == false, "\(end.event?.message ?? "")")
+        end(tv)
+        let line = try await inbound.first { $0.event?.category == "bridge" && $0.event?.message.hasSuffix("— reconnecting") == true }
         await bridge.stop()
         await server.stop()
+        return line.event?.message ?? ""
     }
 
     @Test("Cancelling a Connect after the bridge started stops it: no TV appears")
@@ -590,13 +605,13 @@ private final class FakeTV: Sendable {
     func closePage() { state.withLock { $0.page }?.cancel() }
 
     /// The app logs `lines` lines and goes at once, as on a reload or a crash: its page's socket is
-    /// closed while the bridge still has most of them to read.
-    func closePage(afterLogging lines: Int) {
+    /// closed, or with `reset` torn down, while the bridge still has most of them to read.
+    func closePage(afterLogging lines: Int, reset: Bool = false) {
         guard let c = state.withLock({ $0.page }) else { return }
         func line(_ n: Int) -> Data {
             Data(#"{"method":"Runtime.consoleAPICalled","params":{"type":"log","args":[{"type":"string","value":"last words \#(n)"}]}}"#.utf8)
         }
         for n in 1..<lines { Self.send(line(n), on: c) }
-        Self.send(line(lines), on: c) { c.cancel() }
+        Self.send(line(lines), on: c) { reset ? c.forceCancel() : c.cancel() }
     }
 }

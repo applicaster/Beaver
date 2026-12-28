@@ -13,10 +13,10 @@ does the same for a manual release.
 ## [Unreleased]
 
 ### Fixed
-- **A TV app that reloads isn't reported as a TV that stopped answering.**
-  When the app's page closed while Beaver was still reading its lines, a
-  keep-alive ping could fail on the closed socket first, and the Log feed
-  said "The TV stopped answering (asleep, or off the network?) —
+- **A TV app that reloads or crashes isn't reported as a TV that stopped
+  answering.** When the app's page closed while Beaver was still reading
+  its lines, or was torn down just as Beaver's keep-alive ping went out, the
+  Log feed said "The TV stopped answering (asleep, or off the network?) —
   reconnecting". It now says the connection to the page was lost; only a
   ping with no answer in time means the TV went quiet.
 
