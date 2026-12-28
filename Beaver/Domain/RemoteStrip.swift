@@ -71,14 +71,19 @@ public enum RemoteStrip {
     }
 
     /// `power` and `asked`: what the TV said last, and whether it was asked at all. `settling`: it was told to turn off, and
-    /// has had no time to say so. `tv`: what the window calls it.
-    public static func powerButton(power: Power?, asked: Bool, turningOn: Bool, settling: Bool, canTurnOn: Bool, tv: String) -> PowerButton {
+    /// has had no time to say so. `tv`: what the window calls it. `keysWork` false: the window has its keys disabled (the
+    /// TV isn't paired, or a key failed), this button with them, and says where the way on is.
+    public static func powerButton(power: Power?, asked: Bool, turningOn: Bool, settling: Bool, canTurnOn: Bool, tv: String,
+                                   keysWork: Bool = true) -> PowerButton {
         if turningOn { return PowerButton(title: "Power On", action: nil, help: "Turning \(tv) on…") }
         if settling { return PowerButton(title: "Power Off", action: nil, help: "\(tv) was just told to turn off") }
         if !asked { return PowerButton(title: "Power", action: nil, help: "Asking \(tv) whether it is on…") }
         switch power {
         case .on, nil: return PowerButton(title: "Power Off", action: .off, help: "Turn \(tv) off")
         case .off, .noAnswer:
+            guard keysWork || !canTurnOn else {
+                return PowerButton(title: "Power On", action: nil, help: "To turn \(tv) on now: Power On in the ⋯ menu")
+            }
             return canTurnOn ? PowerButton(title: "Power On", action: .on, help: "Turn \(tv) on")
                 : PowerButton(title: "Power Off", action: nil, help: "Beaver can't turn \(tv) on: turn it on with its own remote")
         }

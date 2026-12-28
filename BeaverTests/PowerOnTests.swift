@@ -595,6 +595,10 @@ struct PowerOnTests {
         }
         for power in [.off, .noAnswer] as [RemoteStrip.Power] {
             #expect(button(power) == Button(title: "Power On", action: .on, help: "Turn Living Room on"))
+            // The keys are disabled, and this one with them: it says where the way on is.
+            #expect(RemoteStrip.powerButton(power: power, asked: true, turningOn: false, settling: false, canTurnOn: true,
+                                            tv: "Living Room", keysWork: false)
+                == Button(title: "Power On", action: nil, help: "To turn Living Room on now: Power On in the ⋯ menu"))
             #expect(button(power, canTurnOn: false) == Button(title: "Power Off", action: nil,
                                                               help: "Beaver can't turn Living Room on: turn it on with its own remote"))
         }

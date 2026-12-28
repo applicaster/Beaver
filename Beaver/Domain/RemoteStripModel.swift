@@ -256,7 +256,7 @@ final class RemoteStripModel {
     /// The window's power button; `tv`: what the window calls it.
     func powerButton(_ tv: String) -> RemoteStrip.PowerButton {
         RemoteStrip.powerButton(power: power, asked: powerAsked, turningOn: state == .turningOn, settling: powerSettles != nil,
-                                canTurnOn: canTurnOn, tv: tv)
+                                canTurnOn: canTurnOn, tv: tv, keysWork: state == .ready)
     }
 
     /// Also without a pairing, or when the TV can't be reached: that is what a TV that is off looks like. What waits is
