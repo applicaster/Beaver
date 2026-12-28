@@ -68,6 +68,8 @@ struct PowerOnTests {
     private static let quick = TVRemotes.PowerOnTiming(settle: .milliseconds(50), wait: .milliseconds(600), every: .milliseconds(20))
     /// For a TV that does come on: a loaded machine gets its time.
     private static let patient = TVRemotes.PowerOnTiming(settle: .milliseconds(50), wait: .seconds(30), every: .milliseconds(20))
+    /// For a test that turns its TV on when it sees the wake: a second one would only race with that.
+    private static let oneWake = TVRemotes.PowerOnTiming(settle: .milliseconds(50), wait: .seconds(30), every: .milliseconds(20), wakes: 0)
 
     /// A list with one TV on it, whose MAC address Beaver learned on another day.
     private static func list(_ driver: String, mac: String? = mac) -> SavedTV.Storage {
@@ -306,12 +308,22 @@ struct PowerOnTests {
         guard case .on = result.outcome else { Issue.record("\(result)"); return }
         #expect(result.command && Self.sent(log) == ["wake", "wake", "wake"], "\(Self.sent(log))")
 
-        // One that stays off gets the first and `wakes` more, then only questions.
-        let deaf = FakeRemoteDriver.Log(), quick = Self.fake(deaf, wakes: true)
+        // One that stays off gets the first and `wakes` more, in the first half of the wait, then only questions.
+        var short = TVRemotes.PowerOnTiming(settle: .milliseconds(50), wait: .seconds(2), every: .milliseconds(20), wakes: 1)
+        let deaf = FakeRemoteDriver.Log()
         deaf.update { ($0.isOff, $0.wakeWorks) = (true, false) }
-        guard case .noAnswerYet = try await quick.powerOn(Self.host).outcome else { Issue.record("it came on"); return }
-        #expect(Self.sent(deaf) == Array(repeating: "wake", count: 1 + Self.quick.wakes), "\(Self.sent(deaf))")
-        #expect(deaf.calls.filter { $0 == "is it on" }.count > 2 + Self.quick.wakes, "the wait ended with the wakes")
+        guard case .noAnswerYet = try await Self.fake(deaf, wakes: true, timing: short).powerOn(Self.host).outcome else {
+            Issue.record("it came on"); return
+        }
+        #expect(Self.sent(deaf) == ["wake", "wake"], "\(Self.sent(deaf))")
+        #expect(deaf.calls.filter { $0 == "is it on" }.count > 3, "the wait ended with the wakes")
+
+        // One that leaves a wake unanswered gets no third: each would cost its whole wait.
+        let mute = FakeRemoteDriver.Log()
+        mute.update { ($0.isOff, $0.wakeLost) = (true, true) }
+        short.wakes = 4
+        let lost = try await Self.fake(mute, wakes: true, timing: short).powerOn(Self.host)
+        #expect(lost.command && Self.sent(mute) == ["wake", "wake"], "\(lost) \(Self.sent(mute))")
 
         // One that answers and doesn't say what it is: nothing after the first.
         let blind = FakeRemoteDriver.Log(), unsure = Self.fake(blind, wakes: true)
@@ -375,7 +387,7 @@ struct PowerOnTests {
         let fake = try await FakeADB.start()
         defer { fake.stop() }
         fake.reply("dumpsys power", .text("  mWakefulness=Asleep\n"))
-        let remotes = TVRemotes(keys: try fake.pairedKeys(), drivers: [.androidTV(port: fake.port)], powerOnTiming: Self.patient)
+        let remotes = TVRemotes(keys: try fake.pairedKeys(), drivers: [.androidTV(port: fake.port)], powerOnTiming: Self.oneWake)
         #expect(await remotes.canTurnOn(Self.host))
         #expect(await !remotes.canTurnOn(Self.host, answering: false), "its own wake needs an answer")
         let call = Task { try await remotes.powerOn(Self.host) }
@@ -392,7 +404,7 @@ struct PowerOnTests {
         let setup = try await GoogleTVSetup.start()
         defer { setup.stop() }
         setup.tv.update { $0.starts = false; $0.afterStart = [FakeGoogleTV.stopped]; $0.onKey[224] = [FakeGoogleTV.started] }
-        let remotes = TVRemotes(keys: setup.keys, drivers: [.googleTV(setup.setup())], readyTimeout: .seconds(30), powerOnTiming: Self.patient)
+        let remotes = TVRemotes(keys: setup.keys, drivers: [.googleTV(setup.setup())], readyTimeout: .seconds(30), powerOnTiming: Self.oneWake)
         guard case .on = try await remotes.powerOn(Self.host).outcome else { Issue.record("not on"); return }
         #expect(setup.tv.seen.keys == [224])
         #expect(try await remotes.powerOn(Self.host) == .init(outcome: .alreadyOn))
@@ -420,7 +432,7 @@ struct PowerOnTests {
         await remote.disconnect()
 
         setup.tv.update { $0.silent = []; $0.replies["FetchAttentionState"] = ["state": 1] }
-        let remotes = TVRemotes(keys: setup.keys, drivers: [.appleTV(resolve: setup.tv.resolve)], readyTimeout: .seconds(30), powerOnTiming: Self.patient)
+        let remotes = TVRemotes(keys: setup.keys, drivers: [.appleTV(resolve: setup.tv.resolve)], readyTimeout: .seconds(30), powerOnTiming: Self.oneWake)
         let call = Task { try await remotes.powerOn(Self.host) }
         try await until("HID Wake") { setup.tv.received.contains { $0.name == "_hidC" } }
         setup.tv.update { $0.replies["FetchAttentionState"] = ["state": 3] }

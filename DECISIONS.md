@@ -4419,6 +4419,10 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     keyboard: close it there." in the window's and the strip's problem
     line (`RemoteStrip.textNotConfirmed`), until the TV confirms a text or
     the text ends. A kind that never says (every other one) shows nothing.
+    A confirmed letter takes the line away even when earlier ones were
+    lost: the Mac's field may then show more than the TV's. When the TV
+    named no field on this connection the window shows the general
+    "didn't confirm" line instead, with no word of the phone.
     *Cost:* a Google TV app whose field never reports its text would show
     the line the whole time the person types there; none was met.
     *Cost:* a field that shows dots, cuts or changes its text reads as
@@ -5023,7 +5027,10 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     26.6.1) that had just been turned off dropped the first Wake and came
     on at the second (2026-12-28, by hand; that it was still going to
     sleep is a reading, not proven, and four is a guess). Not once it said
-    on, and not a TV that doesn't say.
+    on, and not a TV that doesn't say. Only in the first half of the wait,
+    and a wake the TV leaves unanswered is the last one: an Apple TV or an
+    ADB TV keeps Beaver waiting 10 s for such an answer, and the call must
+    still end by its 30 s.
   - **No way to turn it on is an error that says what to do:** no MAC yet
     (Beaver learns it the next time it reaches the TV while it is on:
     turn it on by its remote once), or the TV isn't on this Mac's

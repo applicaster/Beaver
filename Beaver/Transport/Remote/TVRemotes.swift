@@ -585,10 +585,17 @@ public actor TVRemotes {
                         return result
                     case false:
                         // It answers and is off: its wake reaches it, and does nothing to a TV that came on meanwhile.
-                        // One that fails is no news.
-                        if wakes > 0 {
+                        // One that fails is no news, and the last: a TV that leaves it unanswered costs that wait once.
+                        // In the first half only, so that the wait ends when it says.
+                        if wakes > 0, start.duration(to: .now) < powerOnTiming.wait / 2 {
                             wakes -= 1
-                            if (try? await remote.wake()) == true { result.command = true }
+                            do {
+                                if try await remote.wake() { result.command = true }
+                            } catch TVRemoteError.unconfirmed {
+                                (result.command, wakes) = (true, 0)
+                            } catch {
+                                wakes = 0
+                            }
                         }
                     case nil: return result
                     }

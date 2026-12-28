@@ -361,6 +361,8 @@ final class RemoteStripModel {
         case .text(let wanted):
             guard let edit = RemoteStrip.typing(from: onTV, to: wanted) else {
                 queue.removeFirst()
+                // The field is empty again: a letter that was on its way when it was cleared has nothing left to doubt.
+                if wanted.isEmpty, unsure == RemoteStrip.textNotConfirmed { unsure = nil; problem = nil }
                 // What the TV refused was erased again.
                 if kept { (kept, problem) = (false, unsure) }
                 return next()

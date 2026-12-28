@@ -688,7 +688,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      launches work, its text goes nowhere, and `foreground` (also a
      launch's `confirmed`) is stale. Calling again or pairing again doesn't
      help: ask the user to close the app on the phone, then type again.
-     The TV Remote window shows the same in its message line. `replace`
+     The TV Remote window says in its message line when the TV didn't
+     confirm a text. `replace`
      clears from the end of the field: where the app keeps the cursor
      elsewhere (the Play Store's search after LEFT), what is right of it
      stays. If the TV hasn't named

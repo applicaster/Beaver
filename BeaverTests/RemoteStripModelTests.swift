@@ -614,6 +614,12 @@ struct RemoteStripModelTests {
         try await idle(model)
         #expect(model.problem == nil, "the text ended")
         #expect(a.log.texts == ["+a", "+b", "+c", "-1", "+c", "+d"], "\(a.log.texts)")
+
+        // Cleared while its letter is on its way: the answer comes to an empty field.
+        model.type("x")
+        model.type("")
+        try await idle(model)
+        #expect(model.problem == nil && a.log.texts.suffix(2) == ["+x", "-1"], "\(model.problem ?? "") \(a.log.texts)")
     }
 
     @Test("The volume doesn't end the text")
