@@ -544,6 +544,88 @@ struct PowerOnTests {
         #expect(await check.value == .on)
     }
 
+    // MARK: - The list's question (D113)
+
+    /// A network that holds 192.168.1.x; nothing is ever sent there.
+    private static let home = LocalNetwork(mac: { _ in nil }, wakeTargets: { $0.hasPrefix("192.168.1.") ? [("127.0.0.1", 9)] : [] })
+
+    @Test("The list: a TV that isn't paired as its kind, or is in none of this Mac's subnets, is sent nothing; a host name and a simulator are asked")
+    func listedWithoutAsking() async {
+        let keys = MemoryRemoteKeyStore(), log = FakeRemoteDriver.Log()
+        let remotes = TVRemotes(keys: keys, drivers: ["fake", "other"].map { FakeRemoteDriver.driver(id: $0, log: log) }, network: Self.home)
+        #expect(await remotes.listed("192.168.1.68", driver: "fake") == .notPaired)
+        for host in ["192.168.1.68", "10.0.0.7", "tv.local", "11111111-2222-3333-4444-555555555555"] {
+            keys.save(RemoteCredential(driver: "fake", clientKey: "K"), for: RemoteHost.normalize(host)!)
+        }
+        #expect(await remotes.listed("192.168.1.68", driver: "other") == .notPaired)
+        #expect(await remotes.listed("10.0.0.7", driver: "fake") == .otherNetwork)
+        #expect(log.calls.isEmpty)
+        for host in ["192.168.1.68", "tv.local", "11111111-2222-3333-4444-555555555555"] {
+            #expect(await remotes.listed(host, driver: "fake") == .asked(.on), "\(host)")
+        }
+    }
+
+    @Test("The list keeps nothing: a connection made to ask is closed, one in use closes when it was due to")
+    func listedKeepsNothing() async throws {
+        let log = FakeRemoteDriver.Log(), remotes = Self.fake(log)
+        for _ in 0..<2 { #expect(await remotes.power(of: Self.host, driver: "fake", keeps: false) == .on) }
+        #expect(log.calls == ["make", "hold", "is it on", "disconnect", "make", "hold", "is it on", "disconnect"])
+        #expect(await remotes.idleAt.isEmpty)
+
+        try await remotes.withRemote(Self.host) { try await $0.press(.ok) }
+        let due = try #require(await remotes.idleAt[Self.host]), made = log.calls.filter { $0 == "make" }.count
+        #expect(await remotes.power(of: Self.host, driver: "fake", keeps: false) == .on)
+        #expect(await remotes.idleAt[Self.host] == due)
+        // The chosen TV's own question is a use of it, as it was.
+        #expect(await remotes.power(of: Self.host, driver: "fake") == .on)
+        #expect(try #require(await remotes.idleAt[Self.host]) > due)
+        #expect(log.calls.filter { $0 == "make" }.count == made && log.calls.last == "is it on", "another connection, or this one closed")
+    }
+
+    @Test("The list skips a TV a call holds, and the call goes on; a use that waited for the list's question counts from its own end")
+    func listedWhileHeld() async throws {
+        let log = FakeRemoteDriver.Log()
+        let remotes = Self.fake(log, network: LocalNetwork(mac: { _ in nil }, wakeTargets: { _ in [("127.0.0.1", 9)] }))
+        log.update { $0.pressDelay = .milliseconds(300) }
+        let press = Task { try await remotes.withRemote(Self.host) { try await $0.press(.ok) } }
+        try await until("the key's hold") { log.calls.contains("hold") }
+        #expect(await remotes.listed(Self.host, driver: "fake") == .asked(nil))
+        try await press.value
+        #expect(log.calls == ["make", "hold", "press OK"])
+
+        await remotes.cancelPairing(Self.host)   // lets go of the TV
+        log.update { $0.askDelay = .milliseconds(300); $0.pressDelay = .zero }
+        let asked = Task { await remotes.listed(Self.host, driver: "fake") }
+        try await until("the question") { log.calls.contains("is it on") }
+        let start = ContinuousClock.now
+        try await remotes.withRemote(Self.host, wait: false) { try await $0.press(.up) }
+        #expect(await asked.value == .asked(.on) && log.calls.last == "press UP")
+        #expect(try #require(await remotes.idleAt[Self.host]) > start.advanced(by: TVRemotes.idleTimeout))
+    }
+
+    @Test("The list's words: what the TV said within the last minute, and nothing it didn't say")
+    func listWords() {
+        let start = ContinuousClock.now
+        func at(_ seconds: Int) -> ContinuousClock.Instant { start.advanced(by: .seconds(seconds)) }
+        func word(_ answers: TVRemotes.TVListed..., after last: RemoteStrip.ListEntry? = nil) -> String? {
+            RemoteStrip.listWord(answers.reduce(last) { RemoteStrip.listEntry($0, after: $1, at: start) }, at: start)
+        }
+        #expect(word(.notPaired) == "Not paired" && word(.otherNetwork) == "Other network")
+        #expect(word(.asked(.on)) == "On" && word(.asked(.off)) == "Off" && word(.asked(.noAnswer)) == "No answer")
+        #expect(word(.asked(.answers)) == "On" && word(.asked(.unknown)) == nil && word(.asked(nil)) == nil)
+        #expect(word(.asked(.off), .asked(.answers)) == "Off" && word(.asked(.on), .asked(.unknown)) == nil)
+        #expect(word(.notPaired, .asked(.answers)) == "On")
+
+        let off = RemoteStrip.listEntry(nil, after: .asked(.off), at: start)
+        #expect(RemoteStrip.listWord(off, at: at(60)) == "Off" && RemoteStrip.listWord(off, at: at(61)) == nil)
+        #expect(RemoteStrip.listEntry(off, after: .asked(nil), at: at(30)) == off, "skipped: it goes on ageing")
+        #expect(RemoteStrip.listEntry(off, after: .asked(.unknown), at: at(30)) == off, "nothing learned: it goes on ageing")
+        let still = RemoteStrip.listEntry(off, after: .asked(.answers), at: at(30))
+        #expect(RemoteStrip.listWord(still, at: at(90)) == "Off")
+        #expect(RemoteStrip.listWord(RemoteStrip.listEntry(off, after: .asked(.answers), at: at(61)), at: at(61)) == "On", "too old to overrule it")
+        #expect(RemoteStrip.listCheck == .seconds(30) && RemoteStrip.listFresh == .seconds(60))
+    }
+
     // MARK: - What the window shows
 
     @Test("The indicator: the TV's word, no answer, nothing for an unknown; neither that nor a port that answers overrules Off, and a busy TV changes nothing")
@@ -757,6 +839,9 @@ struct PowerOnTests {
 
         let status = try await f.call("remote_status")
         #expect(status["structuredContent"]?["power"] == "on" && status["structuredContent"]?["canTurnOn"] == true, "\(status.text)")
+        let all = try await Self.call(f.server, "remote_status")
+        #expect(all["structuredContent"]?["tvs"]?.array?.first?["power"] == "on")
+        #expect(SamsungToolsFixture.text(all).contains("answers, paired, on."), "\(all.text)")
         let already = try await f.call("remote_power", ["action": "on"])
         #expect(already["structuredContent"] == ["action": "on", "host": "127.0.0.1", "outcome": "alreadyOn", "sent": []], "\(already.text)")
         #expect(SamsungToolsFixture.text(already).contains("is on already, so nothing was sent"))
@@ -780,7 +865,7 @@ struct PowerOnTests {
         #expect(said.contains("“Power On with Mobile”") && said.contains("same network") && said.contains("remote_status"), "\(said)")
 
         let list = try await Self.call(f.server, "remote_status"), row = list["structuredContent"]?["tvs"]?.array?.first
-        #expect(row?["canTurnOn"] == true && row?["power"] == nil, "\(list.text)")
+        #expect(row?["canTurnOn"] == true && row?["power"] == "off", "\(list.text)")
         let activity = try await f.store.agentActivity()
         #expect(!activity.isEmpty)
         for text in [status, already, on, late, list].map(\.text) + [off, String(describing: activity)] {

@@ -903,7 +903,7 @@ struct GoogleTVRemoteTests {
         #expect(again["structuredContent"]?["outcome"] == "alreadyPaired" && again["structuredContent"]?["replaced"] == nil)
     }
 
-    @Test("The window's quiet power check as one kind leaves a pairing as the other kind waiting for its code")
+    @Test("The window's quiet power checks as one kind leave a pairing as the other kind waiting for its code")
     func quietCheckKeepsPairing() async throws {
         let setup = try await GoogleTVSetup.start(paired: false)
         let adb = try await FakeADB.start()
@@ -911,6 +911,9 @@ struct GoogleTVRemoteTests {
         let remotes = setup.remotes(with: [.androidTV(port: adb.port)])
         _ = try await remotes.pair(Self.host, driver: "googletv", code: nil, timeout: .seconds(10))
         #expect(await remotes.power(of: Self.host, driver: "androidtv") == .unknown)
+        // And the list's (D113), whichever kind the TV is saved as.
+        for kind in ["androidtv", "googletv"] { #expect(await remotes.listed(Self.host, driver: kind) == .notPaired) }
+        #expect(await remotes.power(of: Self.host, driver: "androidtv", keeps: false) == .unknown)
         _ = try await remotes.pair(Self.host, driver: "googletv", code: setup.tv.code, timeout: .seconds(10))
         #expect(setup.keys.load(Self.host)?.driver == "googletv")
     }

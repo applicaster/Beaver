@@ -41,7 +41,7 @@ enum RemoteTools {
     static let status: MCPTool = MCPTool(
         name: "remote_status",
         title: "TV remote status",
-        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, whether it says it is on, what the remote can do and its key names; canTurnOn says whether remote_power can turn it on; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names and models. It never asks the TV to pair: remote_pair does, once per TV.",
+        description: "Use to see whether a TV can be driven like its remote (\(kinds)): whether it answers and is paired, and once paired its model, OS version, foreground app, whether it says it is on, what the remote can do and its key names; canTurnOn says whether remote_power can turn it on; apps: true adds the installed apps' ids. Without host or deviceId it lists every candidate: connected TV apps of those kinds and the TVs on Beaver's list (saved or paired), with their names, models and whether each says it is on. It never asks the TV to pair: remote_pair does, once per TV.",
         kind: .read,
         inputSchema: ToolSchema.object([
             "apps": ToolSchema.boolean("Also list the installed apps (id, title), e.g. for remote_app's appId. Default false."),
@@ -182,19 +182,24 @@ enum RemoteTools {
             rows.append(Row(host: tv.host, driver: try await ctx.remotes.driver(for: tv.host, platform: nil, explicit: nil), tv: tv))
         }
         // An app whose address is this Mac's has no TV: not probed.
-        let probed = await withTaskGroup(of: (String, RemoteDriver?, Bool, String?).self) { group in
+        let probed = await withTaskGroup(of: (String, RemoteDriver?, Bool, String?, TVPower?).self) { group in
             for row in rows {
                 guard let host = row.host, row.session == nil || !RemoteHost.isThisMac(host) else { continue }
                 group.addTask {
                     // Here and not above: where a platform has two kinds of remote, it may take a probe.
                     var driver = row.driver
                     if let session = row.session { driver = await ctx.remotes.driver(forSession: session.platform, at: host) }
-                    return (host, driver, await ctx.remotes.isPaired(host, driver: driver?.id),
-                            await ctx.remotes.unreachableReason(host, driver: driver?.id))
+                    let paired = await ctx.remotes.isPaired(host, driver: driver?.id)
+                    let problem = await ctx.remotes.unreachableReason(host, driver: driver?.id)
+                    var power: TVPower?
+                    if paired, problem == nil, let driver { power = await ctx.remotes.power(of: host, driver: driver.id, keeps: false) }
+                    return (host, driver, paired, problem, power)
                 }
             }
-            var found: [String: (driver: RemoteDriver?, paired: Bool, problem: String?)] = [:]
-            for await (host, driver, paired, problem) in group { found[host] = (driver, paired, problem) }
+            var found: [String: (driver: RemoteDriver?, paired: Bool, problem: String?, power: String?)] = [:]
+            for await (host, driver, paired, problem, power) in group {
+                found[host] = (driver, paired, problem, power == .on ? "on" : power == .off ? "off" : nil)
+            }
             return found
         }
         guard !rows.isEmpty else {
@@ -231,7 +236,7 @@ enum RemoteTools {
                 others.append("\(host)\(device): " + (simulator ? note : "runs on this Mac, no TV remote"))
                 continue
             }
-            o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil)
+            o["paired"] = .bool(state.paired); o["reachable"] = .bool(state.problem == nil); o["power"] = .string(state.power ?? "unknown")
             o["canTurnOn"] = .bool(await ctx.remotes.canTurnOn(host, driver: state.driver?.id, answering: state.problem == nil))
             if let problem = state.problem {
                 o["problem"] = .string(problem)
@@ -239,7 +244,7 @@ enum RemoteTools {
             }
             json.append(.object(o))
             tvs.append((row.tv.flatMap { $0.name == nil && $0.model == nil ? nil : described($0) } ?? host) + "\(device): " + (state.problem.map { "doesn't answer (\($0))" } ?? "answers") + ", "
-                + (state.paired ? "paired" : "not paired"))
+                + (state.paired ? "paired" : "not paired") + (state.power.map { ", \($0)" } ?? ""))
             if state.problem == nil { next.append(state.paired ? example("remote_status", host) : example("remote_pair", host)) }
         }
         // apps lists one TV's: say which.

@@ -4,10 +4,11 @@
 //
 //  D105: the TV Remote window. A list of TVs, the selected one's remote,
 //  and nothing about sessions: it works with no app connected. While it
-//  shows, it asks the selected TV now and then whether it is on, in a way
-//  nobody at the TV sees (D111). Nothing else reaches a TV without the
-//  person's click, but for one probe (never a prompt) of a connected
-//  Android TV app's TV that isn't on the list: which kind it is (D107).
+//  shows, it asks the TVs now and then whether they are on, in a way
+//  nobody at a TV sees (the selected one D111, the list D113). Nothing
+//  else reaches a TV without the person's click, but for one probe (never
+//  a prompt) of a connected Android TV app's TV that isn't on the list:
+//  which kind it is (D107).
 //
 
 import AppKit
@@ -36,10 +37,15 @@ struct RemoteWindowView: View {
     @State private var showsKeyList = false
     @State private var isVisible = false
     @State private var isKey = false
+    /// What the list says of the TVs that aren't chosen (D113), by `key(_:_:)`.
+    @State private var listed: [String: RemoteStrip.ListEntry] = [:]
+    /// Goes up when the window becomes the key one: the list is asked anew.
+    @State private var timesKey = 0
 
     private var tv: SavedTV? { tvs?.first { $0.host == selected } }
     /// Changes when the window drives another TV, or the same address as another kind of TV.
-    private var shownKey: String? { tv.map { "\($0.driver) \($0.host)" } }
+    private var shownKey: String? { tv.map { Self.key($0.driver, $0.host) } }
+    private static func key(_ driver: String, _ host: String) -> String { "\(driver) \(host)" }
     /// `model` once it is the selected TV's.
     private var current: RemoteStripModel? {
         model.flatMap { $0.host == tv?.host && $0.driver.id == tv?.driver && $0.state != nil ? $0 : nil }
@@ -48,6 +54,10 @@ struct RemoteWindowView: View {
     private var asksPower: String? {
         guard isVisible, let current, let shownKey else { return nil }
         return "\(shownKey) \(current.powerAsks)"
+    }
+    /// Changes when the list should be asked anew, or no longer (nil).
+    private var asksList: [String]? {
+        isVisible ? ["\(timesKey)"] + (tvs ?? []).map { Self.key($0.driver, $0.host) }.sorted() : nil
     }
 
     var body: some View {
@@ -106,6 +116,10 @@ struct RemoteWindowView: View {
             for await change in changes { if case .sessionUpdated = change { await loadConnected() } }
         }
         .task(id: shownKey) {
+            // The one chosen until now goes on in the list with what its indicator said.
+            if let model, let power = model.power {
+                listed[Self.key(model.driver.id, model.host)] = .init(state: .power(power), at: .now)
+            }
             model?.stop()
             model = nil
             problem = nil
@@ -116,6 +130,8 @@ struct RemoteWindowView: View {
             await m.watch()
         }
         .task(id: asksPower) { if asksPower != nil { await current?.followPower() } }
+        .onChange(of: isKey) { if isKey { timesKey += 1 } }
+        .task(id: asksList) { if asksList != nil { await followList() } }
         .onDisappear { model?.stop() }
         .sheet(item: $editing) { edit in RemoteTVSheet(edit: edit) { selected = $0.host } }
         .confirmationDialog("Forget \(forgetting?.title ?? "this TV")?", isPresented: .init(
@@ -125,10 +141,12 @@ struct RemoteWindowView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        // Read here, not in the menu's content: a menu opened once wouldn't hear of a state that changed since.
+        let rows = (tvs ?? []).map { (tv: $0, title: listTitle($0)) }
+        return HStack(spacing: 8) {
             Menu {
-                ForEach(tvs ?? []) { item in
-                    Toggle(item.title, isOn: .init(get: { item.host == selected }, set: { _ in selected = item.host }))
+                ForEach(rows, id: \.tv.id) { row in
+                    Toggle(row.title, isOn: .init(get: { row.tv.host == selected }, set: { _ in selected = row.tv.host }))
                 }
                 if !connected.isEmpty {
                     Section("Connected now") {
@@ -171,6 +189,32 @@ struct RemoteWindowView: View {
             Toggle(isOn: $onTop) { Image(systemName: onTop ? "pin.fill" : "pin") }
                 .toggleStyle(.button)
                 .help("Keep this window above other windows").accessibilityLabel("Keep on top")
+        }
+    }
+
+    /// "Living Room · On". The chosen TV's row says what its indicator says.
+    private func listTitle(_ tv: SavedTV) -> String {
+        let word = tv.host == selected ? current?.power?.rawValue
+            : RemoteStrip.listWord(listed[Self.key(tv.driver, tv.host)], at: .now)
+        return [tv.title, word].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Asks the TVs that aren't chosen, all at once, now and then until cancelled.
+    private func followList() async {
+        while !Task.isCancelled {
+            // A row of a TV that wasn't heard goes by itself.
+            listed = listed.filter { RemoteStrip.listWord($0.value, at: .now) != nil }
+            await withTaskGroup(of: (String, TVRemotes.TVListed).self) { group in
+                for tv in tvs ?? [] where tv.host != selected {
+                    let key = Self.key(tv.driver, tv.host)
+                    group.addTask { [remotes = env.remotes] in (key, await remotes.listed(tv.host, driver: tv.driver)) }
+                }
+                // Each as it comes: an address where nothing answers holds up no other. A cancelled question tells nothing.
+                for await (key, answer) in group where !Task.isCancelled {
+                    listed[key] = RemoteStrip.listEntry(listed[key], after: answer, at: .now)
+                }
+            }
+            try? await Task.sleep(for: RemoteStrip.listCheck)
         }
     }
 

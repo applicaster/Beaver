@@ -5056,7 +5056,8 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     connection is gone after Beaver's own power off, and the TV it just
     turned off stays Off until something is learned.
   - **The indicator asks only the selected TV, and only in a way that
-    shows nothing on it, wakes nothing and pairs nothing:**
+    shows nothing on it, wakes nothing and pairs nothing** (the list of
+    TVs has a question of its own, D113)**:**
     - *Samsung,* paired or not: its description over REST.
     - *Google TV, Apple TV,* paired: the paired connection a key press
       would make. A TV that forgot Beaver refuses it; neither asks to
@@ -5097,7 +5098,7 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     (`on`, `off` or `unknown`): the TV's own word where it is paired and
     reached, else what the quiet check tells, so a Samsung in standby
     reads `off` though its remote can't be reached. The list of TVs has
-    `canTurnOn` and no `power`.
+    `canTurnOn`, and `power` since D113.
   - **An Apple TV may take its TV with it.** Over HDMI-CEC its sleep can
     put the TV it is plugged into in standby and its waking can turn
     that TV on, as seen below. The question before a power off and
@@ -5202,4 +5203,64 @@ to an Apple TV and an Android TV comes from protocol knowledge.
 - **Alternatives:** a label "Keys go to the TV" (one more line in a
   small window); nothing, as before (an arrow meant for the Log feed
   moves the TV's focus, and nothing on the Mac shows why).
+
+## D113. The TV list says which TVs are on
+
+**Status:** Accepted (2026-12-28). Adds to D105 and D111. Checked against
+the fake TVs only.
+
+- **Decision:** in the TV Remote window's list each TV's name is followed
+  by its state: `Living Room · On`, `Off`, `No answer`, `Not paired`,
+  `Other network`, or nothing when nothing is known. `remote_status()`
+  without a host has `power` for each TV.
+- **Why:** to find the TV that is on, a person had to choose one after
+  another and wait for the indicator. With several TVs in an office, that
+  is the first thing to know.
+- **How:**
+  - **What is asked:** `TVRemotes.listed`, the quiet question of D111:
+    nothing shows on the TV, wakes or pairs. All TVs at once, so an
+    address where nothing answers holds up no other, every 30 s and only
+    while the window can be seen; at once when the window becomes the key
+    one or a TV is added. The chosen TV isn't asked by the list: its row
+    says what the indicator says, which asks every 10 s. A TV that was
+    the chosen one goes on with what its indicator said last.
+  - **Nothing is kept.** A connection made only to ask is closed right
+    after. One Beaver has already is asked over, and that is no use of
+    it: it still closes 5 minutes after the last real one. A TV held by
+    a call is skipped, and one where another kind's remote is kept (a
+    pairing waiting for its code) isn't asked.
+  - **What each kind can say.** *Samsung:* On or Off, from its
+    description. *Google TV, Apple TV:* On or Off, over the paired
+    connection. *LG:* with no connection only whether its port answers,
+    which reads On: registering could bring up the pairing prompt of a TV
+    that forgot Beaver. *Android TV over ADB:* nothing, unless Beaver is
+    connected to it (D104: no bare connect to 5555).
+  - **"Not paired" and "Other network" send nothing.** The second is an
+    IPv4 address in none of this Mac's subnets. A TV saved by host name
+    is asked, since a name doesn't say where it is.
+  - **A state older than a minute isn't shown.** A question that taught
+    nothing (the TV was held, or can't be asked now) doesn't renew an old
+    answer.
+  - **A word, not a dot:** a menu's row can't be relied on to draw one,
+    a word doesn't rest on color, and VoiceOver reads it with the name.
+  - **The tool** asks the same way, only a paired TV whose probe answered:
+    `on`, `off`, else `unknown` (an LG with no connection, a TV that
+    doesn't answer).
+- **Limits:**
+  - A TV reached over a VPN or a router reads Other network though its
+    keys may work; choose it and the indicator asks it.
+  - An LG in a standby that keeps the network up (Quick Start+) reads On.
+  - One TV that takes long to answer delays the next round for all, by a
+    few seconds.
+- **Only a TV can tell:** that being connected to for a moment every 30 s
+  shows nothing on a Google TV or an Apple TV. A Google TV that puts "Use
+  keyboard on mobile device screen" at a text field while a remote is
+  connected (D107) may flash it. And only a hand at the window can tell
+  that the list opens with the latest states, and that an open one stays
+  open when a state in it changes.
+- **Alternatives:** a second connection beside one Beaver keeps (could
+  end a pairing that waits for its code); a list of our own with colored
+  dots (keyboard, VoiceOver and looks of a menu to build again, for a
+  dot); asking unpaired TVs too (only a Samsung answers without a
+  pairing, and a TV that isn't paired can't be driven whatever it says).
 

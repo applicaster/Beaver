@@ -45,6 +45,13 @@ public actor TVRemotes {
         public var packets = false, command = false
     }
 
+    /// What the window's list says of a TV that nobody chose (D113).
+    public enum TVListed: Sendable, Equatable {
+        case notPaired, otherNetwork
+        /// Nil: another call holds the TV, so it was skipped this time.
+        case asked(TVPower?)
+    }
+
     /// How a power on waits: tests shorten it.
     struct PowerOnTiming: Sendable {
         // ponytail: a guess; a TV that still says it is on this long after it was told to turn off reads as on.
@@ -91,6 +98,8 @@ public actor TVRemotes {
     private var queued: [String: [(id: Int, handOver: CheckedContinuation<Bool, Never>)]] = [:]
     private var lastWaiter = 0
     private var idleClose: [String: Task<Void, Never>] = [:]
+    /// By host, when `idleClose` is due: a question that is no use of the TV leaves it as it was (D113).
+    private(set) var idleAt: [String: ContinuousClock.Instant] = [:]
     /// The TVs a person or an agent saved (D105). `tvs()` adds the paired ones without a record.
     private var saved: [SavedTV]
     private let storage: SavedTV.Storage
@@ -634,21 +643,33 @@ public actor TVRemotes {
 
     /// Whether the TV is on, for the window to show: asked quietly (`RemoteConnection.quietPower`), and never waiting for a
     /// TV another call holds: nil then. It counts as a use of a kept connection, so one stays open while this is asked.
-    public func power(of host: String, driver id: String) async -> TVPower? {
+    /// `keeps` false (D113): it doesn't count, and a connection made only to ask is closed right after.
+    public func power(of host: String, driver id: String, keeps: Bool = true) async -> TVPower? {
         guard let host = RemoteHost.normalize(host), let driver = drivers.first(where: { $0.id == id }) else { return .unknown }
-        return try? await holding(host, wait: false) {
+        return try? await holding(host, wait: false, keeps: keeps) {
             // Another kind's remote is kept there (a pairing waiting for its code, a connection in use): asking as this
             // kind would end it.
             if let kept = remotes[host], kept.driver != driver.id { return .unknown }
             checking.insert(host)
             defer { checking.remove(host) }
-            let remote = await remote(for: host, driver)
+            let once = keeps || remotes[host] != nil ? nil : driver.make(host, view(of: driver), timing)
+            let remote = if let once { once } else { await remote(for: host, driver) }
             await remote.beginHold()
             let power = await remote.quietPower(by: .now.advanced(by: timing.probe))
+            await once?.disconnect()
             // Not on `.answers`: a port that takes a connection isn't known to be the TV's.
             if power == .on || power == .off { learnMAC(host) }
             return power
         }
+    }
+
+    /// What the window's list says of the TV (D113): asked as quietly as `power(of:)`, and nothing of it is kept. One that
+    /// isn't paired as that kind, or is in none of this Mac's subnets, is sent nothing.
+    public func listed(_ host: String, driver id: String) async -> TVListed {
+        guard let host = RemoteHost.normalize(host), isPaired(host, driver: id) else { return .notPaired }
+        // A TV saved by its host name is asked: only an address says which network it is on.
+        if RemoteHost.simulatorUDID(host) == nil, LocalNetwork.ipv4(host) != nil, network.wakeTargets(host).isEmpty { return .otherNetwork }
+        return .asked(await power(of: host, driver: id, keeps: false))
     }
 
     private func rememberToldOff(_ host: String) { toldOff[host] = .now }
@@ -754,8 +775,9 @@ public actor TVRemotes {
     /// Runs `body` holding the TV. A TV another sequence holds is waited for
     /// at most `limit` (`busyWait` by default), then `.busy`. A caller
     /// cancelled while it waits leaves the queue at once; one cancelled as
-    /// it gets the TV passes it on. Neither runs its body.
-    private func holding<T: Sendable>(_ host: String, wait: Bool, limit: Duration? = nil,
+    /// it gets the TV passes it on. Neither runs its body. `keeps` false: it is no use of the TV, whose connection closes
+    /// when it was due to.
+    private func holding<T: Sendable>(_ host: String, wait: Bool, limit: Duration? = nil, keeps: Bool = true,
                                       _ body: () async throws -> T) async throws -> T {
         if busy.contains(host) {
             guard wait || checking.contains(host) else { throw TVRemoteError.busy(host: host) }
@@ -780,7 +802,7 @@ public actor TVRemotes {
         } else {
             busy.insert(host)
         }
-        defer { release(host) }
+        defer { release(host, keeps: keeps) }
         // Before the cancellation check: `release` runs even if it throws, and replaces the timer without cancelling it.
         idleClose[host]?.cancel()
         try Task.checkCancellation()
@@ -794,7 +816,8 @@ public actor TVRemotes {
         waiter.handOver.resume(returning: false)
     }
 
-    private func release(_ host: String) {
+    private func release(_ host: String, keeps: Bool) {
+        if keeps { idleAt[host] = .now.advanced(by: Self.idleTimeout) }
         if let next = queued[host]?.first {
             queued[host]?.removeFirst()
             next.handOver.resume(returning: true)
@@ -802,8 +825,9 @@ public actor TVRemotes {
         }
         busy.remove(host)
         queued[host] = nil
+        guard let due = idleAt[host] else { return }
         idleClose[host] = Task { [weak self] in
-            try? await Task.sleep(for: Self.idleTimeout)
+            try? await Task.sleep(until: due)
             guard !Task.isCancelled else { return }
             await self?.closeIdle(host)
         }
@@ -811,8 +835,9 @@ public actor TVRemotes {
 
     /// An idle remote lets go of the TV; the next call connects again.
     private func closeIdle(_ host: String) async {
-        guard !busy.contains(host), let kept = remotes.removeValue(forKey: host) else { return }
-        idleClose[host] = nil
+        guard !busy.contains(host) else { return }
+        (idleClose[host], idleAt[host]) = (nil, nil)
+        guard let kept = remotes.removeValue(forKey: host) else { return }
         await kept.remote.disconnect()
     }
 }

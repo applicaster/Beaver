@@ -59,6 +59,42 @@ public enum RemoteStrip {
     /// How long a TV gets to say that it is off, once it was told to turn off.
     public static let powerOffSettles = Duration.seconds(3)
 
+    /// How often the window's list asks the TVs that aren't chosen (D113), and how long what they said is shown.
+    public static let listCheck = Duration.seconds(30), listFresh = Duration.seconds(60)
+
+    /// What the list knows of a TV, and since when.
+    public struct ListEntry: Equatable, Sendable {
+        enum State: Equatable, Sendable { case notPaired, otherNetwork, power(Power?) }
+        let state: State
+        let at: ContinuousClock.Instant
+
+        func isFresh(at now: ContinuousClock.Instant) -> Bool { at.duration(to: now) <= listFresh }
+    }
+
+    /// The TV's next entry. One that taught nothing (the TV was held, or can't be asked now) doesn't make an old answer new.
+    public static func listEntry(_ last: ListEntry?, after listed: TVRemotes.TVListed, at now: ContinuousClock.Instant) -> ListEntry? {
+        switch listed {
+        case .notPaired: return ListEntry(state: .notPaired, at: now)
+        case .otherNetwork: return ListEntry(state: .otherNetwork, at: now)
+        case .asked(nil): return last
+        case .asked(let answer):
+            var shown: Power?
+            if let last, last.isFresh(at: now), case .power(let power) = last.state { shown = power }
+            let next = power(shown, after: answer)
+            return ListEntry(state: .power(next), at: answer == .unknown && next != nil ? last?.at ?? now : now)
+        }
+    }
+
+    /// What the list says after the TV's name; nil: nothing.
+    public static func listWord(_ entry: ListEntry?, at now: ContinuousClock.Instant) -> String? {
+        guard let entry, entry.isFresh(at: now) else { return nil }
+        switch entry.state {
+        case .notPaired: return "Not paired"
+        case .otherNetwork: return "Other network"
+        case .power(let power): return power?.rawValue
+        }
+    }
+
     /// The window's one power button: its title follows the TV's state, and a click does what the title said.
     public struct PowerButton: Equatable, Sendable {
         /// `off` asks the person first.

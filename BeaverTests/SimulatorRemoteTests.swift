@@ -382,9 +382,11 @@ struct SimulatorRemoteTests {
             #expect(Self.text(result).contains("runs on this Mac, and Beaver can't tell in which simulator"), "\(tool): \(Self.text(result))")
             #expect(Self.text(result).contains("\(tool)(host: \"<the simulator's UDID>\""), "\(tool)")
         }
+        #expect(tv.connectionCount == 0)
+        // The list asks the paired simulator itself whether it is on (D113), and nothing more.
         let listed = try await f.call("remote_status")
         #expect(Self.text(listed).contains("127.0.0.1 — ") && Self.text(listed).contains("pass the simulator's UDID as host"), "\(Self.text(listed))")
-        #expect(tv.connectionCount == 0)
+        #expect(!tv.received.contains { ["_hidC", "_launchApp"].contains($0.name) })
     }
 
     @Test("A simulator that isn't booted: remote_status says so and how to boot it, with no word about the network; another driver for a UDID is refused")

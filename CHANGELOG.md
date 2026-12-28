@@ -46,6 +46,12 @@ does the same for a manual release.
   **Off** or **No answer** beside its address, kept up to date while the
   window can be seen. Asking doesn't wake the TV and never makes it prompt;
   a Google TV keeps Beaver's connection while the window shows it.
+- **The list of TVs says which ones are on.** In the TV Remote window each
+  name is followed by **On**, **Off**, **No answer**, **Not paired** or
+  **Other network**, or by nothing when Beaver can't tell. It is asked
+  every 30 s while the window can be seen, and shows nothing on the TVs.
+  An LG TV Beaver isn't connected to reads On as soon as it answers.
+  Agents get `power` for each TV from `remote_status` without a host.
 - **A line around the TV Remote window** shows when the Mac's keys go to
   the TV.
 - **Hold a key of the TV remote.** Keep the mouse button down on a key for
