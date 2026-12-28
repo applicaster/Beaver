@@ -231,18 +231,22 @@ actor GoogleTVRemote: RemoteConnection {
 
     private func watch(_ session: GoogleTVSession, for appId: String, inFront before: String?) async throws -> LaunchSeen {
         let package = AndroidRemote.isAppId(appId), end = ContinuousClock.now.advanced(by: setup.launchWatch)
-        while true {
+        func seen(_ app: String?) -> LaunchSeen {
             // With no app named before, one named now may be the one that was there all along.
-            let app = await session.app, changed = before != nil && app != before, confirmed = package ? app == appId : changed
+            let changed = before != nil && app != before
+            return LaunchSeen(confirmed: package ? app == appId : changed, foreground: app, changed: changed, hint: package
+                ? "The Play Store no longer opens many apps by package name. Launch a link the app handles instead (for a Zapp "
+                    + "app its own scheme: scheme_build makes one), or pair the TV as Android TV, whose launch by package works: on "
+                    + "the TV turn on Developer options → Network debugging, then remote_pair(driver: \"\(AndroidRemote.id)\")"
+                : "Maybe no app on the TV handles this link, or the app in front took it")
+        }
+        while true {
+            let now = seen(await session.app)
             // A call cancelled meanwhile only waits less: the launch is out.
-            if confirmed || .now >= end || Task.isCancelled {
-                return LaunchSeen(confirmed: confirmed, foreground: app, changed: changed, hint: package
-                    ? "The Play Store no longer opens many apps by package name. Launch a link the app handles instead (for a Zapp "
-                        + "app its own scheme: scheme_build makes one), or pair the TV as Android TV, whose launch by package works: on "
-                        + "the TV turn on Developer options → Network debugging, then remote_pair(driver: \"\(AndroidRemote.id)\")"
-                    : "Maybe no app on the TV handles this link, or the app in front took it")
-            }
-            guard await session.isOpen else { throw GoogleTVLink.Failure.closed }
+            if now.confirmed || .now >= end || Task.isCancelled { return now }
+            // The TV hung up, as a SHIELD seems to on a launch by package it can't make (D107): a new connection is told
+            // which app is in front, and that is the answer. No new connection: the launch stays unconfirmed.
+            guard await session.isOpen else { return seen(try await foregroundApp()) }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

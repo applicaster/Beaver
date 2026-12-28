@@ -631,10 +631,13 @@ struct GoogleTVRemoteTests {
 
         let remote = setup.remote(settle: .milliseconds(200), launchWatch: .seconds(60))
         let links = setup.tv.seen.links.count
-        let launching = Task { await Self.thrown { try await remote.launch("com.example.app") } }
+        // A TV that hangs up during the watch: a new connection is told the app in front, and the answer has the reason.
+        let launching = Task { try await remote.launch("com.example.app") }
         _ = try await setup.tv.until("the link") { $0.links.count > links }
         setup.tv.dropConnections()
-        #expect(await launching.value == .unconfirmed(what: "the launch of com.example.app"))
+        let after = try await launching.value
+        #expect(after?.confirmed == false && after?.foreground == "com.x.home" && after?.hint.contains("Play Store") == true,
+                "\(String(describing: after))")
         await remote.disconnect()
     }
 
