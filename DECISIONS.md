@@ -3950,7 +3950,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     identity, and the TV's signature before it stores anything (pyatv
     checks neither). A code passed as a number is padded back to 4
     digits. A refusal at the start quotes the TV's words: no code exists
-    yet, and on tvOS 26–27 that refusal is the thing to diagnose.
+    yet, and on tvOS 26–27 that refusal is the thing to diagnose. The TV
+    ends the connection about 30 s after it showed the code (32 s on
+    tvOS 26.6.1), so the result that asks for the code, the window's line
+    and `MCP.md` say "about 30 seconds".
   - **Every connection** runs pair-verify against the stored key and
     identifier, then the session bring-up in pyatv's order. The reader
     switches to the cipher on the frame that ends pair-verify and drops
@@ -4041,6 +4044,10 @@ their sources, in `plans/2026-12-12-tv-remote-wire-{samsung,adb,companion}.md`.
     error 1: that app doesn't open from the TV's own remote either
     (probably its provisioning expired), so the error now says to try it
     there. Not tried: a wrong code, the channel keys.
+  - Apple TV HD (AppleTV5,3, tvOS 26.6.1), 2026-12-28, build 73f79f2:
+    paired by code and named "Apple TV HD"; 31 apps listed; HOME, RIGHT,
+    BACK, OK held; Search launched; text replaced and cleared; off and on
+    from the window. A code typed 34 s after it showed came too late.
   - NVIDIA SHIELD Android TV (Android 11) through the ADB kind,
     2026-12-23, build 2f88794, the first Android TV driven this way.
     Paired the first time with Network debugging on, and with no probe
@@ -4400,8 +4407,21 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     When the TV has named no text field on this connection the call says
     `unconfirmed`. Backspace and `replace` are keys, as with ADB: DEL, and
     MOVE_END then DEL once per character the TV says the field holds (200
-    when it doesn't say, says it is empty, or anything was sent since it
-    said). Enter is the Enter key.
+    when it described no field, or anything was sent since it said; none
+    for a field it described with no text, which is taken to be empty: a
+    SHIELD tells the text of a field that holds any). Enter is the Enter
+    key.
+  - **Text waits for the keys before it.** A TV takes a text at once and
+    keys one by one. On a SHIELD, 200 backspaces followed 0.3 s later by
+    the text left the field empty, three times out of three: the rest of
+    the backspaces deleted what had just gone in, and once the TV had
+    even told that the field held it. So the session keeps the time the
+    TV needs for the keys sent so far, 15 ms each (`Setup.keyTime`, a
+    guess: that SHIELD was through 200 in under 2 s), and no text goes
+    out before it, in the same call or the next. A `replace` into a field
+    of unknown contents takes about 4 s for that.
+    *Cost if wrong:* a slower TV still loses the text, and says so only
+    if it tells of its field (`unconfirmed`).
   - **The TV gets 300 ms to say what follows** (`Setup.settle`, a guess):
     after it is ready, to name the app in front and the focused field,
     before the first text or foreground-app read on a connection (a read
@@ -4409,7 +4429,7 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     field, since the two may come apart); after
     the clearing keys, to send the field's new counters; after a text, to
     show that it had closed the connection. A `replace` with text takes
-    about 0.6 s.
+    about 0.6 s plus the keys' time.
     *Cost if wrong:* a slower TV reads "no app yet" or `unconfirmed` on
     the first call of a connection; the second call is right.
   - **The foreground app** is what the TV last named, if it reads as a
@@ -4435,6 +4455,12 @@ Built on D104–D106 against a fake TV, then checked on one TV (below).
     as `androidtv`, whose launch by package works.
     *Cost:* a link that the app already in front takes reads as not
     confirmed, and that call takes the whole 4 s.
+    A connection that ends during the watch isn't the end of it: on a
+    SHIELD a launch by package came back as a bare "didn't confirm",
+    which by the code can only be the connection ending in those 4 s.
+    Beaver connects again once, is told the app in front, and answers
+    with that and the same advice; only when no new connection comes is
+    the launch `unconfirmed`.
   - **Which of the two Android drivers:**
     - *Both answer at an address* (a TV with Network debugging on): ADB,
       which does more. `driver: "googletv"` chooses this one. A driver
@@ -4966,6 +4992,12 @@ to an Apple TV and an Android TV comes from protocol knowledge.
     be promised something that never comes. The MAC is taken when the TV
     itself said on or off, not when a port merely took a connection: at
     a TV's old address that may be another device.
+  - **A TV on the list that was never seen on** (paired before this
+    decision, and off) has no MAC kept. The Mac's ARP table often still
+    has one for its address, so Turn On reads it then and there and
+    sends the packets to it; it is kept only once the TV itself answers.
+    Only for a TV on the list: an address alone never makes Beaver wake
+    a device. `canTurnOn` counts it.
   - **"On" is the TV's word.** `isOn` is nil when the TV answers and
     doesn't say: an LG that refuses `getPowerState` (the unsigned
     manifest may not carry the permission, D101) or names no state, a
@@ -5082,6 +5114,13 @@ to an Apple TV and an Android TV comes from protocol knowledge.
   address, port 9, repeated for a few seconds: port 3000 was open 4 s
   later, the screen came on, and Beaver was still paired. Its MAC came
   from the Mac's ARP cache while the TV was on.
+- **Checked on TVs** (2026-12-28, build 73f79f2): off and on from the
+  window on the Samsung S95B (one that is on is sent nothing), the LG
+  32SQ780S-WY and an Apple TV HD; a SHIELD over ADB off, "it says it is
+  off", on in 2 s (its very first off didn't hold: awake 7 s later, and
+  Beaver said so; not seen again); as Google TV `KEYCODE_WAKEUP` woke it
+  in 2 s. The Samsung, paired before this decision, had no MAC kept:
+  hence the ARP table above.
 - **Only a TV can tell:** all of Beaver's own power on, on every kind.
   What an LG says while it starts;
   that an Apple TV wakes on HID 13 (asleep it answers, and HOME woke

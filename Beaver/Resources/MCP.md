@@ -209,7 +209,8 @@ port, notifications), Zapp (token), About (version, What's New, updates).
      replaces the first.
    - **Apple TV:** **Pair…** makes the TV show a 4-digit code; type it
      into the strip's field and click **Pair** (**Cancel** takes the code
-     off the TV). Arrows, OK, Back, Home and the play keys; text while a
+     off the TV). The code stays for about 30 seconds: one typed later
+     gets "No pairing … is waiting", and **Pair…** shows a new one. Arrows, OK, Back, Home and the play keys; text while a
      text field has focus; no camera and no Enter.
    - **tvOS simulator** (it needs Xcode; Beaver 4.28.0 or later): run a
      tvOS app in a simulator on this Mac and view its session. The strip is
@@ -320,7 +321,7 @@ port, notifications), Zapp (token), About (version, What's New, updates).
 | `app_info` | What app and device a session is: app/SDK/QuickBrick versions, Zapp ids, screens, the build's plugins beside Zapp's (`buildPlugins`, rebuild needed or not; "build not confirmed" when unknown), type mapping (entry type → screen), navigation (menu item → screen), data sources (feeds and the storage keys they send) with sign-in (whether those keys are stored, never their values), languages, cell styles, plugins, device model/OS/language/country/advertising id — each value with its source (the app's storage — the build it runs —, config files, logs); `configs` has the URL of every file the app loads at launch (layout, plugin/remote configurations, cell styles, presets mapping, pipes endpoints) and whether it is saved with the session. |
 | `app_config` | One of those config files as saved with the session when the device connected (Zapp as of then): the JSON at a dot path (`general_settings.layout_id`, `screens.0.name`), keys of objects, counts of arrays; without `kind` the saved files; `download: true` saves Zapp's current ones for a session that has none |
 | `remote_status` | Whether a TV can be driven like its remote (LG webOS, Samsung Tizen, Android TV / Fire TV, Android TV / Google TV with no debugging on, Apple TV, a tvOS simulator on this Mac by its UDID): reachable, paired, its `driver` (the kind of remote; pass `driver` when Beaver can't tell or several kinds answer), and once paired its model, OS version, foreground app (where the remote can tell), `capabilities` and the key names, which differ per kind; `apps: true` adds the installed apps, or says why this TV can't list them. For one TV, `power` is what the TV itself says: `on`, `off` or `unknown` (the list has no `power`; a Samsung TV in standby says `off` though its remote can't be reached; an Apple TV that is asleep answers everything else). `canTurnOn`: whether `remote_power` has a way to turn it on. A TV that doesn't answer has a `problem` (e.g. no Local Network access for Beaver). Without `host`/`deviceId`: every connected TV app of those kinds and every TV on Beaver's list (saved or paired), with its `name` and `model`. Never pairs |
-| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote, and another kind than the TV is paired as replaces that pairing (`replaced`, `willReplace`); `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
+| `remote_pair` | Pair once with a TV: it shows a prompt a person accepts, or a code (outcome `codeNeeded`: call again with `code` as a string, which is never echoed; an Apple TV's has 4 digits and stays about 30 seconds, a `googletv` TV's 6 characters 0-9 and A-F, and a mistyped one of those is refused before it is sent; a tvOS simulator shows it on its screen, and the result names the `simctl` command that reads it); the key goes to the Keychain. "Already paired" when it is; `driver` names the kind of remote, and another kind than the TV is paired as replaces that pairing (`replaced`, `willReplace`); `name` puts the TV on Beaver's list under that name; `timeoutMs` up to 50000 |
 | `remote_press` | Press remote keys in order (at most 30, `delayMs` 100–3000), or hold one key with `holdMs` (500–5000: a long press; not on an LG TV); with an app session on the TV, `collectLogsMs` returns what it logged. Sent, not acknowledged; a failure names the keys that went, and one that "may not have arrived". A key this TV's remote doesn't have refuses the whole sequence before the first key. `INPUT` is the TV's next source (not on an Apple TV). `POWER` isn't a key: `remote_power` |
 | `remote_type` | Type into the field the TV's on-screen keyboard is open for; `replace`, `submit` (Enter). Success means sent, not typed (an LG TV with no field focused takes it silently, and so did a 2018 Samsung TV with no keyboard open). Per kind: a Samsung TV replaces the field's text, Android types printable ASCII only, a `googletv` TV inserts at the cursor and can say what its field holds (`confirmedByTV`), an Apple TV has no Enter. The text never appears in results or the journal |
 | `remote_app` | Launch or close an app on the TV (an Apple TV and a `googletv` TV only launch; `googletv` takes a link too); `appId` defaults to the TV session's app. Success is the TV's answer, not proof the app is on screen; a `googletv` TV answers nothing, so Beaver watches which app comes to the front (`confirmed`, `foreground`): a launch by package id often does nothing there, a link the app handles works. Closing it ends that session |
@@ -661,7 +662,10 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
      `remote_press`). `replace: true` clears up to 200 characters.
    - Google TV (`googletv`): the text goes in at the cursor of the focused
      field, any characters; `replace: true` clears the field with
-     Backspace keys first. `confirmedByTV: true`: the TV showed the text in
+     Backspace keys first: as many as the TV says the field holds, none
+     for a field it says is empty, 200 when it doesn't say, and then the
+     call takes about 4 s (the TV works through the keys before the text
+     goes in). `confirmedByTV: true`: the TV showed the text in
      its field. `false`: the text was sent and the TV said nothing of it;
      another remote connected to the same TV (a phone) can hold its
      keyboard, so ask the user what the field shows. If the TV hasn't named
@@ -700,7 +704,8 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
    Store, which no longer opens many apps that way: with `confirmed: false`
    launch a link the app handles instead (a Zapp app's own scheme, from
    `scheme_build`), or pair the TV as `androidtv`, whose launch by package
-   id works. Closing and the app list answer "unsupported"
+   id works. A TV that hangs up on such a launch is asked again on a new
+   connection, so the answer is the same. Closing and the app list answer "unsupported"
    and name `driver: "androidtv"`. "Refused the launch": ask the user to
    open the app with the TV's own remote; one that doesn't open there
    either (an expired build, say) has to be reinstalled.
@@ -764,8 +769,9 @@ don't retry it. `remote_status` lists each TV's `capabilities` and `keys`.
     in a few seconds; if the TV stays off, ask the user to check its
     setting: Samsung "Power On with Mobile", LG "Turn on via Wi-Fi" (Mobile
     TV On), Android TV "Remote start" or a network standby. "Doesn't know
-    its MAC address yet": the user turns the TV on by its remote once, and
-    any `remote_status` that reaches it is enough for the next time. "Isn't
+    its MAC address yet" (and this Mac's network table has lost it too):
+    the user turns the TV on by its remote once, and any `remote_status`
+    that reaches it is enough for the next time. "Isn't
     on this Mac's network": the TV must be saved by its IPv4 address on the
     Mac's own network (not a host name, not across a router or a VPN);
     nothing is learned or sent otherwise. An LG or older Samsung TV that

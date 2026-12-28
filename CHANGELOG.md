@@ -98,7 +98,8 @@ does the same for a manual release.
     (plain Latin letters, digits and punctuation), apps and a screenshot.
     No `adb` on the Mac is needed. A TV that accepts the connection and
     closes it at once is reported as that, with what to do on the TV.
-  - **Apple TV:** the TV shows a 4-digit code; type it into the strip.
+  - **Apple TV:** the TV shows a 4-digit code for about 30 seconds; type
+    it into the strip.
     Arrows, OK, Back, Home, play keys and volume, text while a text field
     has focus, launching apps. No screenshot, and it can't close an app.
     It is called by its product name, e.g. "Apple TV 4K (3rd generation)".
