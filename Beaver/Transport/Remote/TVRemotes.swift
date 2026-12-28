@@ -539,8 +539,8 @@ public actor TVRemotes {
             } catch let error as TVRemoteError {
                 problem = error
             }
-            let targets = network.wakeTargets(host)
-            if let mac = record(host)?.mac, !targets.isEmpty {
+            let targets = network.wakeTargets(host), mac = wakeMAC(host)
+            if let mac, !targets.isEmpty {
                 do {
                     try await LocalNetwork.wake(mac, to: targets, for: host)
                     result.packets = true
@@ -557,7 +557,7 @@ public actor TVRemotes {
                     return result
                 }
                 try await Task.sleep(for: min(powerOnTiming.every, left))
-                if repeats > 0, result.packets, let mac = record(host)?.mac {
+                if repeats > 0, result.packets, let mac {
                     repeats -= 1
                     // The first packets went out: one that doesn't is no news.
                     try? await LocalNetwork.wake(mac, to: targets, for: host, rounds: 1)
@@ -592,6 +592,11 @@ public actor TVRemotes {
         }
     }
 
+    /// Where the magic packets for a TV on the list go: the MAC address kept for it, else what this Mac's ARP table has for
+    /// its address right now (a TV paired before D111, never seen on since). That one is only used, and kept once the TV
+    /// itself answers (`learnMAC`). A TV off the list gets none: an address alone doesn't make Beaver wake a device.
+    private func wakeMAC(_ host: String) -> String? { record(host).flatMap { $0.mac ?? network.mac(host) } }
+
     /// Why nothing went out. `problem`: what the TV, or its kind's own command, failed with.
     private func cantTurnOn(_ host: String, _ driver: RemoteDriver, after problem: TVRemoteError?, reachable: Bool) -> TVRemoteError {
         switch problem {
@@ -607,15 +612,15 @@ public actor TVRemotes {
                 + "turned on: the packet that wakes it crosses no router or VPN. Connect the Mac to the TV's network, or turn the TV on "
                 + "with its own remote")
         }
-        return .cantTurnOn(host: host, why: "Beaver doesn't know its MAC address yet. Turn it on with its own remote once: "
-            + "Beaver learns the address the next time it reaches the TV, and can turn it on from then on")
+        return .cantTurnOn(host: host, why: "Beaver doesn't know its MAC address yet, and this Mac's network table has lost it. Turn "
+            + "it on with its own remote once: Beaver learns the address the next time it reaches the TV, and can turn it on from then on")
     }
 
     /// Whether `powerOn` has anything to send: magic packets to a TV on this Mac's network whose MAC address is known, or
     /// the kind's own command, which only a TV that still answers takes (`answering`). From memory: asks no TV.
     public func canTurnOn(_ host: String, driver: String? = nil, answering: Bool = true) -> Bool {
         guard let host = RemoteHost.normalize(host) else { return false }
-        if record(host)?.mac != nil, !network.wakeTargets(host).isEmpty { return true }
+        if wakeMAC(host) != nil, !network.wakeTargets(host).isEmpty { return true }
         let picked = driver.flatMap { id in drivers.first { $0.id == id } } ?? credentialDriver(host) ?? savedDriver(host)
         return answering && picked?.hasOwnWake == true && isPaired(host, driver: picked?.id)
     }

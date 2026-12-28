@@ -239,6 +239,25 @@ struct PowerOnTests {
         }
     }
 
+    @Test("A TV on the list that was never seen on gets the packets from this Mac's network table, and none without a record")
+    func macFromTheTable() async throws {
+        let log = FakeRemoteDriver.Log()
+        log.update { $0.isGone = true }
+        let listener = try WakeListener { log.update { $0.isGone = false } }
+        defer { listener.stop() }
+        let remotes = Self.fake(log, mac: nil, network: listener.network(), timing: Self.patient)
+        #expect(await remotes.tv(at: Self.host)?.mac == nil)
+        #expect(await remotes.canTurnOn(Self.host, answering: false))
+        let result = try await remotes.powerOn(Self.host)
+        guard case .on = result.outcome else { Issue.record("\(result)"); return }
+        #expect(result.packets && listener.packets.first?.count == 102)
+
+        // Not on the list: its address alone gets nothing.
+        let other = TVRemotes(keys: MemoryRemoteKeyStore(), drivers: [FakeRemoteDriver.driver(id: "fake", wakes: false, log: log)],
+                              powerOnTiming: Self.quick, network: listener.network())
+        #expect(await !other.canTurnOn(Self.host, answering: false))
+    }
+
     @Test("No MAC address and no answer: an error that says how Beaver learns it. A TV on another network: that")
     func nothingToSend() async throws {
         let log = FakeRemoteDriver.Log(), listener = try WakeListener()
